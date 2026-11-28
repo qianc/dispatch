@@ -33,6 +33,13 @@ const fenced = (text: string) => text.split('\n').map((line) => `    | ${line}`)
 
 /** Steps whose dependants may start. */
 const SETTLED = ['done', 'skipped'];
+/**
+ * A path into a batch's workspace (DISP-270): a temp folder or a Dispatch checkout. It is removed when
+ * the session ends, so a plan must not name one. Narrow on purpose: deploy paths and routes stay allowed.
+ */
+const WORKSPACE_PATH = /(?<![\w.:/~-])(?:\/tmp\/|\/var\/tmp\/|\/private\/tmp\/)|\/dispatch\/ws\//;
+/** Not a path in a repo: absolute, from home or a drive, or out of the repo with `..`. */
+const notRepoPath = (p: string) => /^(\/|~|[A-Za-z]:[\\/])/.test(p) || p.split(/[\\/]/).includes('..');
 
 /** How long a deploy may run with no result before it counts as failed (DISP-166). */
 const DEPLOY_TIMEOUT_MS = 30 * 60_000;
@@ -290,7 +297,7 @@ export class Orchestrator {
     const held = this.heldNow(o);
     const lines = o.steps.map((s) => {
       const after = s.depends_on.flatMap((d) => place.get(d) ?? []);
-      const facts = [`step_id ${s.id}`, s.optional ? 'optional' : '', s.worker ? `on worker ${s.worker}` : '', s.check_level ? `check_level ${s.check_level}` : '', held.includes(s.id) ? 'held by your change that waits for the owner' : '', s.child_session_id ? `session #${s.child_session_id}` : '', after.length ? `after ${after.join(', ')}` : ''].filter(Boolean);
+      const facts = [`step_id ${s.id}`, s.optional ? 'optional' : '', s.worker ? `on worker ${s.worker}` : '', s.check_level ? `check_level ${s.check_level}` : '', ...s.needs.map((nd) => `needs ${nd.path} from step ${place.get(nd.step_id) ?? '?'}`), held.includes(s.id) ? 'held by your change that waits for the owner' : '', s.child_session_id ? `session #${s.child_session_id}` : '', after.length ? `after ${after.join(', ')}` : ''].filter(Boolean);
       return `${s.position}. [${s.state}${s.note ? `: ${s.note}` : ''}] ${s.project_key} — ${s.title} (${facts.join(', ')})`;
     });
     const ready = this.readySteps(o);
@@ -527,8 +534,14 @@ export class Orchestrator {
         if (a === n) throw new Error(`Step ${n} cannot come after itself.`);
         if (a > plan.steps.length) throw new Error(`Step ${n} comes after step ${a}, but the plan has no step ${a}.`);
       }
-      return { id: st.id, title: st.title, project_id: project.id, prompt_md: st.prompt, item_ids: items.map((it) => it.id), after: [...new Set(st.after)], optional: st.optional, worker: st.worker ?? null, check_level: st.check_level ?? null };
+      if (WORKSPACE_PATH.test(st.prompt)) throw new Error(`Step ${n}: its prompt names a workspace path (${st.prompt.match(WORKSPACE_PATH)![0]}). Workspaces are removed when their session ends: name the file by its repo path, committed by an earlier step.`);
+      for (const nd of st.needs) {
+        if (notRepoPath(nd.path)) throw new Error(`Step ${n} needs "${nd.path}": give the file by its path in the repo, not a workspace or absolute path.`);
+        if (nd.step > plan.steps.length) throw new Error(`Step ${n} needs "${nd.path}" from step ${nd.step}, but the plan has no step ${nd.step}.`);
+      }
+      return { id: st.id, title: st.title, project_id: project.id, prompt_md: st.prompt, item_ids: items.map((it) => it.id), after: [...new Set(st.after)], optional: st.optional, worker: st.worker ?? null, check_level: st.check_level ?? null, needs: st.needs };
     });
+    if (WORKSPACE_PATH.test(plan.plan_md)) throw new Error(`The plan names a workspace path (${plan.plan_md.match(WORKSPACE_PATH)![0]}). Workspaces are removed when their session ends: name files by their repo path.`);
     // no circle of steps that wait for each other
     const state = new Map<number, 'open' | 'done'>();
     const visit = (n: number) => {
@@ -539,6 +552,17 @@ export class Orchestrator {
       state.set(n, 'done');
     };
     steps.forEach((_, i) => visit(i + 1));
+    // DISP-270: a file reaches a step only through the merge of the step that made it, so that step comes first
+    const before = (n: number, out = new Set<number>()) => {
+      for (const a of steps[n - 1].after) if (!out.has(a)) before(a, out.add(a));
+      return out;
+    };
+    steps.forEach((st, i) => {
+      for (const nd of st.needs ?? []) {
+        if (!before(i + 1).has(nd.step)) throw new Error(`Step ${i + 1} needs "${nd.path}" from step ${nd.step}, but does not come after it: put step ${nd.step} in its \`after\` (directly or through other steps), so it starts only once that merge is in main.`);
+        if (steps[nd.step - 1].optional) throw new Error(`Step ${i + 1} needs "${nd.path}" from step ${nd.step}, which is optional: a step that makes a file another step needs cannot be skipped.`);
+      }
+    });
     const dropped = o.steps.find((x) => x.child_session_id && !seen.has(x.id));
     if (dropped) throw new Error(`Step "${dropped.title}" already ran as session #${dropped.child_session_id}: keep it in the plan.`);
     return { plan_md: plan.plan_md, input: plan, steps };
@@ -670,6 +694,13 @@ export class Orchestrator {
     if (this.heldNow(o).includes(step.id)) throw new Error(`Step ${step.position} is held by your change of the plan, which waits for the owner's approval.`);
     const blocker = step.depends_on.map((d) => o.steps.find((x) => x.id === d)).find((d) => d && !SETTLED.includes(d.state));
     if (blocker) throw new Error(`Step ${step.position} waits for step ${blocker.position} ("${blocker.title}"), which is ${blocker.state}.`);
+    // DISP-270: a needed file is in main only if the step that makes it merged; its workspace is gone
+    const handoff = step.needs.map((nd) => {
+      const maker = o.steps.find((x) => x.id === nd.step_id);
+      const merged = maker?.state === 'done' && maker.child_session_id ? this.store.prs({ session_id: maker.child_session_id }).filter((pr) => pr.state === 'merged') : [];
+      if (!merged.length) throw new Error(`Step ${step.position} needs "${nd.path}" from ${maker ? `step ${maker.position} ("${maker.title}"), which ${maker.state === 'skipped' ? 'was skipped' : maker.state === 'done' ? 'ended with nothing merged' : `is ${maker.state}`}` : 'a step that is no longer in the plan'}: the file is not in main. Do not start it: tell the owner, and change the plan.`);
+      return `- \`${nd.path}\` (step ${maker!.position}, ${merged.map((pr) => (pr.local ? `branch ${pr.head_ref}` : `${pr.repo_full_name}#${pr.number}`)).join(', ')})`;
+    });
     const running = o.steps.filter((x) => x.state === 'running').length;
     if (running >= o.max_children) throw new Error(`${running} step${running === 1 ? ' is' : 's are'} running, which is the limit. Wait for one to finish.`);
     const project = this.store.project(step.project_id)!;
@@ -689,7 +720,7 @@ export class Orchestrator {
     const dropped = o.options.plugins.filter((p) => !plugins.includes(p));
     if (dropped.length) out.push(`plugin${dropped.length === 1 ? '' : 's'} ${dropped.join(', ')} (not on worker ${step.worker})`);
     const options = { ...o.options, ...(step.worker ? { worker_id: null, plugins } : {}), ...(step.check_level ? { check_level: step.check_level } : {}) };
-    const child = this.sessions.startBatch(project, { title: step.title, item_ids: ok.map((it) => it.id), new_items: [], prompt: step.prompt_md, options, worker: step.worker ?? undefined }, s.started_by);
+    const child = this.sessions.startBatch(project, { title: step.title, item_ids: ok.map((it) => it.id), new_items: [], prompt: handoff.length ? `${step.prompt_md}\n\nFiles from earlier steps, merged into main (work from the newest main; never from another session's workspace):\n${handoff.join('\n')}`.trim() : step.prompt_md, options, worker: step.worker ?? undefined }, s.started_by);
     this.store.setOrchestrator(child.id, o.session_id);
     this.acted.add(s.id);
     this.store.setTimerStreak(o.session_id, 0);

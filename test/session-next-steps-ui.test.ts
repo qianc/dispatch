@@ -59,7 +59,7 @@ describe('Mark as complete on a session\'s own page (DISP-124)', () => {
       session_id: s.id, title: 'Auth rework', goal: 'Rework auth', project_ids: [1], project_keys: ['AA'], phase: 'done', paused_from: null, plan_md: '', plan_approved: true, plan_version: 1, plan_notified_version: 1, finish_notified: false, answer_children: true, notify_owner: 'needs_you', quiet_log: [], cost_usd: 0, cost_limit_usd: null, paused_reason: null, next_wake: null, model: 'default', effort: 'default',
       max_children: 2, options: DEFAULT_RUN_OPTIONS, waiting: null, proposal: null, changes: [], started_by: null, status: 'idle', created_at: '', updated_at: '',
       steps: [1, 2].map((n) => ({
-        id: n, orchestration_id: s.id, position: n, title: `Step ${n}`, project_id: 1, project_key: 'AA', prompt_md: '', item_ids: [], item_keys: [], depends_on: [],
+        id: n, orchestration_id: s.id, position: n, title: `Step ${n}`, project_id: 1, project_key: 'AA', prompt_md: '', item_ids: [], item_keys: [], depends_on: [], needs: [],
         state: n === 1 ? 'done' as const : 'failed' as const, note: null, child_session_id: 10 + n, seen: null, deploys: {}, deploys_started: {}, messages_sent: 0, offer: null, offer_messages: null, offered_at: null, optional: false, worker: null, check_level: null, child: null,
       })),
     };

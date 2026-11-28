@@ -15,6 +15,8 @@ export interface NextStep {
   optional: boolean;
   worker?: string | null;
   check_level?: OrchestrationStep['check_level'];
+  /** files it needs from earlier steps (DISP-270): `step` is a place in the list, from 1 */
+  needs?: { path: string; step: number }[];
 }
 
 export const CHANGE_WORDS: Record<MinorChange['kind'], string> = {
@@ -59,6 +61,10 @@ function ancestors(deps: Map<string, string[]>): Map<string, Set<string>> {
 /** Keys that name a step in both plans: `s<id>` for a step that exists, `n<place>` for a new one. */
 const keyOf = (st: NextStep, i: number) => (st.id !== undefined ? `s${st.id}` : `n${i + 1}`);
 
+/** Whether a step that stays needs other files, or from other steps, than before. */
+const needsChanged = (o: OrchestrationStep, n: NextStep, next: NextStep[]) =>
+  !sameSet(o.needs.map((x) => `${x.path}@s${x.step_id}`), (n.needs ?? []).map((x) => `${x.path}@${keyOf(next[x.step - 1], x.step - 1)}`));
+
 function oldAncestors(old: OrchestrationStep[]) {
   return ancestors(new Map(old.map((s) => [`s${s.id}`, s.depends_on.map((d) => `s${d}`)])));
 }
@@ -81,7 +87,7 @@ export function heldByProposal(old: OrchestrationStep[], next: NextStep[]): numb
     const n = byId.get(o.id);
     if (!n) return true;
     return n.title !== o.title || n.prompt_md !== o.prompt_md || n.project_id !== o.project_id || n.optional !== o.optional || (n.worker ?? null) !== o.worker
-      || (n.check_level ?? null) !== o.check_level || !sameSet(n.item_ids, o.item_ids) || !sameSet(before.get(`s${o.id}`)!, after.get(`s${o.id}`)!);
+      || (n.check_level ?? null) !== o.check_level || !sameSet(n.item_ids, o.item_ids) || needsChanged(o, n, next) || !sameSet(before.get(`s${o.id}`)!, after.get(`s${o.id}`)!);
   }).map((o) => o.id);
 }
 
@@ -128,9 +134,9 @@ export function minorProblem(old: OrchestrationStep[], next: NextStep[], change:
     if (!sameSet(n.item_ids, o.item_ids)) return `the items of ${name(o)} change`;
     if (n.optional !== o.optional) return `${name(o)} becomes ${n.optional ? 'optional' : 'required'}`;
     if ((n.worker ?? null) !== o.worker) return `${name(o)} moves to another worker`;
-    const reworded = n.title !== o.title || n.prompt_md !== o.prompt_md;
+    const reworded = n.title !== o.title || n.prompt_md !== o.prompt_md || needsChanged(o, n, next);
     if (reworded && change.kind !== 'reword') return `the wording of ${name(o)} changes: that is a separate reword`;
-    if (n.prompt_md !== o.prompt_md && o.state !== 'pending') return `${name(o)} has started: its batch has its prompt already`;
+    if ((n.prompt_md !== o.prompt_md || needsChanged(o, n, next)) && o.state !== 'pending') return `${name(o)} has started: its batch has its prompt already`;
   }
   // started steps keep their order: only steps that have not started move
   const order = (ids: number[]) => ids.filter((id) => started.some((s) => s.id === id));
@@ -188,6 +194,7 @@ export function describeChange(old: OrchestrationStep[], next: NextStep[], chang
     const what = [
       n.title !== o.title ? `renamed to "${n.title}"` : '',
       n.prompt_md !== o.prompt_md ? 'reworded' : '',
+      needsChanged(o, n, next) ? 'other needs' : '',
       n.project_id !== o.project_id ? 'moved to another project' : '',
       !sameSet(n.item_ids, o.item_ids) ? 'other items' : '',
       n.optional !== o.optional ? (n.optional ? 'optional now' : 'required now') : '',

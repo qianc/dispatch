@@ -351,6 +351,10 @@ function orchestratorTools(rpc: Rpc, editItems: boolean): SdkMcpToolDefinition<a
     optional: z.boolean().default(false).describe('You may skip it later without asking (nice to have, not needed for the goal)'),
     worker: z.string().optional().describe("The worker its batch runs on, by name, when the owner wants one; leave out for the project's default"),
     check_level: z.enum(CHECK_LEVELS).optional().describe("How much Dispatch tests after each turn of its batch: full (the repo's check), quick (its quick check), none. Leave out for the repo's default (see Repo checks in the plan)"),
+    needs: z.array(z.object({
+      path: z.string().describe('The file by its repo path, e.g. data/model.csv; never a workspace or absolute path'),
+      step: z.number().int().min(1).describe('Place in this list (from 1) of the step that commits it; that step must be in this step\'s `after` chain'),
+    })).default([]).describe('Files this step needs from earlier steps. Workspaces do not last: a file reaches a later step only through the merged commit of the step that made it'),
   })).min(1);
   const step_id = z.number().int().describe('The step_id from "The plan now" (not its place in the list)');
   return [
