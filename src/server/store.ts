@@ -804,6 +804,7 @@ export class Store {
       worker: (r.worker as string | null) ?? null,
       check_level: (r.check_level as OrchestrationStep['check_level']) ?? null,
       depends_on: json<number[]>(r.depends_on, []),
+      needs: json<OrchestrationStep['needs']>(r.needs, []),
       state: r.state as OrchestrationStep['state'],
       note: (r.note as string | null) ?? null,
       child_session_id: numOrNull(r.child_session_id),
@@ -885,7 +886,7 @@ export class Store {
    * The plan's steps, in this order. A step given by `id` keeps its row (state, child session);
    * the others are new. Rows left out are removed. `after`: places in this list, from 1.
    */
-  replaceSteps(sessionId: number, steps: { id?: number; title: string; project_id: number; prompt_md: string; item_ids: number[]; after: number[]; optional?: boolean; worker?: string | null; check_level?: OrchestrationStep['check_level'] }[]): number[] {
+  replaceSteps(sessionId: number, steps: { id?: number; title: string; project_id: number; prompt_md: string; item_ids: number[]; after: number[]; optional?: boolean; worker?: string | null; check_level?: OrchestrationStep['check_level']; needs?: { path: string; step: number }[] }[]): number[] {
     return this.db.tx(() => {
       const kept = new Set(steps.flatMap((s) => (s.id ? [s.id] : [])));
       for (const old of this.db.all<{ id: number }>('SELECT id FROM orchestration_steps WHERE orchestration_id = ?', sessionId)) {
@@ -900,7 +901,8 @@ export class Store {
         return Number(this.db.run('INSERT INTO orchestration_steps (orchestration_id, position, title, project_id, prompt_md, item_ids, optional, worker, check_level) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
           sessionId, i + 1, s.title, s.project_id, s.prompt_md, JSON.stringify(s.item_ids), s.optional ? 1 : 0, s.worker ?? null, s.check_level ?? null).lastId);
       });
-      steps.forEach((s, i) => this.db.run('UPDATE orchestration_steps SET depends_on = ? WHERE id = ?', JSON.stringify(s.after.map((n) => ids[n - 1])), ids[i]));
+      steps.forEach((s, i) => this.db.run('UPDATE orchestration_steps SET depends_on = ?, needs = ? WHERE id = ?',
+        JSON.stringify(s.after.map((n) => ids[n - 1])), JSON.stringify((s.needs ?? []).map((nd) => ({ path: nd.path, step_id: ids[nd.step - 1] }))), ids[i]));
       this.db.run('UPDATE orchestrations SET updated_at = ? WHERE session_id = ?', now(), sessionId);
       return ids;
     });

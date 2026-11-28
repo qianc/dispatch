@@ -16,7 +16,7 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 const step = (id: number, over: Partial<OrchestrationStep> = {}): OrchestrationStep => ({
-  id, orchestration_id: 5, position: id, title: `Step ${id}`, project_id: 1, project_key: 'AA', prompt_md: '', item_ids: [], item_keys: [], depends_on: [],
+  id, orchestration_id: 5, position: id, title: `Step ${id}`, project_id: 1, project_key: 'AA', prompt_md: '', item_ids: [], item_keys: [], depends_on: [], needs: [],
   state: 'pending', note: null, child_session_id: null, seen: null, deploys: {}, deploys_started: {}, messages_sent: 0, offer: null, offer_messages: null, offered_at: null, optional: false, worker: null, check_level: null, child: null, ...over,
 });
 const orch = (over: Partial<Orchestration> = {}): Orchestration => ({

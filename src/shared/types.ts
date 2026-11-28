@@ -924,6 +924,8 @@ export interface OrchestrationStep {
   check_level: CheckLevel | null;
   /** ids of the steps that must be done or skipped first */
   depends_on: number[];
+  /** files it needs from earlier steps (DISP-270): a repo path, and the step whose merge brings it */
+  needs: { path: string; step_id: number }[];
   state: StepState;
   note: string | null;
   child_session_id: number | null;
@@ -1064,6 +1066,8 @@ export const planInput = z.object({
     worker: z.string().trim().min(1).optional(),
     /** how much its batch's turn check tests; unset: the repo's default level (DISP-262) */
     check_level: z.enum(CHECK_LEVELS).optional(),
+    /** files it needs from earlier steps (DISP-270): a repo path, and the place of the step that commits it */
+    needs: z.array(z.object({ path: z.string().trim().min(1), step: z.number().int().min(1) })).default([]),
   })).min(1, 'A plan needs at least one step.'),
 });
 export type PlanInput = z.infer<typeof planInput>;
