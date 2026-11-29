@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { COOKIE, LoginLimiter } from '../auth.ts';
 import { DEVICE_COOKIE, deviceName } from '../devices.ts';
-import { SCOPES, clientIp, isLoopback } from '../access.ts';
+import { SCOPES, clientIp, isLoopback, type Scope } from '../access.ts';
 import { HttpError, type Ctx } from './ctx.ts';
 import { getModelDefaults, setModelDefaults } from '../modelDefaults.ts';
 import { modelDefaults } from '../../shared/types.ts';
@@ -98,6 +98,11 @@ export function authRoutes(app: FastifyInstance, { auth, access, cfg, notifier, 
   });
 
   // ---------- named personal tokens (a signed-in person only, never a token) ----------
+  /** A token's scopes as asked for: admin only for the install owner; tracker brings read. */
+  const tokenScopes = (asked: Scope[], user: string): Scope[] => {
+    if (asked.includes('admin') && !users.isOwner(user)) throw new HttpError(400, `Only the install owner (${users.installOwner}) can make a token with the admin scope.`);
+    return [...new Set<Scope>(asked.includes('tracker') ? [...asked, 'read'] : asked)];
+  };
   // each person manages their own; the install owner sees and revokes all
   const mine = (req: FastifyRequest) => users.manages(req.principal!.user);
   app.get('/api/tokens', async (req) => access.tokens(mine(req)));
@@ -110,10 +115,20 @@ export function authRoutes(app: FastifyInstance, { auth, access, cfg, notifier, 
       scopes: z.array(z.enum(SCOPES)).min(1).default(['tracker']),
       expires_days: z.number().int().min(1).max(3650).nullable().default(null),
     }).parse(req.body);
-    if (b.scopes.includes('admin') && !users.isOwner(user)) throw new HttpError(400, `Only the install owner (${users.installOwner}) can make a token with the admin scope.`);
-    const scopes = [...new Set(b.scopes.includes('tracker') ? [...b.scopes, 'read' as const] : b.scopes)];
+    const scopes = tokenScopes(b.scopes, user);
     const expires = b.expires_days ? new Date(Date.now() + b.expires_days * 86_400_000).toISOString() : null;
     return access.createToken(b.name, scopes, expires, user);
+  });
+  // narrowing keeps the token working for what it may still do; widening is a new grant, so as for making one (DISP-272)
+  app.patch('/api/tokens/:id', async (req) => {
+    const id = Number((req.params as { id: string }).id);
+    const user = req.principal!.user!;
+    const token = access.tokens(mine(req)).find((t) => t.id === id && !t.revoked_at);
+    if (!token) throw new HttpError(404, 'Token not found');
+    const scopes = tokenScopes(z.object({ scopes: z.array(z.enum(SCOPES)).min(1) }).parse(req.body).scopes, user);
+    const widens = scopes.some((sc) => !token.scopes.includes(sc));
+    if (widens && access.browserUser(req, { devices: false }) !== user) throw new HttpError(403, 'Give a token more scopes from a signed-in browser, not from a paired device.');
+    return access.setTokenScopes(id, scopes, user);
   });
   app.delete('/api/tokens/:id', async (req) => {
     const id = (req.params as { id: string }).id;

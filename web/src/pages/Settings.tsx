@@ -218,7 +218,7 @@ function ServerGithubSection() {
   );
 }
 
-interface ApiTokenRow { id: number; name: string; prefix: string; scopes: string[]; created_at: string; expires_at: string | null; last_used_at: string | null; revoked_at: string | null }
+interface ApiTokenRow { id: number; name: string; prefix: string; scopes: string[]; created_at: string; expires_at: string | null; last_used_at: string | null; revoked_at: string | null; changes: { user: string | null; from: string[]; to: string[]; at: string }[] }
 interface DeviceRow { id: number; name: string; user: string; created_at: string; expires_at: string; last_used_at: string | null }
 interface GrantRow { id: number; client_name: string; scopes: string[]; created_at: string; last_used_at: string | null; refresh_expires_at: string }
 interface LoginRow { id: number; name: string; created_at: string; expires_at: string; last_used_at: string | null; current: boolean }
@@ -386,6 +386,22 @@ function WorkersSection({ me }: { me: Me | undefined }) {
   );
 }
 
+/** The scopes a token may have, as checkboxes. */
+function ScopeChecks({ me, scopes, onChange }: { me: Me | undefined; scopes: string[]; onChange: (scopes: string[]) => void }) {
+  return (
+    <div className="space-y-1.5">
+      {/* projects and install settings are the install owner's alone */}
+      {Object.entries(SCOPE_INFO).filter(([scope]) => scope !== 'admin' || me?.is_owner).map(([scope, info]) => (
+        <label key={scope} className="flex items-center gap-2 text-[14px]">
+          <input type="checkbox" className="size-4 accent-[var(--color-accent-strong)]" checked={scopes.includes(scope)}
+            onChange={(e) => onChange(e.target.checked ? [...scopes, scope] : scopes.filter((x) => x !== scope))} />
+          <span className="font-medium">{scope}</span><span className="text-muted">{info}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
 /** Personal tokens for scripts and skills, and apps connected through OAuth (Claude's MCP connector). */
 function AccessSection({ me }: { me: Me | undefined }) {
   const qc = useQueryClient();
@@ -404,6 +420,17 @@ function AccessSection({ me }: { me: Me | undefined }) {
     onSuccess: (r) => { setSecret(r.secret); setForm({ name: '', scopes: ['tracker'], days: '' }); refresh(); },
   });
   const revoke = useMutation({ mutationFn: (id: number | 'legacy') => api.del(`/tokens/${id}`), onSuccess: refresh });
+  // a token's scopes, changed in place: same secret, the next request gets them (DISP-272)
+  const [editing, setEditing] = useState<{ id: number; scopes: string[] } | null>(null);
+  const rescope = useMutation({
+    mutationFn: (e: { id: number; scopes: string[] }) => api.patch(`/tokens/${e.id}`, { scopes: e.scopes }),
+    onSuccess: () => { setEditing(null); refresh(); },
+  });
+  const saveScopes = (t: ApiTokenRow, scopes: string[]) => {
+    const added = scopes.filter((x) => !t.scopes.includes(x) && !(x === 'read' && scopes.includes('tracker')));
+    if (added.length && !confirm(`Give "${t.name}" more than it had: ${added.join(', ')}? Every script that has this token gets it at once.`)) return;
+    rescope.mutate({ id: t.id, scopes });
+  };
   const disconnect = useMutation({ mutationFn: (id: number) => api.del(`/oauth/grants/${id}`), onSuccess: refresh });
   const live = tokens.filter((t) => !t.revoked_at && (!t.expires_at || t.expires_at > new Date().toISOString()));
   return (
@@ -411,12 +438,29 @@ function AccessSection({ me }: { me: Me | undefined }) {
       <Section title="Tokens" intro="Personal keys for your own scripts and skills, such as a command-line tool that calls Dispatch. You make one here, copy it once, and it is not shown again. Revoke it to stop every script that uses it. Each token has the actions it may take and an optional expiry.">
         <Card>
           {live.map((t) => (
-            <div key={t.id} className="flex items-center gap-2 px-3 py-2.5 border-b border-line last:border-b-0">
-              <div className="flex-1 min-w-0">
-                <div className="font-medium truncate">{t.name}</div>
-                <div className="text-[12px] text-muted">{t.prefix}… · {t.scopes.join(', ')} · used {when(t.last_used_at)}{t.expires_at ? ` · expires ${when(t.expires_at)}` : ''}</div>
+            <div key={t.id} className="px-3 py-2.5 border-b border-line last:border-b-0">
+              <div className="flex items-center gap-2">
+                <div className="flex-1 min-w-0">
+                  <div className="font-medium truncate">{t.name}</div>
+                  <div className="text-[12px] text-muted">{t.prefix}… · {t.scopes.join(', ')} · used {when(t.last_used_at)}{t.expires_at ? ` · expires ${when(t.expires_at)}` : ''}</div>
+                </div>
+                <Button small variant="ghost" onClick={() => setEditing(editing?.id === t.id ? null : { id: t.id, scopes: t.scopes })}>Edit</Button>
+                <Button small variant="ghost" onClick={() => confirm(`Revoke "${t.name}"? Scripts using it stop working.`) && revoke.mutate(t.id)}>Revoke</Button>
               </div>
-              <Button small variant="ghost" onClick={() => confirm(`Revoke "${t.name}"? Scripts using it stop working.`) && revoke.mutate(t.id)}>Revoke</Button>
+              {editing?.id === t.id && (
+                <div className="mt-2.5 space-y-2.5">
+                  <ScopeChecks me={me} scopes={editing.scopes} onChange={(scopes) => setEditing({ id: t.id, scopes })} />
+                  <ErrorText error={rescope.error} />
+                  <div className="flex gap-2">
+                    <Button small variant="primary" disabled={!editing.scopes.length || rescope.isPending} onClick={() => saveScopes(t, editing.scopes)}>Save</Button>
+                    <Button small variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
+                  </div>
+                  <ul className="text-[12px] text-muted space-y-0.5">
+                    <li>Made {when(t.created_at)}</li>
+                    {t.changes.map((c) => <li key={c.at}>{when(c.at)}{c.user ? ` by ${c.user}` : ''}: {c.from.join(', ')} → {c.to.join(', ')}</li>)}
+                  </ul>
+                </div>
+              )}
             </div>
           ))}
           {settings?.legacy_token && (
@@ -433,16 +477,7 @@ function AccessSection({ me }: { me: Me | undefined }) {
         <form className="mx-3 mt-3 rounded-xl border border-line bg-panel p-3" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
           <Field label="New token for"><input className={inputCls} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. laptop skills" /></Field>
           <Field label="It may" group hint="From another machine a token only gets read and tracker, whatever it was made with.">
-            <div className="space-y-1.5">
-              {/* projects and install settings are the install owner's alone */}
-              {Object.entries(SCOPE_INFO).filter(([scope]) => scope !== 'admin' || me?.is_owner).map(([scope, info]) => (
-                <label key={scope} className="flex items-center gap-2 text-[14px]">
-                  <input type="checkbox" className="size-4 accent-[var(--color-accent-strong)]" checked={form.scopes.includes(scope)}
-                    onChange={(e) => setForm({ ...form, scopes: e.target.checked ? [...form.scopes, scope] : form.scopes.filter((x) => x !== scope) })} />
-                  <span className="font-medium">{scope}</span><span className="text-muted">{info}</span>
-                </label>
-              ))}
-            </div>
+            <ScopeChecks me={me} scopes={form.scopes} onChange={(scopes) => setForm({ ...form, scopes })} />
           </Field>
           <Field label="Expires">
             <select className={inputCls} value={form.days} onChange={(e) => setForm({ ...form, days: e.target.value })}>
