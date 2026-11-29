@@ -60,8 +60,13 @@ If something is missing:
 1. **Check the server**: `dispatch config`. The server must answer and the token must be `valid`
    (if not, see the table above and 1b).
 2. **List the projects**: `dispatch projects`. Find this repo's project. Do not guess the key.
-   **This script cannot create projects.** If there is none for the repo, ask the user to make one
-   in the Dispatch app, then go on.
+   If there is none for the repo, ask the user whether to make one. If yes:
+   `dispatch project create "Name" --repos ~/projects/name` (a local git folder inside the worker's
+   `LOCAL_REPO_DIRS`, or a GitHub repo as `owner/name` or a github.com URL; comma-separated). It
+   prints the new key and link; the key comes from the name unless you pass `--key KEY`. Other
+   options: `--description`, `--importance-scale a,b,c,d`, `--effort-scale a,b,..`, `--plan-first`.
+   This needs a token with the `admin` scope, used on the server's own machine; with a `tracker`
+   token, ask the user to make the project in the Dispatch app instead.
 3. **Read the sibling repos' files for house style**: `ls ../*/.dispatch.md`, and read them. They
    show how this user names modules and tags, what images to ask for, and how changelogs look. Copy
    that style where it fits.
@@ -97,6 +102,11 @@ When a token is refused (`token: rejected`, "not signed in", or "redirected to â
 3. "redirected to auth.â€¦" means a sign-in proxy answered, not Dispatch. The token is not valid for
    that host, or the host does not let tokens through. Use the address the token was made on, often
    the LAN one.
+
+**Repos of a project** (also `admin`): `dispatch repo list`, `dispatch repo add REPO [--branch B]
+[--check "npm test"]`, `dispatch repo remove REPO`. GitHub repos are checked on GitHub and get their
+default branch from there. Removing takes the repo out of the project only: the folder and the
+GitHub repo stay.
 
 `dispatch scales` shows the project's importance labels (4 levels) and effort labels. Use those
 labels in `--importance` and `--effort`.

@@ -5,7 +5,8 @@ import { OPEN_ITEM_STATUSES, projectInput, projectPatch, isRepoSubdir, repoInput
 import { HttpError, intParam, notFound, type Ctx } from './ctx.ts';
 import { assertWritable, setDisabled } from '../projectLock.ts';
 import { principalName } from '../access.ts';
-import { addHostedRepo, addLocalRepo, assertNameFree, mergeNote, ownerName, setPlacement } from '../repos.ts';
+import { addGithubRepo, addHostedRepo, addLocalRepo, assertNameFree, looksLikePath, mergeNote, ownerName, setPlacement } from '../repos.ts';
+import { suggestKey } from '../assistant.ts';
 
 export function projectRoutes(app: FastifyInstance, { store, hub, github, workers, users, bus, hosted, sessions }: Ctx) {
   const project = (key: unknown) => {
@@ -36,7 +37,10 @@ export function projectRoutes(app: FastifyInstance, { store, hub, github, worker
   );
 
   app.post('/api/projects', async (req) => {
-    const input = projectInput.parse(req.body);
+    const body = (req.body ?? {}) as { key?: unknown; name?: unknown };
+    // no key: one from the name, as the assistant picks it (DISP-271)
+    const key = body.key ?? (typeof body.name === 'string' && body.name.trim() ? suggestKey(body.name, (k) => !!store.projectByKey(k)) : undefined);
+    const input = projectInput.parse({ ...body, key });
     if (store.projectByKey(input.key)) throw new HttpError(409, `Key ${input.key} is taken`);
     const created = store.createProject(input);
     bus.emit({ t: 'project', key: created.key });
@@ -95,7 +99,15 @@ export function projectRoutes(app: FastifyInstance, { store, hub, github, worker
 
   app.post('/api/projects/:key/repos', async (req) => {
     const p = project((req.params as { key: string }).key);
-    const body = (req.body ?? {}) as { local_path?: string; hosted?: unknown };
+    const body = (req.body ?? {}) as { local_path?: string; hosted?: unknown; repo?: unknown };
+    // a local folder or a GitHub repo in one field, the way the CLI and the assistant name it (DISP-271)
+    if (typeof body.repo === 'string' && !looksLikePath(body.repo)) {
+      const input = z.object({ repo: z.string().min(1), default_branch: z.string().min(1).optional(), check_command: z.string().nullable().optional() }).parse(req.body);
+      const { repo, info, already } = await addGithubRepo(store, github, sessions.identity?.(req.principal!.user, p) ?? null, p, input.repo, input);
+      bus.emit({ t: 'project', key: p.key });
+      return { ...repo, already, verified: info.verified, note: info.verified ? null : info.note };
+    }
+    if (typeof body.repo === 'string') body.local_path = body.repo;
     if (body.hosted) {
       const { hosted: input } = z.object({ hosted: z.object({ name: z.string().min(1), default_branch: z.string().min(1).optional(), import: z.string().optional(), upstream: z.string().optional(), check_command: z.string().nullable().optional() }) }).parse(req.body);
       const repo = await addHostedRepo(store, hosted, github, p, input);
@@ -104,9 +116,9 @@ export function projectRoutes(app: FastifyInstance, { store, hub, github, worker
     }
     if (body.local_path) {
       const input = z.object({ local_path: z.string().min(1), default_branch: z.string().optional(), check_command: z.string().nullable().optional(), worker_id: z.number().int().nullable().optional() }).parse(req.body);
-      const { repo, info } = await addLocalRepo(store, hub, p, input.local_path, input);
+      const { repo, info, already } = await addLocalRepo(store, hub, p, input.local_path, input);
       bus.emit({ t: 'project', key: p.key });
-      return { ...repo, note: mergeNote(info) };
+      return { ...repo, already, note: mergeNote(info) };
     }
     const input = repoInput.parse(req.body);
     assertNameFree(store, p.id, input.github_name);

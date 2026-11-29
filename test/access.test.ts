@@ -69,6 +69,41 @@ describe('tokens', () => {
     }
   });
 
+  it("changes a token's scopes in place, from the next request, and keeps the change (DISP-272)", async () => {
+    const s = await startServer({ DISABLE_AUTH: '', APP_PASSWORD: 'pw' });
+    try {
+      const login = await s.app.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw' } });
+      const cookie = String(login.headers['set-cookie']).split(';')[0];
+      await s.app.inject({ method: 'POST', url: '/api/projects', headers: { cookie }, payload: { key: 'TK', name: 'Tokens' } });
+      const { token, secret } = s.ctx.access.createToken('skill', ['read', 'tracker', 'sessions'], null, s.ctx.cfg.installOwner);
+      const call = (method: string, url: string, payload?: object) => s.app.inject({ method: method as 'GET', url, headers: { authorization: `Bearer ${secret}` }, payload });
+      const rescope = (scopes: string[], who: Record<string, string> = { cookie }) => s.app.inject({ method: 'PATCH', url: `/api/tokens/${token.id}`, headers: who, payload: { scopes } });
+
+      // narrowed: what it may still do works with the same secret; the rest is refused
+      expect((await rescope(['tracker'])).json()).toMatchObject({ scopes: ['tracker', 'read'], prefix: token.prefix });
+      expect((await call('POST', '/api/projects/TK/items', { title: 'Still allowed' })).statusCode).toBe(200);
+      expect((await call('POST', '/api/projects/TK/batches', { prompt: 'x' })).statusCode).toBe(403);
+      // a token cannot change tokens, not even its own
+      expect((await call('PATCH', `/api/tokens/${token.id}`, { scopes: ['admin'] })).statusCode).toBe(403);
+      // widened again
+      expect((await rescope(['read', 'sessions'])).statusCode).toBe(200);
+      expect((await call('POST', '/api/projects/TK/items', { title: 'No longer' })).statusCode).toBe(403);
+      expect((await call('GET', '/api/projects/TK')).statusCode).toBe(200);
+      expect((await rescope([])).statusCode).toBe(400);
+
+      const [t] = (await s.app.inject({ method: 'GET', url: '/api/tokens', headers: { cookie } })).json();
+      expect(t.changes).toEqual([
+        { user: s.ctx.cfg.installOwner, from: ['read', 'tracker', 'sessions'], to: ['tracker', 'read'], at: expect.any(String) },
+        { user: s.ctx.cfg.installOwner, from: ['tracker', 'read'], to: ['read', 'sessions'], at: expect.any(String) },
+      ]);
+      // a revoked token stays as it was
+      s.ctx.access.revokeToken(token.id);
+      expect((await rescope(['read'])).statusCode).toBe(404);
+    } finally {
+      await s.app.close();
+    }
+  });
+
   it('the old single token keeps working until retired, with the same remote limit', async () => {
     const s = await startServer({ DISABLE_AUTH: '', APP_PASSWORD: 'pw' });
     try {

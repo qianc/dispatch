@@ -752,8 +752,8 @@ function ProjectSettings({ project }: { project: ProjectSummary }) {
       if (isPath) {
         return api.post<{ note?: string | null }>(`/projects/${project.key}/repos`, { local_path: repo.full.trim(), default_branch: repo.default_branch || undefined, check_command: repo.check_command || null, worker_id: repo.worker_id ? Number(repo.worker_id) : null });
       }
-      const [github_owner, github_name] = repo.full.replace(/^https:\/\/github.com\//, '').replace(/\.git$/, '').split('/');
-      return api.post<{ note?: string | null }>(`/projects/${project.key}/repos`, { github_owner, github_name, default_branch: repo.default_branch || 'main', check_command: repo.check_command || null });
+      // checked on GitHub, its default branch looked up when none is given (DISP-271)
+      return api.post<{ note?: string | null }>(`/projects/${project.key}/repos`, { repo: repo.full.trim(), default_branch: repo.default_branch || undefined, check_command: repo.check_command || null });
     },
     onSuccess: (r) => { setRepo({ full: '', default_branch: '', check_command: '', worker_id: '' }); setRepoNote(r.note ?? null); refresh(); },
   });

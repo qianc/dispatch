@@ -130,6 +130,7 @@ export const PROJECT_WRITES: Record<string, ((store: Store, params: Params) => n
   'POST /api/push/test': null,
   'POST /api/tokens': null,
   'DELETE /api/tokens/:id': null,
+  'PATCH /api/tokens/:id': null,
   'POST /api/workers': null,
   'PATCH /api/workers/:id': null,
   'DELETE /api/workers/:id': null,

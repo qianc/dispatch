@@ -152,6 +152,7 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'GET /api/notices': 'read',
   'GET /api/tokens': 'user',
   'POST /api/tokens': 'user',
+  'PATCH /api/tokens/:id': 'user',
   'DELETE /api/tokens/:id': 'user',
   'GET /api/workers': 'read',
   'POST /api/workers': 'user',
@@ -218,6 +219,8 @@ export interface ApiToken {
   expires_at: string | null;
   last_used_at: string | null;
   revoked_at: string | null;
+  /** its scopes changed after it was made (DISP-272), oldest first */
+  changes: { user: string | null; from: Scope[]; to: Scope[]; at: string }[];
 }
 
 export const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -424,7 +427,19 @@ export class Access {
       id: Number(r.id), name: String(r.name), prefix: String(r.prefix), scopes: JSON.parse(String(r.scopes)), user: (r.user as string | null) ?? null,
       created_at: String(r.created_at), expires_at: (r.expires_at as string | null) ?? null,
       last_used_at: (r.last_used_at as string | null) ?? null, revoked_at: (r.revoked_at as string | null) ?? null,
+      changes: this.db.all<{ user: string | null; from_scopes: string; to_scopes: string; at: string }>('SELECT user, from_scopes, to_scopes, at FROM api_token_changes WHERE token_id = ? ORDER BY id', Number(r.id))
+        .map((c) => ({ user: c.user, from: JSON.parse(c.from_scopes), to: JSON.parse(c.to_scopes), at: c.at })),
     }));
+  }
+
+  /** New scopes for a token, kept with its secret; the next request with it gets them (DISP-272). */
+  setTokenScopes(id: number, scopes: Scope[], by: string) {
+    this.db.tx(() => {
+      const old = this.db.get<{ scopes: string }>('SELECT scopes FROM api_tokens WHERE id = ?', id)!.scopes;
+      this.db.run('UPDATE api_tokens SET scopes = ? WHERE id = ?', JSON.stringify(scopes), id);
+      this.db.run('INSERT INTO api_token_changes (token_id, user, from_scopes, to_scopes) VALUES (?, ?, ?, ?)', id, by, old, JSON.stringify(scopes));
+    });
+    return this.tokens().find((t) => t.id === id)!;
   }
 
   /** A new token; its secret is returned this once and only its hash is kept. */
