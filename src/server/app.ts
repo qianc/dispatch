@@ -304,7 +304,7 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
     if (who.kind === 'user' && !fromOwnOrigin(req)) return reply.status(403).send({ error: 'This request came from another site. Open Dispatch itself.' });
     if (who.kind === 'token') console.log(`token "${who.name}"${who.local ? '' : ' (remote)'}: ${req.method} ${req.url.split('?')[0]}`);
     if (need === 'user' ? who.kind !== 'user' : !who.scopes.has(need)) {
-      return reply.status(403).send({ error: need === 'user' ? 'Only a signed-in person can do this, not a token.' : `This needs the "${need}" scope${who.kind === 'token' && !who.local ? ' (tokens used from another machine are limited to read and tracker)' : ''}.` });
+      return reply.status(403).send({ error: need === 'user' ? 'Only a signed-in person can do this, not a token.' : `This needs the "${need}" scope${who.kind === 'token' && !who.full ? ` (tokens used from an address not in TOKEN_FULL_ACCESS_FROM are limited to ${cfg.remoteTokenScopes.join(' and ') || 'nothing'})` : ''}.` });
     }
     // projects and install settings: the install owner only (or the legacy token, which acts for the install)
     if (need === 'admin' && !who.legacy && !users.isOwner(who.user)) {

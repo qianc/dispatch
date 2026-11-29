@@ -344,6 +344,7 @@ file: `NAME_FILE=/run/secrets/name` (swarm and Kubernetes secrets).
 | `DISPATCH_SECRET_KEY` | a `secret.key` file beside the database | Key for the GitHub tokens people connect (64 hex characters, e.g. `openssl rand -hex 32`). Keep it apart from the data; with another key the stored tokens cannot be read until the old key is back. |
 | `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | | A GitHub OAuth App for "Connect with GitHub" (Settings → Your GitHub). Its callback URL is `PUBLIC_URL/api/github/oauth/callback`. Without it, people paste a token. |
 | `TOKEN_REMOTE_SCOPES` | `read,tracker` | What personal tokens may do from another machine. |
+| `TOKEN_FULL_ACCESS_FROM` | `127.0.0.0/8,::1` | Addresses and IPv4 CIDRs where personal tokens get all their scopes. |
 | `TZ` | `UTC` (Docker) | Time zone of scheduled runs, e.g. `Europe/Berlin`. In Docker the compose files set it, so put it in the shell or the `.env` file next to them, not in `server.env`. |
 | `UPDATE_REPO` | the `origin` of the server's checkout | Dispatch's own repo on GitHub (`owner/name`), where it looks for new versions. A server from an image must set it. See [Updates](#updates). |
 | `UPDATE_BRANCH` | `main` | The release branch. Only its commits are installed. |
@@ -668,8 +669,12 @@ has all of them.
 
 **Tokens** for scripts and skills: Settings → Tokens (each person has their own). A token has a name, scopes (`tracker` by
 default), an optional expiry and a last-used time, is shown once and stored only as a hash, and can
-be revoked on its own. Used from another machine, a token only gets `read` and `tracker`
-(`TOKEN_REMOTE_SCOPES`), so a leaked token cannot start agents from outside. Making tokens needs a
+be revoked on its own. A token has all its scopes only from the addresses in
+`TOKEN_FULL_ACCESS_FROM` (IPs and IPv4 CIDRs; default `127.0.0.0/8,::1`, this machine). From
+anywhere else it only gets `read` and `tracker` (`TOKEN_REMOTE_SCOPES`), so a leaked token cannot
+start agents from outside. Behind a proxy in `TRUSTED_PROXIES`, the client's forwarded address is
+the one that counts. To use an admin token from another machine on the LAN, add that machine's
+address, e.g. `TOKEN_FULL_ACCESS_FROM=127.0.0.0/8,::1,192.168.10.42`. Making tokens needs a
 signed-in person; a token cannot make tokens.
 
 **Claude connector (MCP).** `PUBLIC_URL/mcp` is an MCP server with the tracker tools (list, read,
