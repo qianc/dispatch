@@ -33,6 +33,8 @@ export interface Config {
   authUsers: string[];
   /** scopes a token may use when the request does not come from this machine */
   remoteTokenScopes: string[];
+  /** addresses and IPv4 CIDRs where a token gets all its scopes (DISP-273) */
+  tokenFullAccessFrom: string[];
   /**
    * proxy mode, optional but recommended: a secret the proxy adds to every request (header
    * PROXY_SECRET_HEADER). Everything else on the proxy's host shares its address; with the secret,
@@ -113,6 +115,8 @@ export function loadConfig(raw = process.env): Config {
     authHeader: (env.AUTH_HEADER ?? 'Remote-User').toLowerCase(),
     authUsers: list(env.AUTH_USERS),
     remoteTokenScopes: env.TOKEN_REMOTE_SCOPES !== undefined ? list(env.TOKEN_REMOTE_SCOPES) : ['read', 'tracker'],
+    // where a token gets all its scopes (DISP-273): addresses and IPv4 CIDRs; elsewhere only remoteTokenScopes
+    tokenFullAccessFrom: env.TOKEN_FULL_ACCESS_FROM !== undefined ? list(env.TOKEN_FULL_ACCESS_FROM) : ['127.0.0.0/8', '::1'],
     proxySecret: env.PROXY_SECRET || null,
     githubGitBase: (env.GITHUB_GIT_BASE ?? 'https://github.com').replace(/\/$/, ''),
     githubApiUrl: (env.GITHUB_API_URL ?? 'https://api.github.com').replace(/\/$/, ''),

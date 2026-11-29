@@ -7,8 +7,8 @@
 //   sessions start, steer and merge agent work (runs code on this machine)
 //   admin    projects, repos, settings
 // Users have every scope. Tokens have the scopes they were made with, but only `remoteTokenScopes`
-// (read + tracker by default) when the request does not come from this machine, so a leaked token
-// can never start agents from outside.
+// (read + tracker by default) when the request does not come from `tokenFullAccessFrom` (this
+// machine by default, DISP-273), so a leaked token can never start agents from outside.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 import type { FastifyRequest } from 'fastify';
@@ -200,6 +200,8 @@ export interface Principal {
   user: string | null;
   /** the single API token from before named tokens (it acts for the install) */
   legacy?: boolean;
+  /** a token from an address in TOKEN_FULL_ACCESS_FROM: it has all its scopes here (DISP-273) */
+  full?: boolean;
 }
 
 /** Who did something, for the record: a user name, "token ci", "OAuth Claude Code". */
@@ -277,14 +279,19 @@ export function clientKey(ip: string): string {
  * proxy added. An IPv6 client is its /64 (see clientKey).
  */
 export function clientIp(req: Pick<FastifyRequest, 'socket' | 'headers'>, trustedProxies: string[]) {
+  return clientKey(forwardedIp(req, trustedProxies));
+}
+
+/** The client's own address behind trusted proxies, as clientIp finds it, but the address itself (not its /64). */
+export function forwardedIp(req: Pick<FastifyRequest, 'socket' | 'headers'>, trustedProxies: string[]) {
   const ip = req.socket.remoteAddress ?? 'unknown';
   const trusted = (a: string) => isLoopback(a) || ipInList(a, trustedProxies);
-  if (!trusted(ip)) return clientKey(ip);
+  if (!trusted(ip)) return ip;
   // some proxies add the port: "1.2.3.4:5678", "[2001:db8::1]:443"
   const noPort = (h: string) => h.match(/^\[(.+)\](?::\d+)?$/)?.[1] ?? h.replace(/^(\d+\.\d+\.\d+\.\d+):\d+$/, '$1');
   const hops = String(req.headers['x-forwarded-for'] ?? '').split(',').map((h) => noPort(h.trim())).filter(Boolean);
   while (hops.length > 1 && trusted(hops.at(-1)!)) hops.pop();
-  return clientKey(hops.at(-1) ?? ip);
+  return hops.at(-1) ?? ip;
 }
 
 // ---------- browsers ----------
@@ -345,7 +352,10 @@ export class Access {
       // the proxy's host is shared (other containers have its address): the proxy proves itself
       proxy = safeEqual(String(req.headers[this.cfg.proxySecretHeader] ?? ''), this.cfg.proxySecret);
     }
-    return { local: isLoopback(ip), proxy };
+    const local = isLoopback(ip);
+    // a forwarded address only from this machine or a proxy that proved itself
+    const client = local || proxy ? forwardedIp(req, this.cfg.trustedProxies) : ip;
+    return { local, proxy, full: ipInList(client, this.cfg.tokenFullAccessFrom) };
   }
 
   /**
@@ -390,22 +400,23 @@ export class Access {
 
   /** Who is making this request, or null (not signed in, or a bad token). */
   principal(req: FastifyRequest): Principal | null {
-    const { local } = this.from(req);
+    const { local, full } = this.from(req);
     const bearer = req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
-    if (bearer) return this.tokenPrincipal(bearer, local);
+    if (bearer) return this.tokenPrincipal(bearer, local, full);
     const user = this.browserUser(req);
     return user ? { kind: 'user', name: user, scopes: new Set(SCOPES), local, user } : null;
   }
 
-  private limit(scopes: Scope[], local: boolean): Set<Scope> {
-    return new Set(local ? scopes : scopes.filter((s) => this.cfg.remoteTokenScopes.includes(s)));
+  /** `full`: the request comes from an address in tokenFullAccessFrom */
+  private limit(scopes: Scope[], full: boolean): Set<Scope> {
+    return new Set(full ? scopes : scopes.filter((s) => this.cfg.remoteTokenScopes.includes(s)));
   }
 
-  private tokenPrincipal(secret: string, local: boolean): Principal | null {
+  private tokenPrincipal(secret: string, local: boolean, full: boolean): Principal | null {
     // the single token from before named tokens: kept working until it is retired in Settings
     const legacy = this.db.setting('api_token');
     if (legacy && safeEqual(secret, legacy)) {
-      return { kind: 'token', name: 'legacy API token', scopes: this.limit([...SCOPES], local), local, user: null, legacy: true };
+      return { kind: 'token', name: 'legacy API token', scopes: this.limit([...SCOPES], full), local, full, user: null, legacy: true };
     }
     const row = this.db.get<{ id: number; name: string; scopes: string; user: string | null; expires_at: string | null; revoked_at: string | null }>(
       'SELECT id, name, scopes, user, expires_at, revoked_at FROM api_tokens WHERE hash = ?', sha256(secret),
@@ -413,7 +424,7 @@ export class Access {
     if (!row || row.revoked_at || (row.expires_at && row.expires_at < now())) return null;
     if (isRemovedUser(this.cfg.authUsers, row.user)) return null;
     this.db.run('UPDATE api_tokens SET last_used_at = ? WHERE id = ?', now(), row.id);
-    return { kind: 'token', name: row.name, scopes: this.limit(JSON.parse(row.scopes), local), local, token_id: row.id, user: row.user };
+    return { kind: 'token', name: row.name, scopes: this.limit(JSON.parse(row.scopes), full), local, full, token_id: row.id, user: row.user };
   }
 
   // ---------- named tokens ----------

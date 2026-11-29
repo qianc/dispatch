@@ -104,6 +104,26 @@ describe('tokens', () => {
     }
   });
 
+  it('a token has all its scopes from the addresses in TOKEN_FULL_ACCESS_FROM (DISP-273)', async () => {
+    const s = await startServer({ DISABLE_AUTH: '', APP_PASSWORD: 'pw', TRUSTED_PROXIES: PROXY, TOKEN_FULL_ACCESS_FROM: `127.0.0.1,${LAN}` });
+    try {
+      const full = s.ctx.access.createToken('everything', ['read', 'tracker', 'sessions', 'admin'], null, s.ctx.cfg.installOwner).secret;
+      const settings = (remoteAddress: string, headers: Record<string, string> = {}) =>
+        s.app.inject({ method: 'GET', url: '/api/settings', remoteAddress, headers: { authorization: `Bearer ${full}`, ...headers } });
+      expect((await settings('127.0.0.1')).statusCode).toBe(200);
+      expect((await settings(LAN)).statusCode).toBe(200);
+      // through the trusted proxy, the client's own address counts
+      expect((await settings(PROXY, { 'x-forwarded-for': LAN })).statusCode).toBe(200);
+      expect((await settings(PROXY, { 'x-forwarded-for': '192.168.1.99' })).statusCode).toBe(403);
+      // an address not in the list, also one that claims a forwarded address it may not
+      const other = await settings('192.168.1.99', { 'x-forwarded-for': LAN });
+      expect(other.statusCode).toBe(403);
+      expect(other.json().error).toMatch(/not in TOKEN_FULL_ACCESS_FROM are limited to read and tracker/);
+    } finally {
+      await s.app.close();
+    }
+  });
+
   it('the old single token keeps working until retired, with the same remote limit', async () => {
     const s = await startServer({ DISABLE_AUTH: '', APP_PASSWORD: 'pw' });
     try {

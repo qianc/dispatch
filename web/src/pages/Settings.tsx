@@ -386,6 +386,9 @@ function WorkersSection({ me }: { me: Me | undefined }) {
   );
 }
 
+/** Where a token has all its scopes (DISP-273); the server's TOKEN_FULL_ACCESS_FROM sets it. */
+const REMOTE_HINT = 'A token gets all its scopes only from this machine, or from the addresses in the server\'s TOKEN_FULL_ACCESS_FROM. From anywhere else it only gets read and tracker, whatever it was given.';
+
 /** The scopes a token may have, as checkboxes. */
 function ScopeChecks({ me, scopes, onChange }: { me: Me | undefined; scopes: string[]; onChange: (scopes: string[]) => void }) {
   return (
@@ -450,6 +453,7 @@ function AccessSection({ me }: { me: Me | undefined }) {
               {editing?.id === t.id && (
                 <div className="mt-2.5 space-y-2.5">
                   <ScopeChecks me={me} scopes={editing.scopes} onChange={(scopes) => setEditing({ id: t.id, scopes })} />
+                  <p className="text-[12px] text-muted">{REMOTE_HINT}</p>
                   <ErrorText error={rescope.error} />
                   <div className="flex gap-2">
                     <Button small variant="primary" disabled={!editing.scopes.length || rescope.isPending} onClick={() => saveScopes(t, editing.scopes)}>Save</Button>
@@ -476,7 +480,7 @@ function AccessSection({ me }: { me: Me | undefined }) {
         </Card>
         <form className="mx-3 mt-3 rounded-xl border border-line bg-panel p-3" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
           <Field label="New token for"><input className={inputCls} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. laptop skills" /></Field>
-          <Field label="It may" group hint="From another machine a token only gets read and tracker, whatever it was made with.">
+          <Field label="It may" group hint={REMOTE_HINT}>
             <ScopeChecks me={me} scopes={form.scopes} onChange={(scopes) => setForm({ ...form, scopes })} />
           </Field>
           <Field label="Expires">
