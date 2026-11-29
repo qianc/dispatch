@@ -11,16 +11,10 @@ import type { Users } from './users.ts';
 import type { Notifier } from './notify.ts';
 import type { Store } from './store.ts';
 import type { WorkerHub } from './workerHub.ts';
-import { addLocalRepo, assertNameFree, looksLikePath, mergeNote } from './repos.ts';
+import { addGithubRepo, addLocalRepo, inspectGithubRepo, looksLikePath, mergeNote, parseRepo } from './repos.ts';
 import { assertWritable, setDisabled } from './projectLock.ts';
-import { isRefusal } from './identity.ts';
 
-/** "https://github.com/o/r(.git)", "git@github.com:o/r.git", "github.com/o/r" or "o/r" → { owner, name } */
-export function parseRepo(input: string): { owner: string; name: string } {
-  const m = input.trim().match(/^(?:(?:https?:\/\/)?(?:www\.)?github\.com[/:]|git@github\.com:)?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/);
-  if (!m) throw new Error(`Not a GitHub repo: ${input}. Use owner/name or a github.com URL.`);
-  return { owner: m[1], name: m[2] };
-}
+export { parseRepo };
 
 /** A free project key from a name: "Deck builder" → "DB", "Decks" → "DECKS"; adds digits if taken. */
 export function suggestKey(name: string, taken: (k: string) => boolean): string {
@@ -123,20 +117,8 @@ export class AssistantTools {
    * The repo as GitHub sees it, asked as the chat's starter (DISP-63): their own token, or the env
    * accounts for the install owner and a chat with no user. Someone not connected gets told why.
    */
-  async inspectRepo(s: Session, input: string, project: Project | null = null) {
-    const { owner, name } = parseRepo(input);
-    const id = this.sessions.identity?.(s.started_by, project) ?? null;
-    if (id && isRefusal(id)) return { owner, name, verified: false, note: `Could not check the repo on GitHub: ${id.message}` };
-    const client = id?.source === 'user' ? this.github.clientForToken(id.token) : this.github.clientFor({ github_account: project?.github_account ?? null });
-    if (!client) return { owner, name, verified: false, note: 'No GitHub token: could not check the repo. Assume branch "main" unless the user says otherwise.' };
-    try {
-      const { data } = await client.repos.get({ owner, repo: name });
-      return { owner: data.owner.login, name: data.name, verified: true, default_branch: data.default_branch, description: data.description, private: data.private, url: data.html_url };
-    } catch (e) {
-      const status = (e as { status?: number }).status;
-      if (status === 404) throw new Error(`GitHub repo ${owner}/${name} not found, or the token cannot see it.`);
-      throw e;
-    }
+  inspectRepo(s: Session, input: string, project: Project | null = null) {
+    return inspectGithubRepo(this.github, this.sessions.identity?.(s.started_by, project) ?? null, project, input);
   }
 
   private projectSummary(p: Project) {
@@ -424,12 +406,8 @@ export class AssistantTools {
       if (already) return `${info.path} is already in ${project.key}`;
       return { repo: `local: ${repo.local_path}`, default_branch: repo.default_branch, note: mergeNote(info) ?? undefined };
     }
-    const info = await this.inspectRepo(s, input, project);
-    const default_branch = branch ?? ('default_branch' in info && info.default_branch ? info.default_branch : 'main');
-    const exists = this.store.repos(project.id).find((r) => r.github_owner.toLowerCase() === info.owner.toLowerCase() && r.github_name.toLowerCase() === info.name.toLowerCase());
-    if (exists) return `${info.owner}/${info.name} is already in ${project.key}`;
-    assertNameFree(this.store, project.id, info.name);
-    const repo = this.store.addRepo(project.id, { github_owner: info.owner, github_name: info.name, default_branch, check_command: check });
+    const { repo, info, already } = await addGithubRepo(this.store, this.github, this.sessions.identity?.(s.started_by, project) ?? null, project, input, { default_branch: branch, check_command: check });
+    if (already) return `${info.owner}/${info.name} is already in ${project.key}`;
     this.bus.emit({ t: 'project', key: project.key });
     return { repo: `${repo.github_owner}/${repo.github_name}`, default_branch: repo.default_branch, verified_on_github: info.verified };
   }

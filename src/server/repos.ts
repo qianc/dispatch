@@ -6,6 +6,7 @@ import { HttpError } from './routes/ctx.ts';
 import type { WorkerHub } from './workerHub.ts';
 import type { GitHub } from './github.ts';
 import type { HostedGit } from './hosted.ts';
+import { isRefusal, type GithubIdentity, type IdentityRefusal } from './identity.ts';
 
 export const looksLikePath = (s: string) => /^(\/|~\/|~$|\.\.?\/)/.test(s.trim());
 
@@ -138,6 +139,46 @@ export function ownerName(v: string): { owner: string; name: string } {
   const m = OWNER_NAME.exec(v.trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, ''));
   if (!m) throw new HttpError(400, `"${v}" is not a GitHub repo: write it as owner/name.`);
   return { owner: m[1], name: m[2] };
+}
+
+/** "https://github.com/o/r(.git)", "git@github.com:o/r.git", "github.com/o/r" or "o/r" → { owner, name } */
+export function parseRepo(input: string): { owner: string; name: string } {
+  const m = input.trim().match(/^(?:(?:https?:\/\/)?(?:www\.)?github\.com[/:]|git@github\.com:)?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/);
+  if (!m) throw new HttpError(400, `Not a GitHub repo: ${input}. Use owner/name or a github.com URL.`);
+  return { owner: m[1], name: m[2] };
+}
+
+/**
+ * The repo as GitHub sees it, asked as `id` (DISP-63): their own token, or the project's env account.
+ * Someone not connected, or no token at all: not verified, with a note why. Not found: refused.
+ */
+export async function inspectGithubRepo(github: GitHub, id: GithubIdentity | IdentityRefusal | null, project: Project | null, input: string) {
+  const { owner, name } = parseRepo(input);
+  if (id && isRefusal(id)) return { owner, name, verified: false as const, note: `Could not check the repo on GitHub: ${id.message}` };
+  const client = id?.source === 'user' ? github.clientForToken(id.token) : github.clientFor({ github_account: project?.github_account ?? null });
+  if (!client) return { owner, name, verified: false as const, note: 'No GitHub token: could not check the repo. Assume branch "main" unless the user says otherwise.' };
+  try {
+    const { data } = await client.repos.get({ owner, repo: name });
+    return { owner: data.owner.login, name: data.name, verified: true as const, default_branch: data.default_branch, description: data.description, private: data.private, url: data.html_url };
+  } catch (e) {
+    const status = (e as { status?: number }).status;
+    if (status === 404) throw new HttpError(400, `GitHub repo ${owner}/${name} not found, or the token cannot see it.`);
+    throw e;
+  }
+}
+
+/**
+ * Add a GitHub repo (owner/name or URL) after GitHub has checked it; its default branch comes from
+ * GitHub unless one is given. The app, the CLI and the assistant all add GitHub repos this way (DISP-271).
+ */
+export async function addGithubRepo(store: Store, github: GitHub, id: GithubIdentity | IdentityRefusal | null, project: Project, input: string, opts: { default_branch?: string; check_command?: string | null } = {}) {
+  const info = await inspectGithubRepo(github, id, project, input);
+  const exists = store.repos(project.id).find((r) => r.github_owner.toLowerCase() === info.owner.toLowerCase() && r.github_name.toLowerCase() === info.name.toLowerCase());
+  if (exists) return { repo: exists, info, already: true };
+  assertNameFree(store, project.id, info.name);
+  const default_branch = opts.default_branch || (info.verified ? info.default_branch : 'main');
+  const repo = store.addRepo(project.id, { github_owner: info.owner, github_name: info.name, default_branch, check_command: opts.check_command ?? null });
+  return { repo, info, already: false };
 }
 
 /** A session's worktree folder is the repo's name, so a project's repos need distinct names (DISP-142). */

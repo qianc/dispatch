@@ -382,7 +382,7 @@ describe('dispatch-backlog skill script', () => {
 
     const unknown = await runIn(root, env, 'init', '--project', 'NOPE');
     expect(unknown.err).toContain('there is no project NOPE');
-    expect(unknown.err).toContain('This script cannot create projects');
+    expect(unknown.err).toContain('dispatch project create NAME');
 
     const done = await runIn(root, env, 'init', '--project', 'cli', '--url', s.base);
     expect(done.ok).toBe(true);

@@ -30,6 +30,17 @@ Setup
                                  check the server and token, list the projects, and write
                                  .dispatch.md at the repo root from the example (never overwrites)
 
+Projects (need a token with the admin scope, used on the server's own machine)
+  project create NAME [--key KEY] [--description D] [--importance-scale a,b,c,d]
+      [--effort-scale a,b,..] [--plan-first] [--repos R1,R2]
+                                 prints the key and link. KEY: picked from the name if not given
+  repo add REPO [--branch B] [--check CMD]
+                                 REPO: a local git folder (absolute or ~/ path, inside the
+                                 worker's LOCAL_REPO_DIRS), or a GitHub repo as owner/name or a
+                                 github.com URL (checked on GitHub, its default branch looked up)
+  repo remove REPO               take a repo out of the project (the folder and GitHub repo stay)
+  repo list                      the project's repos
+
 Reading
   config                         where the settings come from, whether the server takes the
                                  token, and the project's conventions
@@ -65,7 +76,7 @@ Sources (retros, reports)
 
 // ---------- args ----------
 // `--` ends the flags; `--k=v` takes any value; a word like "--force is needed" is text, not a flag
-const BOOL_FLAGS = new Set(['all', 'json', 'unreleased']);
+const BOOL_FLAGS = new Set(['all', 'json', 'unreleased', 'plan-first']);
 const FLAG_RE = /^--([a-z][a-z-]*)(?:=([\s\S]*))?$/;
 const argv = process.argv.slice(2);
 const flags = {};
@@ -370,6 +381,12 @@ async function unreleasedItems(labelling) {
 
 const leftOut = (n) => `left out ${n} older done item${n === 1 ? '' : 's'} with no label`;
 
+// ---------- repos ----------
+const repoLine = (r) => `${r.kind === 'hosted' ? `${r.github_name} (hosted)` : r.local_path ? `local: ${r.local_path}` : `${r.github_owner}/${r.github_name}`}  [${r.default_branch}]${r.check_command ? `  check: ${r.check_command}` : ''}`;
+// a local folder is this machine's: ~ is this user's home
+const expandHome = (r) => r.replace(/^~(?=$|\/)/, homedir());
+const repoAdded = (r) => `${r.already ? 'already there' : 'added'}: ${repoLine(r)}${r.note ? `\n  note: ${r.note}` : ''}`;
+
 // ---------- commands ----------
 const [cmd, ...rest] = pos;
 switch (cmd) {
@@ -410,7 +427,7 @@ switch (cmd) {
     const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
     const folder = basename(root);
     const match = projects.find((p) => norm(p.key) === norm(folder) || norm(p.name) === norm(folder));
-    const create = 'This script cannot create projects: make one in the Dispatch app, then run init again.';
+    const create = 'Make one with: dispatch project create NAME --repos .. (or in the Dispatch app), then run init again.';
     if (typeof flags.project !== 'string') {
       die(match
         ? `project ${match.key} matches the folder name "${folder}". If that is the one, run: dispatch init --project ${match.key}`
@@ -440,6 +457,50 @@ switch (cmd) {
     })();
     if (siblings.length) todo.push(`house style: sibling repos have their own files; read them first:\n    ${siblings.join('\n    ')}`);
     console.log(`\nstill to do:\n${todo.map((x) => `- ${x}`).join('\n')}`);
+    break;
+  }
+
+  case 'project': {
+    if (rest[0] !== 'create') die('project create NAME [...]');
+    const name = rest.slice(1).join(' ').trim() || (typeof flags.name === 'string' ? flags.name : '');
+    if (!name) die('project create needs a name');
+    const body = { name };
+    if (typeof flags.key === 'string') body.key = flags.key.toUpperCase();
+    if (typeof flags.description === 'string') body.description = flags.description;
+    if (typeof flags['importance-scale'] === 'string') body.importance_scale = list(flags['importance-scale']);
+    if (typeof flags['effort-scale'] === 'string') body.effort_scale = list(flags['effort-scale']);
+    if (flags['plan-first']) body.default_force_plan = true;
+    const p = await api('POST', '/projects', body);
+    console.log(`${p.key}  ${p.name}  ${URL_BASE}/p/${p.key}`);
+    // a repo that fails stops here with its error; the project and the repos before it stay
+    for (const r of list(flags.repos)) console.log(repoAdded(await api('POST', `/projects/${p.key}/repos`, { repo: expandHome(r) })));
+    break;
+  }
+
+  case 'repo': {
+    const [sub, target] = rest;
+    const p = await project();
+    if (sub === 'list') {
+      for (const r of p.repos) console.log(repoLine(r));
+      if (!p.repos.length) console.log(`(${p.key} has no repos)`);
+    } else if (sub === 'add') {
+      if (!target) die('repo add REPO [--branch B] [--check CMD]');
+      const body = { repo: expandHome(target) };
+      if (typeof flags.branch === 'string') body.default_branch = flags.branch;
+      if (typeof flags.check === 'string') body.check_command = flags.check;
+      console.log(repoAdded(await api('POST', `/projects/${p.key}/repos`, body)));
+    } else if (sub === 'remove') {
+      if (!target) die('repo remove REPO');
+      const path = resolve(expandHome(target)).replace(/\/+$/, '');
+      const gh = target.trim().match(/^(?:(?:https?:\/\/)?(?:www\.)?github\.com[/:]|git@github\.com:)?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/);
+      const low = (x) => String(x ?? '').toLowerCase();
+      const repo = p.repos.find((r) => r.local_path
+        ? [r.local_path, ...(r.placements ?? []).map((x) => x.local_path)].includes(path) || low(r.github_name) === low(target)
+        : (gh && low(r.github_owner) === low(gh[1]) && low(r.github_name) === low(gh[2])) || low(r.github_name) === low(target));
+      if (!repo) die(`${target} is not a repo of ${p.key}. Its repos:\n${p.repos.map(repoLine).join('\n') || '(none)'}`);
+      await api('DELETE', `/repos/${repo.id}`);
+      console.log(`removed ${repoLine(repo)} from ${p.key}`);
+    } else die('repo add|remove|list');
     break;
   }
 
