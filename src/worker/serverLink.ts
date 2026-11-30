@@ -337,6 +337,14 @@ export class ServerLink {
     return { dirs: [...dirs, ...extra], context, cwd };
   }
 
+  /** Whether a work session changed anything (DISP-274); undefined when it cannot tell. */
+  private async changesOf(spec: StartSpec): Promise<boolean | undefined> {
+    return this.workspaces.changes(spec.session_id, spec.repos, spec.branch).catch((e) => {
+      console.warn(`could not tell whether session ${spec.session_id} changed anything:`, (e as Error).message);
+      return undefined;
+    });
+  }
+
   /** A work session's branches of hosted repos, pushed to the server (the agent has no access itself). */
   async pushHostedBranches(spec: StartSpec) {
     if (!spec.branch) return;
@@ -511,19 +519,24 @@ export class ServerLink {
           if (!res.ok) text = `Note from Dispatch: setting up the worktree of ${repo.github_name} failed:\n\n${res.output}\n\nFix the environment first if your work needs it.\n\n${text}`;
         }
       }
-      const hostedWork = spec.kind === 'work' && !!spec.branch && spec.repos.some((r) => r.kind === 'hosted') && !this.shared.fake;
+      const work = spec.kind === 'work' && !!spec.branch && !this.shared.fake;
+      const hostedWork = work && spec.repos.some((r) => r.kind === 'hosted');
       // an idle that waits for its branch push: statuses after it wait too, so they reach the server in order (DISP-202)
       let pushing: Promise<void> | null = null;
       const deps: RunnerDeps = {
-        // a finished turn of work on a hosted repo: push its branch first, so the server sees it
+        // a finished turn of work: push its branch first on a hosted repo, so the server sees it, and
+        // say whether it changed anything (DISP-274)
         emit: (m) => {
           this.watchAgentCheck(spec, m);
           // the turn a status speaks for is the one at its writing, not after the push
           if (m.t === 'status' && m.ack === undefined && this.received.has(id)) m = { ...m, ack: this.received.get(id) };
-          if (hostedWork && m.t === 'status' && m.status === 'idle') {
+          if (work && m.t === 'status' && m.status === 'idle') {
+            const idle = m;
+            let changes: boolean | undefined;
             const p: Promise<void> = (pushing ?? Promise.resolve())
-              .then(() => this.job(`session ${id} pushes its branch`, () => this.pushHostedBranches(spec)))
-              .finally(() => this.send(m));
+              .then(() => (hostedWork ? this.job(`session ${id} pushes its branch`, () => this.pushHostedBranches(spec)) : undefined))
+              .then(async () => { changes = await this.changesOf(spec); })
+              .finally(() => this.send(changes === undefined ? idle : { ...idle, changes }));
             pushing = p;
             void p.finally(() => { if (pushing === p) pushing = null; });
           } else if (pushing && m.t === 'status') {
