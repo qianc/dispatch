@@ -1385,6 +1385,15 @@ export class Sessions {
             this.dispatch();
           });
         }
+        // a turn that ended well with nothing to merge: its items wait for the owner's review (DISP-274)
+        if (msg.status === 'idle' && s.kind === 'work' && was !== 'idle' && !msg.unclean && msg.changes === false) {
+          void (idleWork ?? Promise.resolve(false)).catch(() => false).then(() => this.reviewWithoutChanges(s.id))
+            .catch((e) => console.warn(`session ${s.id}: could not put its items in review:`, (e as Error).message));
+        }
+        // it works on them again
+        if (msg.status === 'running' && s.kind === 'work' && was !== 'running') {
+          for (const it of this.store.itemsByIds(s.item_ids)) if (it.status === 'in_review') this.bus.emit({ t: 'item', item: this.store.updateItem(it.id, { status: 'in_progress' }) });
+        }
         if (msg.status === 'idle' && proposed !== undefined) {
           // one notice for the turn: the proposal, with Claude's explanation
           const text = this.store.session(s.id)?.last_text || proposed;
@@ -2018,6 +2027,25 @@ export class Sessions {
    * if the owner was already told something about this turn (auto-merge result).
    */
   onWorkIdle: ((s: Session) => Promise<boolean>) | null = null;
+
+  /**
+   * A batch whose turn ended with no pull request, and whose worker found nothing changed in its
+   * checkouts (an investigation, a check): no merge will close its items, so they go to in review
+   * with its result, and the owner sets them to done (DISP-274). Nothing is closed on the agent's word.
+   */
+  private reviewWithoutChanges(sessionId: number) {
+    const s = this.store.session(sessionId);
+    // a new turn started, or the session ended, while GitHub was asked
+    if (!s || s.status !== 'idle' || this.store.prs({ session_id: s.id }).length) return;
+    const result = this.store.events(s.id).findLast((e) => e.body.kind === 'assistant');
+    const said = result?.body.kind === 'assistant' ? result.body.text.trim().slice(0, 8000) : '';
+    const comment = `[Session #${s.id}](/s/${s.id}) ended with no changes to the repos, so there is nothing to merge. Set this item to done if the result is what you wanted.${said ? `\n\nIts result:\n\n${said}` : ''}`;
+    for (const it of this.store.itemsByIds(s.item_ids)) {
+      if (it.status !== 'in_progress' && it.status !== 'in_review') continue;
+      this.store.addComment(it.id, 'claude', comment, s.id);
+      this.bus.emit({ t: 'item', item: it.status === 'in_review' ? this.store.item(it.id)! : this.store.updateItem(it.id, { status: 'in_review' }) });
+    }
+  }
 
   /**
    * A step's batch asks something (app.ts wires it to the orchestration). True: its orchestrator

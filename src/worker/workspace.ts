@@ -827,6 +827,16 @@ export class Workspaces {
     return out;
   }
 
+  /**
+   * Whether a work session's checkouts hold anything their default branches lack: commits, changed
+   * or new files (DISP-274). Undefined when a worktree is missing: then it cannot tell.
+   */
+  async changes(sessionId: number, repos: Repo[], branch: string | null): Promise<boolean | undefined> {
+    const left = await this.leftovers(sessionId, repos, branch);
+    if (!left.length || left.some((l) => !l.worktree)) return undefined;
+    return left.some((l) => l.dirty || l.untracked || (!!l.branch && !l.merged));
+  }
+
   /** A worktree other than `own` that has `branch` checked out, from `git worktree list` of `home`. */
   private async checkedOutElsewhere(home: string, branch: string, own: string): Promise<string | null> {
     const list = await run('git', ['worktree', 'list', '--porcelain'], home);

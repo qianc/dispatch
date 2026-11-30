@@ -146,8 +146,9 @@ export type SelfUpdateAnswer =
 /**
  * `ack`: the `turn_id` of the last start or send the worker had handed to the session when it wrote this.
  * `queued` (only in a hello): this status waits in the worker's outbox and comes right after the hello.
+ * `changes` (a work session's idle): whether a checkout has commits or files its default branch lacks; absent: not known (DISP-274).
  */
-export type StatusMsg = { t: 'status'; session_id: number; status: SessionStatus; sdk_session_id?: string; model?: string; error?: string; limit?: { resets_at: string | null }; unclean?: string; ack?: string; queued?: boolean };
+export type StatusMsg = { t: 'status'; session_id: number; status: SessionStatus; sdk_session_id?: string; model?: string; error?: string; limit?: { resets_at: string | null }; unclean?: string; ack?: string; queued?: boolean; changes?: boolean };
 
 export type WorkerToServer =
   /**
