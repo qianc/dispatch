@@ -39,7 +39,7 @@ describe('release_from_batch', () => {
     await s.ctx.sessions.rpc(work.id, 'release_from_batch', { key: held.key, reason: 'x' });
     expect(await status(held.id)).toBe('hold');
     // a retry takes the item while it is in progress: there is no older status to give back
-    const retry = s.ctx.store.createSession({ ...s.ctx.store.session(work.id)!, status: 'queued', retry_of: work.id });
+    const retry = s.ctx.store.createSession({ ...s.ctx.store.session(work.id)!, status: 'queued', worker_id: s.ctx.store.defaultWorkerId(), retry_of: work.id });
     await s.ctx.sessions.rpc(retry.id, 'release_from_batch', { key: a.key, reason: 'x' });
     expect(await status(a.id)).toBe('todo');
   });
@@ -55,7 +55,7 @@ describe('release_from_batch', () => {
     await s.call('PATCH', `/items/${a.id}`, { status: 'done' });
     await expect(release(a.key)).rejects.toThrow(`${a.key} is done: a closed item is not released.`);
     expect(s.ctx.store.session(work.id)!.item_ids).toEqual([a.id]);
-    const planner = s.ctx.store.createSession({ ...s.ctx.store.session(work.id)!, kind: 'planner', item_ids: [] });
+    const planner = s.ctx.store.createSession({ ...s.ctx.store.session(work.id)!, kind: 'planner', worker_id: s.ctx.store.defaultWorkerId(), item_ids: [] });
     await expect(release(a.key, 'x', planner.id)).rejects.toThrow(/Only a work session has a batch/);
   });
 });
