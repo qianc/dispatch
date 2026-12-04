@@ -189,6 +189,8 @@ const REPO_SELECT = `SELECT r.*, p.github_account AS project_github_account,
      FROM repo_placements rp WHERE rp.repo_id = r.id) AS placements_json
   FROM repos r JOIN projects p ON p.id = r.project_id`;
 const ITEM_SELECT = 'SELECT i.*, p.key AS project_key FROM items i JOIN projects p ON p.id = i.project_id';
+/** A batch takes an item: its status now is the one a release gives back (DISP-275). */
+const SESSION_ITEM_INSERT = 'INSERT INTO session_items (session_id, item_id, prev_status) SELECT ?, id, status FROM items WHERE id = ?';
 const SESSION_SELECT = `SELECT s.*, p.key AS project_key,
   (SELECT json_group_array(item_id) FROM session_items si WHERE si.session_id = s.id) AS item_ids
   FROM sessions s LEFT JOIN projects p ON p.id = s.project_id`;
@@ -515,9 +517,15 @@ export class Store {
     return this.db.get<Comment>('SELECT * FROM comments WHERE id = ?', lastId)!;
   }
 
-  /** Add items to a session's batch (no-op for ones already in it). */
+  /** Add items to a session's batch (no-op for ones already in it), each with the status it has now. */
   addSessionItems(sessionId: number, itemIds: number[]) {
-    for (const id of itemIds) this.db.run('INSERT OR IGNORE INTO session_items (session_id, item_id) VALUES (?, ?)', sessionId, id);
+    for (const id of itemIds) this.db.run(SESSION_ITEM_INSERT.replace('INSERT', 'INSERT OR IGNORE'), sessionId, id);
+  }
+  /** Take an item out of a session's batch (DISP-275): the status it had before the batch took it, or null. */
+  removeSessionItem(sessionId: number, itemId: number): ItemStatus | null {
+    const r = this.db.get<{ prev_status: ItemStatus | null }>('SELECT prev_status FROM session_items WHERE session_id = ? AND item_id = ?', sessionId, itemId);
+    this.db.run('DELETE FROM session_items WHERE session_id = ? AND item_id = ?', sessionId, itemId);
+    return r?.prev_status ?? null;
   }
 
   // ---------- item images ----------
@@ -673,7 +681,7 @@ export class Store {
         s.project_id, s.kind, s.title, s.status, s.force_plan ? 1 : 0, s.branch, s.initial_prompt, s.source_id, JSON.stringify(s.options ?? DEFAULT_RUN_OPTIONS), s.claude_account ?? null,
         s.worker_id, s.moved_from ?? null, s.release ? JSON.stringify(s.release) : null, s.schedule_id ?? null, s.started_by, s.retry_of ?? null, s.about_session ?? null, s.github_check ? 1 : 0,
       );
-      for (const id of s.item_ids) this.db.run('INSERT INTO session_items (session_id, item_id) VALUES (?, ?)', lastId, id);
+      for (const id of s.item_ids) this.db.run(SESSION_ITEM_INSERT, lastId, id);
       return this.session(lastId)!;
     });
   }

@@ -394,6 +394,10 @@ function orchestratorTools(rpc: Rpc, editItems: boolean): SdkMcpToolDefinition<a
         unblocks: z.number().int().optional().describe('fix_blocker: the step_id of the blocked step. Only that step and the steps that already wait for it may wait for the fix'),
       }),
     }, call(rpc, 'amend_plan')),
+    tool('release_from_batch', 'Give back an item that a step\'s batch took and that stopped (failed, or a plan you cancel): it leaves that batch, goes back to the status it had before (normally todo), and gets your reason as a comment. Not for done items, or a batch that still runs.', {
+      key: z.string().describe('Item key, e.g. AA-12'),
+      reason: z.string().min(1).describe('Why: the blocker, and what you saw, for the next session'),
+    }, call(rpc, 'release_from_batch')),
     tool('start_step', 'Start a step as a batch now. Dispatch refuses it when the plan is not approved, a step before it is not finished, or too many run at once; the answer says why. After it, end your turn.', { step_id }, call(rpc, 'start_step')),
     tool('retry_step', 'Run a failed step again as a new batch, once per step, without asking: when the failure looks passing (a flaky check, a worker that went away). Then start it with start_step. A second failure is the owner\'s.', {
       step_id,
@@ -506,6 +510,10 @@ export function dispatchMcp(kind: SessionKind, rpc: Rpc, readFile: (path: string
       tool('add_to_batch', 'Add existing items to this batch when the owner asks you to also work on them (e.g. "also look at 100"). Dispatch then tracks them with this session and closes them when the branch merges.', {
         keys: z.array(z.string()).min(1).describe('Item keys, e.g. ["HC-3"]'),
       }, call(rpc, 'add_to_batch')),
+      tool('release_from_batch', 'Give back an item of this batch that you cannot work on (blocked, or not yours to do): it leaves the batch, goes back to the status it had before (normally todo) so another session can take it, and gets your reason as a comment. Not for done items.', {
+        key: z.string().describe('Item key, e.g. HC-42'),
+        reason: z.string().min(1).describe('Why: the blocker, and what you saw, for the next session'),
+      }, call(rpc, 'release_from_batch')),
       createItem(rpc, 'File a new backlog item or bug you found that is outside this batch. It is linked to this session.', neighbours),
     );
     if (editItems) {

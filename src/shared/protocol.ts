@@ -200,7 +200,7 @@ export type WorkerToServer =
   | { t: 'update_result'; update_id: number; target: 'worker' | 'server'; ok: boolean; rolled_back: boolean; from: string | null; to: string; error?: string; log_tail?: string; not_now?: boolean };
 
 /** Calls the agent's `dispatch` MCP tools make back into the server. */
-export type RpcMethod = 'list_items' | 'get_item' | 'get_image' | 'add_to_batch' | 'create_item' | 'add_comment' | 'propose' | 'release_items'
+export type RpcMethod = 'list_items' | 'get_item' | 'get_image' | 'add_to_batch' | 'release_from_batch' | 'create_item' | 'add_comment' | 'propose' | 'release_items'
   /** images pasted into the chat (DISP-34): read one, or attach one to an item */
   | 'get_chat_image' | 'attach_image'
   /** planner and discussion chats reach another project, each call approved by the owner (DISP-55) */
