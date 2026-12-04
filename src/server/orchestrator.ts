@@ -446,6 +446,16 @@ export class Orchestrator {
         }
         return this.sessions.agentItemUpdate(s, project, it, p, afterStep);
       }
+      case 'release_from_batch': {
+        // the items its steps took: only from a batch that has stopped, the running ones release their own
+        const project = this.projectOfKey(o, p.key);
+        const it = this.itemOf(project, p.key);
+        const held = this.store.sessionsForItem(it.id, 'work').filter((c) => c.orchestrator_id === s.id);
+        if (!held.length) throw new Error(`${it.key} is not in the batch of a step of this orchestration.`);
+        const live = held.find((c) => !FINAL_STATUSES.includes(c.status));
+        if (live) throw new Error(`Session #${live.id} still runs with ${it.key}: it releases the item itself, or stops first.`);
+        return this.sessions.releaseFromBatch(held[0], it, String(p.reason ?? ''), s);
+      }
       case 'set_plan':
         return this.setPlan(s, o, p);
       case 'amend_plan':

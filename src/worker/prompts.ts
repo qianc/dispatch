@@ -101,6 +101,7 @@ export function workPrompt(spec: StartSpec): string {
     '- If you find a problem outside this batch, file it with the `create_item` tool (dispatch MCP server) instead of fixing it. Use `get_item` / `add_comment` to read or annotate items.' + (spec.agents_edit_items ? ' When your work makes an item\'s title or description wrong or incomplete, correct it with `update_item` (title, body_md); do not leave that as a comment for the owner to apply.' : ''),
     ...neighbourLine(spec.neighbours, '- '),
     '- If the owner asks you to also work on another item (by key, or by its number, e.g. "also do 100" means ' + spec.project_key + '-100), call `add_to_batch` with its key before you start on it. Items in the batch are closed when the branch merges; items you only mention are not.',
+    '- If you cannot work on an item of this batch (a blocker, or it turns out not to be yours), call `release_from_batch` with its key and the reason (the blocker, and what you saw). It leaves the batch and is open for another session.',
     '- When the work needs no change to the repos (an investigation, a measurement, a check), commit nothing and open no pull request: give the result in your last message. Dispatch then puts the batch\'s items in review with that message, and the owner sets them to done. Do not tell the owner to close them.',
   );
   const exec = {

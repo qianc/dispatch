@@ -149,7 +149,7 @@ export const NO_WORKER = 'You have no worker yet. Add one in Settings → Worker
 /** at most this many items from a cross-project search (DISP-55) */
 const CROSS_SEARCH_MAX = 20;
 /** The agents' `dispatch` tools that change their project: refused while it is disabled (DISP-59). */
-const RPC_WRITES = ['attach_image', 'add_comment', 'add_to_batch', 'create_item', 'release_items', 'update_item', 'propose'];
+const RPC_WRITES = ['attach_image', 'add_comment', 'add_to_batch', 'release_from_batch', 'create_item', 'release_items', 'update_item', 'propose'];
 
 /** An image file the worker read from the session checkout (DISP-74): checked again here, as for a paste. */
 function checkoutImageData(path: string, data: unknown): { data: Buffer } {
@@ -1517,6 +1517,9 @@ export class Sessions {
         this.emitSession(this.store.session(s.id)!);
         return { batch: this.store.itemsByIds(this.store.session(s.id)!.item_ids).map((i) => ({ key: i.key, title: i.title, status: i.status })) };
       }
+      case 'release_from_batch':
+        if (s.kind !== 'work') throw new Error('Only a work session has a batch.');
+        return this.releaseFromBatch(s, byKey(p.key), String(p.reason ?? ''), s);
       case 'create_item': {
         if (p.project_key != null && String(p.project_key).trim().toUpperCase() !== project.key) return this.createNeighbourItem(s, project, p);
         const parsed = proposedItemSchema.parse(p);
@@ -1547,6 +1550,27 @@ export class Sessions {
       default:
         throw new Error(`Unknown method ${method}`);
     }
+  }
+
+  /**
+   * Give back an item a batch could not work on (DISP-275): out of `s`'s batch, back to the status it had
+   * before (todo when it was already being worked on), with the reason as a comment for the next session.
+   * `by`: the session that asks, `s` itself or its orchestrator.
+   */
+  releaseFromBatch(s: Session, it: Item, reason: string, by: Session) {
+    reason = reason.trim();
+    if (!reason) throw new Error('Give the reason: the blocker, and what you saw.');
+    if (!s.item_ids.includes(it.id)) throw new Error(`${it.key} is not in the batch of session #${s.id}.`);
+    if (it.status === 'done' || it.status === 'canceled') throw new Error(`${it.key} is ${it.status}: a closed item is not released.`);
+    assertWritable(this.store, it.project_id);
+    const prev = this.store.removeSessionItem(s.id, it.id);
+    const status = prev && ['triage', 'backlog', 'todo', 'hold'].includes(prev) ? prev : 'todo';
+    this.store.addComment(it.id, 'claude', `Released from session #${s.id}${by.id === s.id ? '' : ` by orchestration #${by.id}`}: ${reason}`, by.id);
+    const item = this.store.updateItem(it.id, { status });
+    this.bus.emit({ t: 'item', item });
+    this.addEvent(s.id, { kind: 'system', text: `Released ${it.key} from this batch: ${reason}` });
+    this.emitSession(this.store.session(s.id)!);
+    return { released: it.key, status, batch: this.store.itemsByIds(this.store.session(s.id)!.item_ids).map((i) => i.key) };
   }
 
   /** A project's open items, one line each (the agents' list_items). */
