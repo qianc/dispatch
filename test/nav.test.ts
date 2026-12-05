@@ -20,6 +20,13 @@ describe('the highlighted menu tab (DISP-23)', () => {
     expect(nav.trackLocation(target, '', { key: 'd', tab: '/activity' })).toBe('/activity');
   });
 
+  it('the Assistant tab opens the chat on the first tap after a session opened from it (DISP-277)', () => {
+    nav.trackLocation('/assistant', '', { key: 'a', tab: '/assistant' });
+    expect(nav.trackLocation('/s/5', '', { key: 'b' })).toBe('/assistant');
+    nav.trackLocation(nav.tabTarget('/activity', '/s/5'), '', { key: 'c', tab: '/activity' });
+    expect(nav.tabTarget('/assistant', '/activity')).toBe('/assistant');
+  });
+
   it('back and forward keep the tab each screen was opened in', () => {
     nav.trackLocation('/activity', '', { key: 'a' });
     nav.trackLocation('/s/5', '', { key: 'b' });
