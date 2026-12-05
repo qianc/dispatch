@@ -10,7 +10,7 @@ export interface CleanupReport {
   /** "2 branches could not be removed:" */
   title: string;
   kept: { session_id: number; session: string; repo: string; what: 'branch' | 'worktree'; reason: string }[];
-  /** "Removed 3 worktrees and 1 branch." or '' */
+  /** "Removed 3 worktrees and 1 branch." or '', and how many of those worktrees were stale snapshots */
   removed: string;
 }
 
@@ -22,6 +22,12 @@ function reason(kept: string, what: 'branch' | 'worktree') {
   const why = /^kept \((.*)\)$/s.exec(kept)?.[1]?.replace(/^(error|fatal): /, '');
   if (why) return why;
   return what === 'branch' ? 'its worktree stays' : 'kept';
+}
+
+function staleText(stale: number, worktrees: number) {
+  if (!stale) return '';
+  const which = worktrees === 1 ? 'It' : stale === worktrees ? 'They' : `${stale} of the worktrees`;
+  return ` ${which} only held an old snapshot of work already committed, not uncommitted work.`;
 }
 
 /**
@@ -38,9 +44,12 @@ export function cleanupReport(answer: CleanupAnswer, before: Offer): CleanupRepo
   const kept: CleanupReport['kept'] = [];
   let worktrees = 0;
   let branches = 0;
+  let stale = 0;
   for (const { session_id, results } of answer.results) {
     for (const r of results) {
-      if (r.worktree === 'removed') worktrees++;
+      if (r.worktree.startsWith('removed')) worktrees++;
+      // its changes were an old snapshot of commits it already had (DISP-276)
+      if (r.worktree === 'removed (stale snapshot)') stale++;
       if (r.branch === 'deleted') branches++;
       if (r.worktree.startsWith('kept')) kept.push({ session_id, session: label(session_id), repo: r.repo, what: 'worktree', reason: reason(r.worktree, 'worktree') });
       if (r.branch.startsWith('kept')) kept.push({ session_id, session: label(session_id), repo: r.repo, what: 'branch', reason: reason(r.branch, 'branch') });
@@ -58,6 +67,6 @@ export function cleanupReport(answer: CleanupAnswer, before: Offer): CleanupRepo
   return {
     title: n ? `${keptText} could not be removed:` : 'Some leftovers are still on disk.',
     kept,
-    removed: worktrees || branches ? `Removed ${and([worktrees ? plural(worktrees, 'worktree', 'worktrees') : '', branches ? plural(branches, 'branch', 'branches') : ''])}.` : '',
+    removed: worktrees || branches ? `Removed ${and([worktrees ? plural(worktrees, 'worktree', 'worktrees') : '', branches ? plural(branches, 'branch', 'branches') : ''])}.${staleText(stale, worktrees)}` : '',
   };
 }

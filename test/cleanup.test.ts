@@ -73,6 +73,56 @@ describe('tidying what finished sessions leave on disk', () => {
     expect((await t.ws.tidy(7, [t.repo], 'dispatch/t-7-z', { deleteMerged: true, force: true }))[0]).toEqual({ repo: 'tpl', worktree: 'removed', branch: 'deleted' });
   });
 
+  describe('a worktree left behind on a shared branch (DISP-276)', () => {
+    // two sessions on one branch: when one moves the branch on, the other's HEAD moves too, but
+    // its index and files stay, so they look like staged changes that undo the newer commits
+    const shared = async () => {
+      const t = setup();
+      const a = await t.session(10, 'dispatch/t-10-s');
+      t.commit(a, 'f.txt');
+      const b = await t.session(11, null);
+      git(b, 'checkout', '-q', '--ignore-other-worktrees', 'dispatch/t-10-s');
+      t.commit(a, 'g.txt');
+      expect(git(b, 'status', '--porcelain')).toBe('D  g.txt');
+      return { t, a, b };
+    };
+
+    it('is a stale snapshot of committed work: it goes like a clean one', async () => {
+      const { t, a, b } = await shared();
+      expect(await t.ws.leftovers(11, [t.repo], 'dispatch/t-10-s')).toEqual([expect.objectContaining({ worktree: true, dirty: false, untracked: false, stale: true })]);
+      expect(await t.ws.tidy(11, [t.repo], 'dispatch/t-10-s', { deleteMerged: true, force: false })).toEqual([{ repo: 'tpl', worktree: 'removed (stale snapshot)', branch: `kept (checked out in ${a})` }]);
+      expect(existsSync(b)).toBe(false);
+      expect(existsSync(join(a, 'g.txt'))).toBe(true);
+    });
+
+    it('a merged branch goes with it, also when it was squash-merged', async () => {
+      const { t, a, b } = await shared();
+      await t.ws.tidy(10, [t.repo], 'dispatch/t-10-s', { deleteMerged: false, force: false });
+      expect(existsSync(a)).toBe(false);
+      git(t.dir, 'merge', '--squash', 'dispatch/t-10-s');
+      git(t.dir, 'commit', '-m', 'squash');
+      expect(await t.ws.tidy(11, [t.repo], 'dispatch/t-10-s', { deleteMerged: true, force: false, mergedHint: [1] })).toEqual([{ repo: 'tpl', worktree: 'removed (stale snapshot)', branch: 'deleted' }]);
+      expect(existsSync(b)).toBe(false);
+      expect(t.branches()).toEqual([]);
+    });
+
+    it('real work in it still stays: a staged or unstaged edit, or a new file', async () => {
+      const edits: [string, (b: string) => void][] = [
+        ['staged', (b) => { writeFileSync(join(b, 'a.txt'), 'staged edit\n'); git(b, 'add', 'a.txt'); }],
+        ['unstaged', (b) => writeFileSync(join(b, 'f.txt'), 'unstaged edit\n')],
+        ['untracked', (b) => writeFileSync(join(b, 'new.txt'), 'new file\n')],
+      ];
+      for (const [what, edit] of edits) {
+        const { t, b } = await shared();
+        edit(b);
+        const [l] = await t.ws.leftovers(11, [t.repo], 'dispatch/t-10-s');
+        expect(l.stale, what).toBe(false);
+        expect((await t.ws.tidy(11, [t.repo], 'dispatch/t-10-s', { deleteMerged: true, force: false }))[0].worktree, what).toBe('kept (uncommitted changes)');
+        expect(existsSync(b), what).toBe(true);
+      }
+    });
+  });
+
   it('a chat checkout goes; a stopped session keeps its branch', async () => {
     const t = setup();
     const chat = await t.session(8, null);
@@ -180,6 +230,11 @@ describe('what the Tidy up card says after Clean up (DISP-61)', () => {
   const offer = { sessions: [{ id: 3, title: 'Fix it', project_key: 'ACME', worktrees: 2, branches: 2 }, { id: 4, title: 'Other', project_key: null, worktrees: 0, branches: 1 }], worktrees: 2, branches: 3, checked_at: '' };
   it('nothing left: no message', () => {
     expect(cleanupReport({ results: [{ session_id: 3, results: [{ repo: 'a', worktree: 'removed', branch: 'deleted' }] }], left: null }, offer)).toBeNull();
+  });
+  it('says when a removed worktree was only a stale snapshot (DISP-276)', () => {
+    const report = (results: { repo: string; worktree: string; branch: string }[]) => cleanupReport({ results: [{ session_id: 3, results }], left: offer }, offer)!.removed;
+    expect(report([{ repo: 'a', worktree: 'removed (stale snapshot)', branch: 'kept' }])).toBe('Removed 1 worktree. It only held an old snapshot of work already committed, not uncommitted work.');
+    expect(report([{ repo: 'a', worktree: 'removed (stale snapshot)', branch: 'deleted' }, { repo: 'b', worktree: 'removed', branch: 'kept' }])).toBe('Removed 2 worktrees and 1 branch. 1 of the worktrees only held an old snapshot of work already committed, not uncommitted work.');
   });
   it('lists what was kept per session and repo, with the reason, and briefly what went', () => {
     const report = cleanupReport({
