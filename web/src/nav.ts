@@ -56,8 +56,13 @@ export function trackLocation(pathname: string, search: string, opts: { key?: st
   return tab;
 }
 
-/** Where tapping a tab goes: back to where you were, or to its top when you are already in it or already there. */
+/**
+ * Where tapping a tab goes: back to where you were, or to its top when you are already in it or already there.
+ * The Assistant tab always opens the chat (DISP-277): a session opened from a link in the chat is not
+ * where you expect that tab to go.
+ */
 export function tabTarget(tab: Tab, here: string): string {
+  if (tab === '/assistant') return tab;
   const last = state.last[tab];
   return state.current === tab || !last || last === here ? tab : last;
 }
