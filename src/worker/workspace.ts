@@ -174,10 +174,12 @@ export interface MergeResult {
 
 export interface Leftover {
   repo_id: number; repo: string; worktree: boolean; dirty: boolean; untracked: boolean; branch: string | null; merged: boolean;
+  /** its changes are an old snapshot of committed work, not dirty (DISP-276): see `staleSnapshot` */
+  stale?: boolean;
   /** the branch is checked out in a worktree outside the session folder (DISP-62): it can't be deleted, so it is reported */
   checked_out?: string | null;
 }
-export interface TidyResult { repo: string; worktree: 'none' | 'removed' | 'kept (uncommitted changes)'; branch: string }
+export interface TidyResult { repo: string; worktree: 'none' | 'removed' | 'removed (stale snapshot)' | 'kept (uncommitted changes)'; branch: string }
 
 export class Workspaces {
   readonly root: string;
@@ -809,22 +811,38 @@ export class Workspaces {
       const wt = this.repoDir(sessionId, repo);
       const worktree = existsSync(wt);
       // changes to tracked files; and new files git does not ignore (a setup's venv is usually ignored)
-      const dirty = worktree ? (await run('git', ['status', '--porcelain', '--untracked-files=no'], wt)).out.length > 0 : false;
+      let dirty = worktree ? (await run('git', ['status', '--porcelain', '--untracked-files=no'], wt)).out.length > 0 : false;
       const untracked = worktree ? (await run('git', ['status', '--porcelain'], wt)).out.split('\n').some((l) => l.startsWith('??')) : false;
+      const base = repo.local_path ? `refs/heads/${repo.default_branch}` : `origin/${repo.default_branch}`;
+      const stale = dirty && !untracked && (await Workspaces.staleSnapshot(wt, base));
+      if (stale) dirty = false;
       const home = this.branchHome(repo);
       let branchExists = false;
       let merged = false;
       if (branch && existsSync(home)) {
         branchExists = (await run('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], home)).code === 0;
         if (branchExists) {
-          const base = repo.local_path ? `refs/heads/${repo.default_branch}` : `origin/${repo.default_branch}`;
           merged = mergedHint.includes(repo.id) || (await run('git', ['merge-base', '--is-ancestor', `refs/heads/${branch}`, base], home)).code === 0;
         }
       }
       const checked_out = branchExists ? await this.checkedOutElsewhere(home, branch!, wt) : null;
-      out.push({ repo_id: repo.id, repo: repo.github_name, worktree, dirty, untracked, branch: branchExists ? branch : null, merged, checked_out });
+      out.push({ repo_id: repo.id, repo: repo.github_name, worktree, dirty, untracked, stale, branch: branchExists ? branch : null, merged, checked_out });
     }
     return out;
+  }
+
+  /**
+   * A worktree whose changes are all staged and whose index is the tree of a commit in its HEAD's
+   * or the default branch's history (DISP-276). That is what a worktree on a branch shared with
+   * another worktree shows once the other moves the branch on: its HEAD moves, its index and files
+   * stay. Nothing in it is lost when it goes. Call it only when there are no untracked files.
+   */
+  private static async staleSnapshot(wt: string, base: string): Promise<boolean> {
+    if ((await run('git', ['diff', '--quiet'], wt)).code !== 0) return false;
+    const tree = await run('git', ['write-tree'], wt);
+    if (tree.code !== 0) return false;
+    const trees = await run('git', ['log', '--format=%T', 'HEAD', base, '--'], wt);
+    return trees.code === 0 && trees.out.split('\n').includes(tree.out);
   }
 
   /**
@@ -869,7 +887,7 @@ export class Workspaces {
             const res = await run('git', ['worktree', 'remove', '--force', wt], owner);
             if (res.code !== 0) await rm(wt, { recursive: true, force: true });
             await run('git', ['worktree', 'prune'], owner);
-            r.worktree = 'removed';
+            r.worktree = l.stale ? 'removed (stale snapshot)' : 'removed';
           }
         }
         // checked out in a worktree outside the session folder (DISP-62): git would refuse, and that worktree is not ours
