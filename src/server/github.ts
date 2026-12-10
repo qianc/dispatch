@@ -91,7 +91,7 @@ const CHECKS_MAY_START_MS = 30 * 60_000;
 
 type GhPull = {
   number: number; html_url: string; title: string; state: string; merged_at?: string | null; merged?: boolean;
-  mergeable?: boolean | null; mergeable_state?: string; head: { ref: string; sha: string };
+  mergeable?: boolean | null; mergeable_state?: string; head: { ref: string; sha: string }; merge_commit_sha?: string | null;
   user?: { login: string } | null; base?: { ref: string }; draft?: boolean; changed_files?: number; updated_at?: string;
 };
 
@@ -916,6 +916,8 @@ export class GitHub {
     return this.recordRow(s, repo, {
       number: full.number, url: full.html_url, title: full.title, state,
       mergeable: full.mergeable ?? null, mergeable_state: full.mergeable_state ?? null, head_ref: full.head.ref, head_sha: full.head.sha,
+      // a squash merge leaves the head outside the history: a release finds the item by this commit (DISP-280)
+      merge_sha: state === 'merged' ? full.merge_commit_sha ?? null : null,
     });
   }
 

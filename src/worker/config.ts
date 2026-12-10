@@ -12,7 +12,10 @@
 //       "server_update_command": "~/bin/deploy-dispatch.sh",    // updates this server (one that runs as an image) to DISPATCH_UPDATE_SHA
 //       "releases": [                                           // releases this server may start here
 //         { "repo": "me/app", "label_prefix": "rel:", "command": "./release.sh {version} --yes",
-//           "notes": "The upload credential is on this machine." } ] }
+//           "notes": "The upload credential is on this machine.",
+//           "channels": [                                       // optional: channels on the one history of main (DISP-279)
+//             { "name": "beta", "default": true, "command": "./release.sh {version} --commit {commit} --yes" },
+//             { "name": "edge", "pre": "edge", "labels": false, "changelog": "CHANGELOG-edge.md" } ] } ] }
 //   ]
 // }
 import { readFileSync } from 'node:fs';
@@ -78,6 +81,15 @@ const releasesSchema = z.array(z.object({
   label_prefix: z.string().min(1).max(20).default('rel:'),
   command: z.string().min(1).optional(),
   notes: z.string().max(2000).optional(),
+  channels: z.array(z.object({
+    name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,19}$/),
+    default: z.boolean().default(false),
+    /** X.Y.Z-<pre>.N; none: plain X.Y.Z */
+    pre: z.string().regex(/^[A-Za-z][0-9A-Za-z-]{0,19}$/).optional(),
+    labels: z.boolean().default(true),
+    command: z.string().min(1).optional(),
+    changelog: z.string().min(1).max(200).optional(),
+  })).default([]),
 })).default([]);
 
 /** A repo given as a path (~, /, .) is expanded so it compares with a local repo's path. */
@@ -87,6 +99,7 @@ function releases(list: z.infer<typeof releasesSchema>, home: string | undefined
     label_prefix: r.label_prefix,
     command: r.command ?? null,
     notes: r.notes ?? null,
+    channels: r.channels.map((c) => ({ name: c.name, default: c.default, pre: c.pre ?? null, labels: c.labels, command: c.command ?? null, changelog: c.changelog ?? null })),
   }));
 }
 

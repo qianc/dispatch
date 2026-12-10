@@ -385,7 +385,7 @@ file: `NAME_FILE=/run/secrets/name` (swarm and Kubernetes secrets).
 | `DISPATCH_VERSION` | | The commit a worker from an image runs (a build argument of `Dockerfile.worker`). A checkout always says its own `HEAD`. |
 | `SERVER_UPDATE_COMMAND` | | The command that updates a server that runs as an image. With `WORKER_CONFIG`: a `server_update_command` key per server. |
 | `UPDATE_TIMEOUT_MIN`, `UPDATE_HEALTH_MIN` | `20`, `5` | How long that command may run, and how long the server may then take to come back on the new commit. Both can count twice (the update, then the way back), and the server waits 60 minutes for the result: keep twice their sum under that. With a health time of 5 minutes, that is a command time of at most 24 minutes. |
-| `RELEASES` | | JSON list of releases this worker may run: `[{"repo", "label_prefix"?, "command"?, "notes"?}]`. `label_prefix` defaults to `rel:`; `{version}` in `command` is replaced. Without `WORKER_CONFIG` only; with it, use a `releases` key per server. See [Releases](#releases). |
+| `RELEASES` | | JSON list of releases this worker may run: `[{"repo", "label_prefix"?, "command"?, "notes"?, "channels"?}]`. `label_prefix` defaults to `rel:`; `{version}` in `command` is replaced. Without `WORKER_CONFIG` only; with it, use a `releases` key per server. See [Releases](#releases). |
 
 ## Architecture
 
@@ -478,8 +478,10 @@ they get everything made before there were users, and only they may use the serv
 A project page shows **Release** when a connected worker can release one of the project's repos.
 The sheet shows:
 - the last release and its date
-- the done items since then, and how many older done items have no release label (they are not in
-  this release)
+- the done items since the newest release that labelled items, and how many other done items have
+  no release label (they are not in this release). A pre-release tag or `VERSION` (such as a
+  `v0.19.0-edge.2` build, which labels nothing) does not start the list; it is still the last
+  release that a new version must be above
 - a proposed version, which you can edit
 - the release step the worker will run
 - a warning when the tags cannot be fetched, or when the worker has no tag for the version in the
@@ -525,7 +527,32 @@ credential on one machine is offered only there. Add `releases` to a server entr
   - the project's labels with that prefix
 
   It then bumps the minor number when the done items include backlog work, and the patch number
-  for bug fixes only. A version you type without `v` follows the style of the last release.
+  for bug fixes only. After a pre-release it proposes that release. A version you type without `v`
+  follows the style of the last release.
+- **`channels`** (optional) release one linear history of the default branch on several channels,
+  with no channel branches and no promotion:
+
+  ```json
+  "channels": [
+    { "name": "beta", "default": true, "command": "./release.sh {version} --commit {commit} --yes" },
+    { "name": "edge", "pre": "edge", "labels": false, "changelog": "CHANGELOG-edge.md",
+      "command": "./release.sh {version} --channel edge --yes" }
+  ]
+  ```
+
+  The sheet then asks for the channel (the default first). `{channel}` and `{commit}` in a command
+  are replaced; a channel's own `command` replaces the release's.
+  - A channel with `pre` (Bleeding edge) packages the tip of the default branch. Its version is
+    the next `X.Y.Z-edge.N` (`.1` of the next release's numbers after a plain release). Its list
+    holds the items merged since the last plain release. With `labels: false` it labels nothing:
+    its items are released with the plain release that ships them.
+  - A channel without `pre` (Beta) packages, by default, the commit of the newest pre-release tag
+    after the last plain release (else the tip), and proposes its `X.Y.Z`. You can pick an older
+    commit of the default branch, but not one at or before the last plain release.
+  - A channel's list holds the items whose work is in its package: in the commits after the last
+    plain release, up to the packaged commit. An item is placed by the commits of its merged pull
+    requests (the head, and the merge commit of a GitHub merge), or else by its key in a commit
+    message (a squash merge done elsewhere).
 - **Where it runs.** A local repo is released in your own checkout, which must be on its default
   branch with no uncommitted changes. A GitHub repo is released in a checkout of the default branch
   on the worker. One release per repo runs at a time.

@@ -506,6 +506,19 @@ export class Store {
     return out;
   }
 
+  /** The commits of each item's merged PRs into a repo (head, and the merge commit when known): where a release finds its work (DISP-280). */
+  mergedShas(projectId: number, repoId: number): Map<number, string[]> {
+    const rows = this.db.all<{ item_id: number; head_sha: string | null; merge_sha: string | null }>(
+      `SELECT DISTINCT si.item_id, pr.head_sha, pr.merge_sha FROM session_items si
+       JOIN items i ON i.id = si.item_id JOIN pull_requests pr ON pr.session_id = si.session_id
+       WHERE i.project_id = ? AND pr.repo_id = ? AND pr.state = 'merged'`,
+      projectId, repoId,
+    );
+    const out = new Map<number, string[]>();
+    for (const r of rows) out.set(Number(r.item_id), [...(out.get(Number(r.item_id)) ?? []), ...[r.merge_sha, r.head_sha].filter((x): x is string => !!x)]);
+    return out;
+  }
+
   deleteItem(id: number) {
     this.db.run('DELETE FROM items WHERE id = ?', id);
   }
@@ -1218,16 +1231,17 @@ export class Store {
   }
   /** One row per PR of a repo. Only a row with no session takes `session_id`: a row that has one keeps it. */
   /** `fork_sha`: given only while known (an open local review); a row keeps its last one. */
-  upsertPr(p: { session_id: number | null; repo_id: number; number: number; url: string; title: string; state: PullRequest['state']; mergeable: boolean | null; mergeable_state: string | null; head_ref: string; head_sha: string | null; fork_sha?: string | null }): PullRequest {
+  upsertPr(p: { session_id: number | null; repo_id: number; number: number; url: string; title: string; state: PullRequest['state']; mergeable: boolean | null; mergeable_state: string | null; head_ref: string; head_sha: string | null; fork_sha?: string | null; merge_sha?: string | null }): PullRequest {
     this.db.run(
-      `INSERT INTO pull_requests (session_id, repo_id, number, url, title, state, mergeable, mergeable_state, head_ref, head_sha, fork_sha, last_synced)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO pull_requests (session_id, repo_id, number, url, title, state, mergeable, mergeable_state, head_ref, head_sha, fork_sha, merge_sha, last_synced)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(repo_id, number) DO UPDATE SET url = excluded.url, title = excluded.title, state = excluded.state,
          mergeable = excluded.mergeable, mergeable_state = excluded.mergeable_state, head_ref = excluded.head_ref,
          head_sha = excluded.head_sha, last_synced = excluded.last_synced,
          fork_sha = COALESCE(excluded.fork_sha, pull_requests.fork_sha),
+         merge_sha = COALESCE(excluded.merge_sha, pull_requests.merge_sha),
          session_id = COALESCE(pull_requests.session_id, excluded.session_id)`,
-      p.session_id, p.repo_id, p.number, p.url, p.title, p.state, p.mergeable === null ? null : p.mergeable ? 1 : 0, p.mergeable_state, p.head_ref, p.head_sha, p.fork_sha ?? null, now(),
+      p.session_id, p.repo_id, p.number, p.url, p.title, p.state, p.mergeable === null ? null : p.mergeable ? 1 : 0, p.mergeable_state, p.head_ref, p.head_sha, p.fork_sha ?? null, p.merge_sha ?? null, now(),
     );
     return toPr(this.db.get(`${PR_SELECT} WHERE pr.repo_id = ? AND pr.number = ?`, p.repo_id, p.number)!);
   }

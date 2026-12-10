@@ -414,9 +414,16 @@ const FROM = { tag: 'git tag', file: 'VERSION file', label: 'Dispatch labels' };
 function ReleaseForm({ project, options, onStarted }: { project: ProjectSummary; options: ReleaseOption[]; onStarted: (s: Session) => void }) {
   const [pick, setPick] = useState(0);
   const opt = options[Math.min(pick, options.length - 1)];
+  // a repo with release channels (DISP-279): Beta first, the default; a Beta can package an older commit
+  const channels = [...(opt?.channels ?? [])].sort((a, b) => Number(b.default) - Number(a.default));
+  const [channel, setChannel] = useState('');
+  const [commit, setCommit] = useState('');
+  useEffect(() => { setChannel(''); setCommit(''); }, [opt?.worker_id, opt?.repo_id]);
+  useEffect(() => setCommit(''), [channel]);
+  const query = `worker_id=${opt?.worker_id}&repo_id=${opt?.repo_id}${channel ? `&channel=${channel}` : ''}${commit ? `&commit=${commit}` : ''}`;
   const { data: proposal, error, isFetching } = useQuery({
-    queryKey: ['release-proposal', project.key, opt?.worker_id, opt?.repo_id],
-    queryFn: () => api.get<ReleaseProposal>(`/projects/${project.key}/releases/proposal?worker_id=${opt.worker_id}&repo_id=${opt.repo_id}`),
+    queryKey: ['release-proposal', project.key, opt?.worker_id, opt?.repo_id, channel, commit],
+    queryFn: () => api.get<ReleaseProposal>(`/projects/${project.key}/releases/proposal?${query}`),
     enabled: !!opt,
   });
   const [version, setVersion] = useState('');
@@ -424,14 +431,18 @@ function ReleaseForm({ project, options, onStarted }: { project: ProjectSummary;
   const [confirmMany, setConfirmMany] = useState(false);
   useEffect(() => setConfirmMany(false), [opt?.worker_id, opt?.repo_id]);
   const start = useMutation({
-    mutationFn: () => api.post<Session>(`/projects/${project.key}/releases`, { worker_id: opt.worker_id, repo_id: opt.repo_id, version, confirm_many: confirmMany }),
+    mutationFn: () => api.post<Session>(`/projects/${project.key}/releases`, {
+      worker_id: opt.worker_id, repo_id: opt.repo_id, version, confirm_many: confirmMany,
+      ...(proposal?.channel ? { channel: proposal.channel.name, ...(proposal.commits.length ? { commit: proposal.commit } : {}) } : {}),
+    }),
     onSuccess: onStarted,
   });
   if (!opt) return <Empty>No worker offers a release of this project now.</Empty>;
   const final = normalizeVersion(version, proposal?.last?.version ?? proposal?.proposed ?? null);
   const valid = VERSION_RE.test(final);
   const items = proposal?.items ?? [];
-  const many = items.length > MANY_RELEASE_ITEMS;
+  const labels = proposal?.channel?.labels ?? true;
+  const many = labels && items.length > MANY_RELEASE_ITEMS;
   return (
     <form onSubmit={(e) => { e.preventDefault(); start.mutate(); }}>
       <p className="text-[13px] text-muted mb-3">Claude writes the changelog from the done items, runs the release on the worker, and labels the items once the release succeeded.</p>
@@ -444,11 +455,26 @@ function ReleaseForm({ project, options, onStarted }: { project: ProjectSummary;
       ) : (
         <div className="text-[14px] mb-3"><span className="font-medium">{opt.repo}</span> <span className="text-muted">on worker {opt.worker}</span></div>
       )}
+      {channels.length > 0 && (
+        <Field label="Channel">
+          <select className={inputCls} value={channel || proposal?.channel?.name || channels[0].name} onChange={(e) => setChannel(e.target.value)}>
+            {channels.map((c) => <option key={c.name} value={c.name}>{c.name}{c.pre ? ` (X.Y.Z-${c.pre}.N, the tip of the default branch)` : ''}</option>)}
+          </select>
+        </Field>
+      )}
+      {!!proposal?.commits.length && (
+        <Field label="Commit">
+          <select className={cx(inputCls, 'font-mono')} value={commit || proposal.commit || ''} onChange={(e) => setCommit(e.target.value)}>
+            {proposal.commits.map((c) => <option key={c.sha} value={c.sha}>{c.sha.slice(0, 10)} {c.subject}</option>)}
+          </select>
+        </Field>
+      )}
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px] mb-3">
         <dt className="text-muted">Last release</dt>
         <dd>{proposal ? (proposal.last ? `${proposal.last.version} (${FROM[proposal.last.from]})${proposal.last.date ? `, ${messageTime(proposal.last.date)}` : ''}` : 'none found') : isFetching ? 'reading…' : '—'}</dd>
+        {proposal?.commit && proposal.channel?.pre && <><dt className="text-muted">Commit</dt><dd className="font-mono">{proposal.commit.slice(0, 10)} (tip)</dd></>}
         <dt className="text-muted">Runs</dt>
-        <dd className="font-mono break-all">{opt.command ?? "the repo's own release steps"}</dd>
+        <dd className="font-mono break-all">{(proposal?.command ?? opt.command) ?? "the repo's own release steps"}</dd>
         {opt.notes && <><dt className="text-muted">Notes</dt><dd>{opt.notes}</dd></>}
       </dl>
       {proposal?.warning && <p className="text-[13px] text-wait mb-3">{proposal.warning}</p>}
@@ -457,9 +483,9 @@ function ReleaseForm({ project, options, onStarted }: { project: ProjectSummary;
         <input className={cx(inputCls, 'font-mono')} value={version} onChange={(e) => setVersion(e.target.value)} placeholder="v1.2.3" aria-label="Version" />
       </Field>
       <p className={cx('text-[12px] -mt-2 mb-3', valid || !version ? 'text-muted' : 'text-bad')}>
-        {valid ? <>Items get the label <span className="font-mono">{opt.label_prefix}{final}</span></> : version ? 'A version looks like v1.2.3' : ''}
+        {valid ? (labels ? <>Items get the label <span className="font-mono">{opt.label_prefix}{final}</span></> : 'This channel labels no items: the release that ships them does.') : version ? 'A version looks like v1.2.3' : ''}
       </p>
-      <Section title={`Done since the last release · ${items.length}`}>
+      <Section title={`${proposal?.channel ? 'In this package' : `Done since ${proposal?.since ? proposal.since.version : 'the last release'}`} · ${items.length}`}>
         {items.length ? (
           <Card>
             {items.map((it) => (
@@ -472,7 +498,7 @@ function ReleaseForm({ project, options, onStarted }: { project: ProjectSummary;
           </Card>
         ) : <Empty>{proposal ? 'Nothing done since the last release.' : 'Loading…'}</Empty>}
       </Section>
-      {!!proposal?.older && <p className="text-[12px] text-muted mt-2">{proposal.older} older done {proposal.older === 1 ? 'item has' : 'items have'} no release label. {proposal.older === 1 ? 'It is' : 'They are'} not in this release.</p>}
+      {!!proposal?.older && <p className="text-[12px] text-muted mt-2">{proposal.older} other done {proposal.older === 1 ? 'item has' : 'items have'} no release label. {proposal.older === 1 ? 'It is' : 'They are'} not in this release.</p>}
       {many && (
         <label className="flex items-start gap-2 text-[13px] text-wait mt-3">
           <input type="checkbox" checked={confirmMany} onChange={(e) => setConfirmMany(e.target.checked)} className="mt-0.5 size-4 accent-[var(--color-accent-strong)]" />
@@ -480,7 +506,7 @@ function ReleaseForm({ project, options, onStarted }: { project: ProjectSummary;
         </label>
       )}
       <ErrorText error={start.error} />
-      <Button variant="primary" className="w-full mt-3" disabled={!proposal || !items.length || !valid || (many && !confirmMany) || start.isPending}>Create release {valid ? final : ''}</Button>
+      <Button variant="primary" className="w-full mt-3" disabled={!proposal || (labels && !items.length) || !valid || (many && !confirmMany) || start.isPending}>Create release {valid ? final : ''}</Button>
     </form>
   );
 }

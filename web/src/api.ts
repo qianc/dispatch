@@ -1,5 +1,5 @@
 import type {
-  Attention, FailedSession, GithubAccess, GithubAccessAccount, GithubPermission, InputAnswer, ItemImage, Item, Orchestration, PendingInput, Project, PullRequest, Repo, Schedule, Session, SessionEvent, Source,
+  Attention, FailedSession, GithubAccess, GithubAccessAccount, GithubPermission, InputAnswer, ItemImage, Item, Orchestration, PendingInput, Project, PullRequest, ReleaseChannel, Repo, Schedule, Session, SessionEvent, Source,
 } from '../../src/shared/types.ts';
 import type { SessionAccess } from './access.ts';
 import type { ClaudeAccountInfo } from '../../src/shared/accounts.ts';
@@ -213,16 +213,21 @@ export interface ReleaseOption {
   label_prefix: string;
   command: string | null;
   notes: string | null;
+  channels: ReleaseChannel[];
 }
 
 export interface ReleaseProposal {
   last: { version: string; from: 'tag' | 'file' | 'label'; date: string | null } | null;
+  since: { version: string; from: 'tag' | 'file' | 'label'; date: string | null } | null;
   proposed: string;
-  bump: 'minor' | 'patch' | 'first' | 'release';
+  bump: 'minor' | 'patch' | 'first' | 'release' | 'pre';
   items: Pick<Item, 'id' | 'key' | 'type' | 'title'>[];
   older: number;
   label_prefix: string;
   command: string | null;
   notes: string | null;
+  channel: ReleaseChannel | null;
+  commit: string | null;
+  commits: { sha: string; date: string; subject: string }[];
   warning?: string;
 }

@@ -97,10 +97,30 @@ export function isReleaseDate(s: string): boolean {
 }
 
 /** Minor when the release holds backlog work, patch for fixes only; after a pre-release, its release. */
-export function proposeVersion(last: string | null, items: Item[]): { version: string; bump: 'minor' | 'patch' | 'first' | 'release' } {
+export function proposeVersion(last: string | null, items: Pick<Item, 'type'>[]): { version: string; bump: 'minor' | 'patch' | 'first' | 'release' } {
   if (!last) return { version: 'v0.1.0', bump: 'first' };
   const p = parseVersion(last);
   if (p?.pre) return { version: `${p.v ? 'v' : ''}${p.nums.join('.')}`, bump: 'release' };
   const part = items.some((i) => i.type === 'backlog') ? 'minor' : 'patch';
   return { version: bump(last, part), bump: part };
+}
+
+/** Is this a version of a channel (DISP-279)? With `pre`, X.Y.Z-<pre>.N; without, a plain X.Y.Z. */
+export function isChannelVersion(version: string, pre: string | null): boolean {
+  const p = parseVersion(version);
+  return !!p && (pre ? new RegExp(`^${pre}\\.\\d+$`).test(p.pre ?? '') : p.pre === null);
+}
+
+/**
+ * The next version of a channel after `last` (the newest version of any channel). A plain channel:
+ * as proposeVersion, so after X.Y.Z-edge.N it is X.Y.Z. A pre channel: X.Y.Z-<pre>.N+1 after its own
+ * pre-release, else .1 of the release that would come next.
+ */
+export function proposeChannelVersion(last: string | null, pre: string | null, items: Pick<Item, 'type'>[]): { version: string; bump: 'minor' | 'patch' | 'first' | 'release' | 'pre' } {
+  if (!pre) return proposeVersion(last, items);
+  const p = last ? parseVersion(last) : null;
+  const n = p?.pre?.match(new RegExp(`^${pre}\\.(\\d+)$`));
+  if (p && n) return { version: `${p.v ? 'v' : ''}${p.nums.join('.')}-${pre}.${Number(n[1]) + 1}`, bump: 'pre' };
+  const next = proposeVersion(last, items);
+  return { version: `${next.version}-${pre}.1`, bump: next.bump };
 }

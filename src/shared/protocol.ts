@@ -121,6 +121,11 @@ export type WorkerCommand =
   /** remove a finished session's worktrees, and its branch where merged */
   /** the newest version tag on a repo's default branch, and its VERSION file */
   | { c: 'release_version'; repo: Repo }
+  /**
+   * A channel release's commits (DISP-280): the default branch's commits in from..list_to (first
+   * parent), and which items have work in from..to (by their PR commits, else by their key in a message)
+   */
+  | { c: 'release_range'; repo: Repo; from: string | null; to: string; list_to: string; items: { key: string; shas: string[] }[] }
   /** is this Claude account signed in on the worker (DISP-60)? Answers a ClaudeAccountInfo */
   | { c: 'check_login'; account: string | null }
   /** a short title for an orchestration from its goal, by a small model (DISP-110). Answers { title } */
