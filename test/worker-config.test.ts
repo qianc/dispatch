@@ -85,16 +85,22 @@ describe('worker config', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsp-wcfg-'));
     writeFileSync(join(dir, 'w.json'), JSON.stringify({ servers: [{ name: 'a', url: 'ws://x', token: 't', releases: [
       { repo: 'me/app', label_prefix: 'rel:', command: './release.sh {version} --yes', notes: 'The credential is here.' },
-      { repo: '~/projects/tool/', label_prefix: 'convert:' },
+      { repo: '~/projects/tool/', label_prefix: 'convert:', channels: [
+        { name: 'beta', default: true, command: './release.sh {version} --commit {commit} --yes' }, { name: 'edge', pre: 'edge', labels: false, changelog: 'CHANGELOG-edge.md' }] },
     ] }, { name: 'b', url: 'ws://y', token: 't' }] }));
     const cfg = loadWorkerConfig({ WORKER_CONFIG: join(dir, 'w.json'), HOME: '/home/me' });
     expect(cfg.servers[0].releases).toEqual([
-      { repo: 'me/app', label_prefix: 'rel:', command: './release.sh {version} --yes', notes: 'The credential is here.' },
-      { repo: '/home/me/projects/tool', label_prefix: 'convert:', command: null, notes: null },
+      { repo: 'me/app', label_prefix: 'rel:', command: './release.sh {version} --yes', notes: 'The credential is here.', channels: [] },
+      { repo: '/home/me/projects/tool', label_prefix: 'convert:', command: null, notes: null, channels: [
+        { name: 'beta', default: true, pre: null, labels: true, command: './release.sh {version} --commit {commit} --yes', changelog: null },
+        { name: 'edge', default: false, pre: 'edge', labels: false, command: null, changelog: 'CHANGELOG-edge.md' },
+      ] },
     ]);
     expect(cfg.servers[1].releases).toEqual([]);
     const env = loadWorkerConfig({ WORKER_TOKEN: 't', RELEASES: '[{"repo":"app"}]' });
-    expect(env.servers[0].releases).toEqual([{ repo: 'app', label_prefix: 'rel:', command: null, notes: null }]);
+    expect(env.servers[0].releases).toEqual([{ repo: 'app', label_prefix: 'rel:', command: null, notes: null, channels: [] }]);
+    // a channel's pre-release name goes into a pattern: words only
+    expect(() => loadWorkerConfig({ WORKER_TOKEN: 't', RELEASES: '[{"repo":"app","channels":[{"name":"edge","pre":"e.*"}]}]' })).toThrow();
     expect(() => loadWorkerConfig({ WORKER_TOKEN: 't', RELEASES: '[{"repo":"app","label_prefix":""}]' })).toThrow();
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bump, compareVersions, highestLabelVersion, isReleaseDate, labelDate, lastLabelDate, maxVersion, normalizeVersion, parseVersion, proposeVersion, unreleased, VERSION_RE } from '../src/shared/release.ts';
+import { bump, compareVersions, highestLabelVersion, isChannelVersion, isReleaseDate, labelDate, lastLabelDate, maxVersion, normalizeVersion, parseVersion, proposeChannelVersion, proposeVersion, unreleased, VERSION_RE } from '../src/shared/release.ts';
 import type { Item } from '../src/shared/types.ts';
 
 const item = (key: string, over: Partial<Item> = {}): Item => ({
@@ -103,5 +103,27 @@ describe('release versions', () => {
     expect(proposeVersion('v1.4.2', [item('A-2', { type: 'bug' })])).toEqual({ version: 'v1.4.3', bump: 'patch' });
     expect(proposeVersion(null, [item('A-1')])).toEqual({ version: 'v0.1.0', bump: 'first' });
     expect(proposeVersion('v2.0.0-rc.2', [item('A-1')])).toEqual({ version: 'v2.0.0', bump: 'release' });
+  });
+});
+
+describe('release channels (DISP-279)', () => {
+  it('tells a channel version from another', () => {
+    expect(isChannelVersion('v0.19.0-edge.2', 'edge')).toBe(true);
+    expect(isChannelVersion('v0.19.0', 'edge')).toBe(false);
+    expect(isChannelVersion('v0.19.0-edge.x', 'edge')).toBe(false);
+    expect(isChannelVersion('v0.19.0', null)).toBe(true);
+    expect(isChannelVersion('v0.19.0-edge.1', null)).toBe(false);
+  });
+
+  it('proposes the next edge build, or the Beta it leads up to', () => {
+    const feat = [item('A-1')], fix = [item('A-2', { type: 'bug' })];
+    // edge: .1 of the next Beta's numbers after a Beta, N+1 after an edge build
+    expect(proposeChannelVersion('v0.18.0', 'edge', feat)).toEqual({ version: 'v0.19.0-edge.1', bump: 'minor' });
+    expect(proposeChannelVersion('v0.18.0', 'edge', fix)).toEqual({ version: 'v0.18.1-edge.1', bump: 'patch' });
+    expect(proposeChannelVersion('v0.19.0-edge.2', 'edge', feat)).toEqual({ version: 'v0.19.0-edge.3', bump: 'pre' });
+    expect(proposeChannelVersion(null, 'edge', feat)).toEqual({ version: 'v0.1.0-edge.1', bump: 'first' });
+    // Beta: the X.Y.Z of the latest edge build, else as before
+    expect(proposeChannelVersion('v0.19.0-edge.2', null, fix)).toEqual({ version: 'v0.19.0', bump: 'release' });
+    expect(proposeChannelVersion('v0.18.0', null, feat)).toEqual({ version: 'v0.19.0', bump: 'minor' });
   });
 });

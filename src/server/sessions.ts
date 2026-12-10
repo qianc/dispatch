@@ -1486,6 +1486,7 @@ export class Sessions {
     if (s.kind === 'discuss' && method === 'propose' && (p as { type?: string }).type !== 'item_update') throw new Error('A discussion can only suggest item changes.');
     if (s.kind === 'release' && !['get_item', 'list_items', 'get_image', 'add_comment', 'create_item', 'release_items'].includes(method)) throw new Error(`A release session cannot call ${method}.`);
     if (method === 'release_items' && (s.kind !== 'release' || !s.release)) throw new Error('Only a release session labels released items.');
+    if (method === 'release_items' && s.release!.labels === false) throw new Error(`A ${s.release!.channel} release labels no items: they are released with the release that ships them.`);
     const project = this.store.project(s.project_id!)!;
     const byKey = (key: unknown) => this.itemByKey(key, project);
     switch (method) {

@@ -211,6 +211,10 @@ export class FakeRunner implements AgentRunner {
       return this.finishTurn();
     }
     this.deps.emit({ t: 'event', session_id: this.sessionId, body: { kind: 'tool_result', tool_use_id: 'rel1', is_error: false, text: 'released' } });
+    if (r.labels === false) {
+      this.say(`(fake) Released ${r.version} on ${r.channel}; this channel labels no items.`);
+      return this.finishTurn();
+    }
     const res = (await this.deps.rpc('release_items', { keys: this.spec.items.map((i) => i.key) })) as { released: string[]; label: string };
     this.say(`(fake) Released ${r.version}; labelled ${res.released.join(', ')} with ${res.label}.`);
     this.finishTurn();

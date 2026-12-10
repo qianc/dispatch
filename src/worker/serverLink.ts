@@ -405,6 +405,10 @@ export class ServerLink {
     const outside = spec.repos.find((r) => r.local_path && !insideDirs(r.local_path, this.entry.local_repo_dirs, '/'));
     if (outside) return `${outside.local_path} is outside the folders this worker allows for server ${this.entry.name}.`;
     if (spec.kind === 'release' && !this.releaseCapability(spec)) return `This worker does not offer releases of ${spec.release?.cap_repo ?? 'this repo'} (${spec.release?.label_prefix ?? '?'}) for server ${this.entry.name}.`;
+    const r = spec.release;
+    if (spec.kind === 'release' && r?.channel && !this.releaseChannel(spec)) return `This worker has no release channel "${r.channel}" for ${r.cap_repo}.`;
+    // the commit goes into the release command
+    if (spec.kind === 'release' && r?.commit && !/^[0-9a-f]{7,40}$/.test(r.commit)) return `"${r.commit}" is not a commit.`;
     return null;
   }
 
@@ -412,6 +416,11 @@ export class ServerLink {
   private releaseCapability(spec: StartSpec) {
     const r = spec.release;
     return r ? this.entry.releases.find((c) => c.repo === r.cap_repo && c.label_prefix === r.label_prefix) : undefined;
+  }
+
+  /** The channel in this worker's own config that a release spec runs on (DISP-279). */
+  private releaseChannel(spec: StartSpec) {
+    return this.releaseCapability(spec)?.channels?.find((c) => c.name === spec.release?.channel);
   }
 
   async launch(spec: StartSpec, text: string, isStart: boolean, turnId?: string): Promise<void> {
@@ -462,7 +471,8 @@ export class ServerLink {
     if (refused) return this.send({ t: 'status', session_id: id, status: 'failed', error: refused });
     // a release runs the command and notes of this worker's own config, never what a server sends
     const cap = spec.kind === 'release' ? this.releaseCapability(spec) : undefined;
-    if (cap && spec.release) spec = { ...spec, release: { ...spec.release, command: cap.command, notes: cap.notes } };
+    const channel = cap && spec.release?.channel ? this.releaseChannel(spec) : undefined;
+    if (cap && spec.release) spec = { ...spec, release: { ...spec.release, command: channel?.command ?? cap.command, notes: cap.notes, ...(channel ? { labels: channel.labels, changelog: channel.changelog } : {}) } };
     // the agent's gh and git: the project's GitHub account, else the first this server is allowed
     // here; a user's own account (DISP-63) instead of any
     if (!spec.github) spec = { ...spec, github_account: serverGithubAccount(this.entry, spec.github_account) };
@@ -673,6 +683,8 @@ export class ServerLink {
         return { title: await this.shared.makeTitle(cmd.goal, cmd.projects, cmd.account) };
       case 'release_version':
         return ws.releaseVersion(cmd.repo);
+      case 'release_range':
+        return ws.releaseRange(cmd.repo, cmd);
       case 'leftovers':
         return ws.leftovers(cmd.session_id, cmd.repos, cmd.branch, cmd.merged_repo_ids);
       case 'tidy':

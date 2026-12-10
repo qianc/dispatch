@@ -381,9 +381,26 @@ export interface ReleaseCapability {
   repo: string;
   /** the label the released items get, before the version: rel:, convert: */
   label_prefix: string;
-  /** the repo's release step; {version} is replaced. null: the agent follows the repo's own docs */
+  /** the repo's release step; {version}, {channel} and {commit} are replaced. null: the agent follows the repo's own docs */
   command: string | null;
   notes: string | null;
+  /** release channels on the one history of the default branch (DISP-279); none: one release line, as before. Missing from older workers */
+  channels?: ReleaseChannel[];
+}
+
+/**
+ * A release channel (DISP-279). `pre`: its versions are X.Y.Z-<pre>.N (Bleeding edge, `edge`) and it
+ * packages the tip; none: plain X.Y.Z (Beta), at a chosen commit. `labels: false`: it labels no items.
+ */
+export interface ReleaseChannel {
+  name: string;
+  default: boolean;
+  pre: string | null;
+  labels: boolean;
+  /** this channel's own release step, over the release's */
+  command: string | null;
+  /** the changelog file this channel writes */
+  changelog: string | null;
 }
 
 /** A release session's release: the repo, the agreed version and the capability it runs under. */
@@ -396,6 +413,11 @@ export interface ReleaseInfo {
   command: string | null;
   notes: string | null;
   last_version: string | null;
+  /** a release on a channel (DISP-279): its name, the commit it packages, whether it labels items, its changelog */
+  channel?: string | null;
+  commit?: string | null;
+  labels?: boolean;
+  changelog?: string | null;
 }
 
 /** What a worker reported about itself at hello (names only, never credentials). */

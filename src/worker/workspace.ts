@@ -488,21 +488,31 @@ export class Workspaces {
     return wt;
   }
 
+  /** Where a release reads a repo's history: the owner's own copy, or the cache; and its default branch there. */
+  private async releaseRef(repo: Repo) {
+    const dir = repo.local_path ?? (await this.ensureCache(repo));
+    return { dir, base: repo.local_path ? `refs/heads/${repo.default_branch}` : `origin/${repo.default_branch}` };
+  }
+
   /**
    * The newest version tag on a repo's default branch and its VERSION file (null when there is
    * none), each with its date, after fetching the tags: a copy that nobody fetched has old ones.
+   * Also every version tag with its commit, and the branch's commit, for channels (DISP-278, DISP-279).
    */
-  releaseVersion(repo: Repo): Promise<{ tag: string | null; tag_date: string | null; file: string | null; file_date: string | null; file_tagged: boolean; fetch_error: string | null }> {
+  releaseVersion(repo: Repo): Promise<{ tag: string | null; tag_date: string | null; file: string | null; file_date: string | null; file_tagged: boolean; fetch_error: string | null; tags: { name: string; commit: string; date: string }[]; head: string }> {
     return this.withRepo(repo, async () => {
-      const dir = repo.local_path ?? (await this.ensureCache(repo));
-      const base = repo.local_path ? `refs/heads/${repo.default_branch}` : `origin/${repo.default_branch}`;
+      const { dir, base } = await this.releaseRef(repo);
       // a local repo can have no remote: then its own tags are all there is
       const hasRemote = (await run('git', ['remote', 'get-url', 'origin'], dir)).code === 0;
       const fetched = hasRemote ? await run('git', ['fetch', '--tags', 'origin'], dir, 30_000) : null;
-      const tags = await run('git', ['tag', '--merged', base, '--list', 'v[0-9]*', '[0-9]*'], dir);
+      // name, the commit it points at (an annotated tag's, peeled) and its date
+      const refs = await run('git', ['for-each-ref', `--merged=${base}`, '--format=%(refname:strip=2)%09%(*objectname)%09%(objectname)%09%(creatordate:iso-strict)', 'refs/tags/v[0-9]*', 'refs/tags/[0-9]*'], dir);
+      const tags = refs.code === 0
+        ? refs.out.split('\n').map((l) => l.split('\t')).filter((f) => f.length === 4 && VERSION_RE.test(f[0])).map(([name, peeled, sha, date]) => ({ name, commit: peeled || sha, date }))
+        : [];
       const file = await run('git', ['show', `${base}:VERSION`], dir);
       const v = file.out.trim();
-      const tag = tags.code === 0 ? maxVersion(tags.out.split('\n')) : null;
+      const tag = maxVersion(tags.map((t) => t.name));
       const version = file.code === 0 && VERSION_RE.test(v) ? v : null;
       const output = async (args: string[]) => {
         const r = await run('git', args, dir);
@@ -511,12 +521,51 @@ export class Workspaces {
       const bare = version?.replace(/^v/, '');
       return {
         tag,
-        tag_date: tag && (await output(['for-each-ref', '--format=%(creatordate:iso-strict)', `refs/tags/${tag}`])),
+        tag_date: tags.find((t) => t.name === tag)?.date ?? null,
         file: version,
         file_date: version && (await output(['log', '-1', '--format=%cI', base, '--', 'VERSION'])),
         file_tagged: !!bare && !!(await output(['tag', '--list', `v${bare}`, bare])),
         fetch_error: fetched?.code ? fetched.out.slice(-300) : null,
+        tags,
+        head: (await output(['rev-parse', base])) ?? '',
       };
+    });
+  }
+
+  /**
+   * A channel release's commits (DISP-280): the default branch's commits in from..list_to (first
+   * parent, newest first), and the keys of the items whose work is in from..to. An item with a PR
+   * commit in the history is placed by that commit; one with none (a squash merge with no recorded
+   * merge commit, or work with no PR) by its key in a commit message. `keys` is null when `to` is not
+   * one of the listed commits.
+   */
+  releaseRange(repo: Repo, r: { from: string | null; to: string; list_to: string; items: { key: string; shas: string[] }[] }) {
+    const sha = (x: string | null) => {
+      if (x !== null && !/^[0-9a-f]{7,40}$/.test(x)) throw new Error(`Not a commit: ${x}`);
+      return x;
+    };
+    return this.withRepo(repo, async () => {
+      const { dir, base } = await this.releaseRef(repo);
+      const from = sha(r.from), listTo = sha(r.list_to)!, to = sha(r.to)!;
+      const range = (end: string) => (from ? [`${from}..${end}`] : [end]);
+      const log = await git(['log', '--first-parent', '--max-count=200', '--format=%H%x09%cI%x09%s', ...range(listTo)], dir);
+      const commits = log.split('\n').filter(Boolean).map((l) => {
+        const [c, date, ...subject] = l.split('\t');
+        return { sha: c, date, subject: subject.join('\t') };
+      });
+      const end = commits.find((c) => c.sha.startsWith(to))?.sha;
+      if (!end) return { commits, keys: null };
+      const lines = async (args: string[]) => (await git(args, dir)).split('\n').filter(Boolean);
+      const history = new Set(await lines(['rev-list', base]));
+      const inside = new Set(await lines(['rev-list', ...range(end)]));
+      const messages = (await git(['log', '--format=%B%x00', ...range(end)], dir)).split('\0');
+      const keys = r.items.filter((it) => {
+        const known = it.shas.filter((c) => history.has(c));
+        if (known.length) return known.some((c) => inside.has(c));
+        const key = new RegExp(`(?<![\\w-])${it.key.replace(/[^\w-]/g, '')}(?!\\d)`, 'i');
+        return messages.some((m) => key.test(m));
+      }).map((it) => it.key);
+      return { commits, keys };
     });
   }
 

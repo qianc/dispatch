@@ -11,11 +11,12 @@ import { releasePrompt } from '../src/worker/prompts.ts';
 import { DEFAULT_RUN_OPTIONS } from '../src/shared/types.ts';
 import { startServer, startWorker, stopWorker, waitFor, OWNER } from './helpers.ts';
 
-type Version = { tag?: string | null; tag_date?: string | null; file?: string | null; file_date?: string | null; file_tagged?: boolean; fetch_error?: string | null };
-type Msg = { t: string; req_id?: string; cmd?: { c: string }; spec?: { session_id: number; kind: string; branch: string | null; repos: Repo[]; release?: { version: string } } };
+type Version = { tag?: string | null; tag_date?: string | null; file?: string | null; file_date?: string | null; file_tagged?: boolean; fetch_error?: string | null; tags?: { name: string; commit: string; date: string }[]; head?: string };
+type Range = { from: string | null; to: string; list_to: string; items: { key: string; shas: string[] }[] };
+type Msg = { t: string; req_id?: string; cmd?: { c: string } & Partial<Range>; spec?: { session_id: number; kind: string; branch: string | null; repos: Repo[]; release?: { version: string } } };
 
-/** A hand-driven worker that answers release_version with `version`. */
-async function rawWorker(port: number, token: string, releases: ReleaseCapability[] | undefined, version: Version | Error = {}) {
+/** A hand-driven worker that answers release_version with `version`, and release_range with `range`. */
+async function rawWorker(port: number, token: string, releases: ReleaseCapability[] | undefined, version: Version | Error = {}, range?: (r: Range) => unknown) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/worker`, { headers: { 'x-worker-token': token } });
   const got: Msg[] = [];
   ws.on('message', (d) => {
@@ -24,6 +25,7 @@ async function rawWorker(port: number, token: string, releases: ReleaseCapabilit
     if (m.t === 'cmd' && m.cmd?.c === 'release_version') {
       ws.send(JSON.stringify(version instanceof Error ? { t: 'cmd_result', req_id: m.req_id, ok: false, error: version.message } : { t: 'cmd_result', req_id: m.req_id, ok: true, data: version }));
     }
+    if (m.t === 'cmd' && m.cmd?.c === 'release_range' && range) ws.send(JSON.stringify({ t: 'cmd_result', req_id: m.req_id, ok: true, data: range(m.cmd as Range) }));
   });
   await new Promise((r) => ws.once('open', r));
   const facts = releases === undefined ? undefined : { os: 'linux', hostname: 'h', slots: 3, free_slots: 3, claude_accounts: [], github_accounts: [], local_repo_dirs: [], releases };
@@ -67,6 +69,20 @@ describe('matching a worker release to a repo', () => {
     expect(text).toContain('Credential is here.');
     expect(text).toContain('Changelog rules');
   });
+
+  it('tells an edge release its channel and commit, and to label nothing (DISP-279)', () => {
+    const text = releasePrompt({
+      session_id: 1, kind: 'release', project_key: 'HC', project_name: 'Home', importance_scale: [], effort_scale: [], title: 't', branch: null,
+      repos: [gh(1, 'me', 'app')], items: [], source: null, prompt: '', force_plan: false,
+      options: DEFAULT_RUN_OPTIONS, claude_account: null, github_account: null, resume: null, resume_note: null,
+      release: { repo_id: 1, cap_repo: 'me/app', version: 'v0.19.0-edge.3', label_prefix: 'rel:', command: './release.sh {version} --channel {channel} --commit {commit} --yes', notes: null, last_version: 'v0.19.0-edge.2', channel: 'edge', commit: 'abc1234', labels: false, changelog: 'CHANGELOG-edge.md' },
+    });
+    expect(text).toContain('`./release.sh v0.19.0-edge.3 --channel edge --commit abc1234 --yes`');
+    expect(text).toContain('It packages commit `abc1234`');
+    expect(text).toContain('`CHANGELOG-edge.md`');
+    expect(text).toContain('never call `release_items`');
+    expect(text).not.toContain('Only after the release succeeded');
+  });
 });
 
 describe('releases from the interface', () => {
@@ -91,7 +107,7 @@ describe('releases from the interface', () => {
     const wb = await rawWorker(s.port, b.secret, [cap('me/app'), cap('me/other')]);
     await waitFor(() => s.ctx.hub.connectedIds().length === 2, 'worker b');
     expect((await s.call('GET', '/projects/REL/releases')).data).toEqual([
-      { worker_id: b.id, worker: 'b', repo_id: expect.any(Number), repo: 'me/app', cap_repo: 'me/app', label_prefix: 'rel:', command: './release.sh {version} --yes', notes: null },
+      { worker_id: b.id, worker: 'b', repo_id: expect.any(Number), repo: 'me/app', cap_repo: 'me/app', label_prefix: 'rel:', command: './release.sh {version} --yes', notes: null, channels: [] },
     ]);
     wb.ws.close();
     await waitFor(() => s.ctx.hub.connectedIds().length === 1, 'b gone');
@@ -190,6 +206,28 @@ describe('releases from the interface', () => {
       expect(titles.sort()).toEqual(['Convert, not merged yet', 'In app', 'In both', 'No pull request']);
       const started = await s.call('POST', '/projects/REL/releases', { worker_id: b.id, repo_id, version: 'v1.1.0' });
       expect(started.data.item_ids).toHaveLength(4);
+      w.ws.close();
+    });
+
+    it('starts the items at the newest release that labelled items, not at a pre-release tag (DISP-278)', async () => {
+      const c = 'a'.repeat(40);
+      const { w, repo_id, q } = await worker({
+        tag: 'v0.19.0-edge.2', tag_date: past(2), file: 'v0.19.0-edge.2', file_date: past(2), head: c,
+        tags: [{ name: 'v0.18.0', commit: c, date: past(20) }, { name: 'v0.19.0-edge.1', commit: c, date: past(10) }, { name: 'v0.19.0-edge.2', commit: c, date: past(2) }],
+      });
+      age(done('Before the Beta').id, 30);
+      const one = done('In edge.1');
+      age(one.id, 15);
+      const two = done('In edge.2', 'bug');
+      age(two.id, 5);
+      const after = done('After edge.2', 'bug');
+      const res = (await s.call('GET', q)).data;
+      expect(res).toMatchObject({ last: { version: 'v0.19.0-edge.2', from: 'tag' }, since: { version: 'v0.18.0', from: 'tag' }, proposed: 'v0.19.0', bump: 'release', older: 1, channel: null });
+      expect(res.items.map((i: { title: string }) => i.title).sort()).toEqual(['After edge.2', 'In edge.1', 'In edge.2']);
+      const post = (version: string) => s.call('POST', '/projects/REL/releases', { worker_id: b.id, repo_id, version });
+      expect((await post('v0.19.0-edge.2')).status).toBe(409); // still the last one: a version at or below it is refused
+      expect((await post('v0.18.5')).status).toBe(409);
+      expect((await post('v0.19.0')).data.item_ids.sort()).toEqual([one.id, two.id, after.id].sort());
       w.ws.close();
     });
 
@@ -345,6 +383,125 @@ describe('releases from the interface', () => {
   });
 });
 
+describe('release channels (DISP-279, DISP-280)', () => {
+  let s: Awaited<ReturnType<typeof startServer>>;
+  let b: { id: number; secret: string };
+  const [B, E1, E2, H, OLD] = ['b', 'e', 'f', 'd', 'c'].map((x) => x.repeat(40));
+  const channels = [
+    { name: 'edge', default: false, pre: 'edge', labels: false, command: './release.sh {version} --channel {channel} --yes', changelog: 'CHANGELOG-edge.md' },
+    { name: 'beta', default: true, pre: null, labels: true, command: './release.sh {version} --commit {commit} --yes', changelog: null },
+  ];
+  beforeEach(async () => {
+    s = await startServer();
+    await s.call('POST', '/projects', { key: 'CH', name: 'Channels' });
+    await s.call('POST', '/projects/CH/repos', { github_owner: 'me', github_name: 'app' });
+    const made = s.ctx.workers.create('b', 'the release machine', OWNER);
+    b = { id: made.worker.id, secret: made.secret };
+  });
+  afterEach(() => s.app.close());
+
+  it('proposes per channel, packages a chosen commit after the last Beta, and an edge build labels nothing', async () => {
+    const project = s.ctx.store.projectByKey('CH')!;
+    const done = (title: string) => s.ctx.store.createItem(project.id, { title, type: 'bug', body_md: '', status: 'done', importance: 2, effort: null, source_id: null, labels: [] });
+    const [a, c, tip] = [done('In edge.1'), done('In edge.2'), done('On the tip')];
+    // the history: v0.18.0 at B, then E1 (edge.1), E2 (edge.2), H (the tip); each item's work lands at its commit
+    const at: Record<string, string[]> = { [E1]: [a.key], [E2]: [a.key, c.key], [H]: [a.key, c.key, tip.key] };
+    const ranges: Range[] = [];
+    const w = await rawWorker(s.port, b.secret, [cap('me/app', { channels })], {
+      tag: 'v0.19.0-edge.2', tag_date: new Date().toISOString(), file: null, head: H,
+      tags: [{ name: 'v0.18.0', commit: B, date: '2026-01-01T00:00:00Z' }, { name: 'v0.19.0-edge.1', commit: E1, date: '2026-02-01T00:00:00Z' }, { name: 'v0.19.0-edge.2', commit: E2, date: '2026-03-01T00:00:00Z' }],
+    }, (r) => {
+      ranges.push(r);
+      const commits = [H, E2, E1].filter((x) => x === r.list_to || at[r.list_to].length > at[x].length).map((sha) => ({ sha, date: '', subject: sha[0] }));
+      const end = commits.find((x) => x.sha.startsWith(r.to))?.sha;
+      return { commits, keys: end ? at[end].filter((k) => r.items.some((i) => i.key === k)) : null };
+    });
+    await waitFor(() => s.ctx.hub.isConnected(b.id), 'b');
+    const repo_id = s.ctx.store.repos(project.id)[0].id;
+    const q = (extra = '') => s.call('GET', `/projects/CH/releases/proposal?worker_id=${b.id}&repo_id=${repo_id}${extra}`);
+    const titles = (res: { data: { items: { title: string }[] } }) => res.data.items.map((i) => i.title).sort();
+
+    // Beta, the default: the latest edge build's commit and version; an older commit after the last Beta can be picked
+    const beta = await q();
+    expect(beta.data).toMatchObject({ channel: { name: 'beta' }, commit: E2, proposed: 'v0.19.0', command: channels[1].command, older: 1 });
+    expect(beta.data.commits.map((x: { sha: string }) => x.sha)).toEqual([E2, E1]);
+    expect(titles(beta)).toEqual(['In edge.1', 'In edge.2']);
+    expect(ranges.at(-1)).toMatchObject({ from: B, to: E2, list_to: E2 });
+    const older = await q(`&commit=${E1.slice(0, 10)}`);
+    expect(older.data).toMatchObject({ commit: E1 });
+    expect(titles(older)).toEqual(['In edge.1']);
+    expect((await q(`&commit=${OLD}`)).status).toBe(400); // before the last Beta, or not on main
+    expect((await q('&channel=nightly')).status).toBe(400);
+
+    // edge: always the tip, the next edge build, every item since the Beta, none labelled
+    const edge = await q('&channel=edge');
+    expect(edge.data).toMatchObject({ channel: { name: 'edge', labels: false }, commit: H, commits: [], proposed: 'v0.19.0-edge.3', older: 0 });
+    expect(titles(edge)).toEqual(['In edge.1', 'In edge.2', 'On the tip']);
+    const post = (body: object) => s.call('POST', '/projects/CH/releases', { worker_id: b.id, repo_id, ...body });
+    expect((await post({ channel: 'edge', version: 'v0.19.0' })).status).toBe(400); // not an edge version
+    const started = await post({ channel: 'edge', version: 'v0.19.0-edge.3' });
+    expect(started.data).toMatchObject({ release: { channel: 'edge', commit: H, labels: false, changelog: 'CHANGELOG-edge.md', command: channels[0].command } });
+    await expect(s.ctx.sessions.rpc(started.data.id, 'release_items', { keys: [a.key] })).rejects.toThrow(/labels no items/);
+    s.ctx.store.db.run("UPDATE sessions SET status = 'completed' WHERE id = ?", started.data.id);
+
+    // a Beta of the older commit labels only what is in it
+    const shipped = await post({ channel: 'beta', commit: E1, version: '0.19.0' });
+    expect(shipped.data).toMatchObject({ item_ids: [a.id], release: { channel: 'beta', commit: E1, labels: true, version: 'v0.19.0' } });
+    expect(await s.ctx.sessions.rpc(shipped.data.id, 'release_items', { keys: [a.key] })).toEqual({ released: [a.key], label: 'rel:v0.19.0' });
+    w.ws.close();
+  });
+
+  it('reads a channel package from git: merge commits by their commit, squash merges by the merge commit or the key', async () => {
+    const { Workspaces } = await import('../src/worker/workspace.ts');
+    const ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+    const dir = mkdtempSync(join(tmpdir(), 'dsp-range-'));
+    const git = (...a: string[]) => execFileSync('git', a, { cwd: dir, env: ENV, encoding: 'utf8' }).trim();
+    let n = 0;
+    const commit = (message: string) => {
+      writeFileSync(join(dir, `f${n++}.txt`), 'x');
+      git('add', '.');
+      git('commit', '-m', message);
+      return git('rev-parse', 'HEAD');
+    };
+    const merged = (branch: string) => {
+      git('checkout', '-q', '-b', branch);
+      const head = commit(`work on ${branch}`);
+      git('checkout', '-q', 'main');
+      git('merge', '--no-ff', '-q', '-m', `Merge branch ${branch}`, branch);
+      return head;
+    };
+    execFileSync('git', ['init', '-q', '-b', 'main', dir]);
+    commit('CH-5: old work (#1)');
+    git('tag', '-a', 'v0.18.0', '-m', 'Beta');
+    const beta = git('rev-parse', 'HEAD');
+    const before = merged('one'); // CH-1, a merge commit before P
+    commit('CH-2: squashed (#2)'); // CH-2, squashed: found by its key
+    commit('CH-30: another item'); // not CH-3
+    const p = git('rev-parse', 'HEAD');
+    git('tag', '-a', 'v0.19.0-edge.1', '-m', 'edge');
+    const later = merged('two'); // CH-4, a merge commit after P
+    const squash = commit('Squashed work (#6)'); // CH-6, squashed with its merge commit recorded
+    const tip = git('rev-parse', 'HEAD');
+    const ws = new Workspaces(mkdtempSync(join(tmpdir(), 'dsp-ws-')), 'file:///none');
+    const repo: Repo = { id: 1, project_id: 1, github_owner: 'local', github_name: 'app', default_branch: 'main', check_command: null, local_path: dir, worktree_from: null, setup_command: null, kind: 'local' };
+    const version = await ws.releaseVersion(repo);
+    expect(version).toMatchObject({ tag: 'v0.19.0-edge.1', head: tip });
+    expect(version.tags).toEqual(expect.arrayContaining([{ name: 'v0.18.0', commit: beta, date: expect.any(String) }, { name: 'v0.19.0-edge.1', commit: p, date: expect.any(String) }]));
+    const items = [
+      { key: 'CH-1', shas: [before] }, { key: 'CH-2', shas: ['0'.repeat(40)] }, { key: 'CH-3', shas: [] },
+      { key: 'CH-4', shas: [later] }, { key: 'CH-5', shas: [] }, { key: 'CH-6', shas: [squash, '1'.repeat(40)] },
+    ];
+    const atP = await ws.releaseRange(repo, { from: beta, to: p, list_to: tip, items });
+    expect(atP.keys).toEqual(['CH-1', 'CH-2']);
+    // first parent only: the branch commits are not offered
+    expect(atP.commits.map((c) => c.sha)).toEqual(git('rev-list', '--first-parent', `${beta}..${tip}`).split('\n'));
+    expect((await ws.releaseRange(repo, { from: beta, to: tip, list_to: tip, items })).keys).toEqual(['CH-1', 'CH-2', 'CH-4', 'CH-6']);
+    expect((await ws.releaseRange(repo, { from: p, to: tip, list_to: tip, items })).keys).toEqual(['CH-4', 'CH-6']);
+    expect((await ws.releaseRange(repo, { from: p, to: beta, list_to: tip, items })).keys).toBeNull(); // before the last release
+    await expect(ws.releaseRange(repo, { from: '--all', to: tip, list_to: tip, items })).rejects.toThrow(/Not a commit/);
+  });
+});
+
 describe('a release end to end on a local repo', () => {
   const ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
   const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, env: ENV, encoding: 'utf8' }).trim();
@@ -422,7 +579,11 @@ describe('the release checkout of a GitHub repo', () => {
     execFileSync('git', ['clone', '--bare', src, join(base, 'me', 'app.git')]);
     const ws = new Workspaces(mkdtempSync(join(tmpdir(), 'dsp-ws-')), `file://${base}`);
     const repo: Repo = { id: 1, project_id: 1, github_owner: 'me', github_name: 'app', default_branch: 'main', check_command: null, local_path: null, worktree_from: null, setup_command: null, kind: 'github' };
-    expect(await ws.releaseVersion(repo)).toEqual({ tag: 'v1.10.0-rc.1', tag_date: expect.any(String), file: '1.9.0', file_date: expect.any(String), file_tagged: false, fetch_error: null });
+    const tip = git(src, 'rev-parse', 'HEAD');
+    expect(await ws.releaseVersion(repo)).toEqual({
+      tag: 'v1.10.0-rc.1', tag_date: expect.any(String), file: '1.9.0', file_date: expect.any(String), file_tagged: false, fetch_error: null, head: tip,
+      tags: expect.arrayContaining([{ name: 'v1.8.0', commit: tip, date: expect.any(String) }, { name: 'v1.10.0-rc.1', commit: tip, date: expect.any(String) }]),
+    });
     const spec = { session_id: 3, kind: 'release' as const, repos: [repo] } as never;
     const wt = await ws.prepareRelease(spec);
     expect(git(wt, 'branch', '--show-current')).toBe('main');
