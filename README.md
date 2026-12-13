@@ -776,6 +776,14 @@ and runs the agents.
 - Paths from clients are checked: a repo file cannot leave the repo, an attachment name must be one
   Dispatch made, and redirects (`/signin?to=`, `connect_url`) stay on Dispatch's own origin.
 
+**What the worker hosts should do**
+
+An agent can do what its worker's OS user and GitHub token can do, and the text it reads can tell
+it what to do. Run each worker as its own OS user, with its own home folder, Claude login, git
+identity and signing key, and give sessions a GitHub token without admin rights: turn on **Sessions
+act only as the project's GitHub account** in the project's settings. The steps for each worker
+host are in [`docs/worker-os-user.md`](docs/worker-os-user.md).
+
 **What the proxy in front must do** (proxy mode)
 
 1. Terminate HTTPS and send everything through the SSO check, except the paths listed under
