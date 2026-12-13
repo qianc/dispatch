@@ -17,6 +17,7 @@ import { ClaudeRunner, insideDirs, type AgentRunner, type RunnerDeps, type Runne
 import { runServerUpdate, type ServerUpdateOptions } from './serverUpdate.ts';
 import { agentCheck, checkRetries, mappedTests, quickWithTests, TurnCheck, turnChecks } from './turnCheck.ts';
 import { checkTimeoutMs, run, Workspaces } from './workspace.ts';
+import { workerSigning } from './signing.ts';
 
 /** CLAUDE.md / AGENTS.md of these folders, as prompt context. */
 async function ruleFiles(dirs: string[], names = ['CLAUDE.md', 'AGENTS.md']) {
@@ -230,6 +231,7 @@ export class ServerLink {
       optional_plugins: (this.shared.opts.optionalPlugins ?? []).map((p) => p.name),
       // runs a session as its user's own GitHub account (DISP-63); knows the update messages (DISP-112)
       caps: ['github_cred', 'self_update'],
+      signing: await workerSigning(this.workspaces.root).catch(() => []),
       ...(this.version() ? { version: this.version() } : {}),
     };
   }

@@ -444,6 +444,15 @@ export interface WorkerFacts {
   caps?: string[];
   /** the commit of Dispatch it runs, and whether it can update itself (DISP-112; missing from older workers) */
   version?: WorkerVersion;
+  /** can it sign commits: per GitHub repo it has a clone of, and '*' outside any repo (DISP-282) */
+  signing?: SigningStatus[];
+}
+
+/** Whether a worker's git signs commits in a repo ("owner/name", or '*': its global config). */
+export interface SigningStatus {
+  repo: string;
+  ok: boolean;
+  detail: string;
 }
 
 export interface WorkerVersion {
