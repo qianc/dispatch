@@ -150,6 +150,12 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
     return project ? resolveGithubIdentity(identityDeps, { started_by: user }, project) : null;
   };
   github.hosted = hosted;
+  // DISP-282: a session waits for its repos' branch rules; dispatch runs again when GitHub answered
+  sessions.signingRequired = (repo, s) => {
+    const r = github.requiresSignatures(repo, s);
+    if (r.value === undefined) void r.ask.then(() => sessions.dispatch());
+    return r.value;
+  };
   const assistant = new AssistantTools(store, bus, github, sessions, hub, users);
   assistant.rules = (p) => projectRules({ store, hub, hosted }, p);
   assistant.notices = (f) => notifier.notices(f);

@@ -40,6 +40,8 @@ export async function startServer(env: Record<string, string> = {}) {
   const { app, ctx, routes } = await buildApp(cfg, { dbFile: ':memory:' });
   // an orchestration's news for the owner goes out at once, not batched (a test of batching sets it)
   ctx.orchestrator.batchMs = 0;
+  // no test token may ask GitHub for branch rules (DISP-282): no repo requires signed commits here
+  ctx.github.requiresSignatures = () => ({ value: false, ask: Promise.resolve(false) });
   await app.listen({ port: 0, host: '127.0.0.1' });
   const port = (app.server.address() as { port: number }).port;
   const base = `http://127.0.0.1:${port}`;

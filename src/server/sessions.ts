@@ -29,7 +29,9 @@ import {
   type Session,
   type SessionStatus,
   type Source,
+  type WorkerFacts,
 } from '../shared/types.ts';
+import { signingProblem } from '../shared/signing.ts';
 import { z } from 'zod';
 import { CHAT_IMAGE_FILE, MAX_IMAGE_BYTES, chatImageType, sniffImage, withImageMarkers } from '../shared/chatImages.ts';
 import { scrub } from '../shared/scrub.ts';
@@ -218,6 +220,12 @@ export class Sessions {
   identity: IdentityResolver | null = null;
   /** Secrets a session's worker messages must not carry: its starter's token, the env accounts' (set by app.ts; DISP-63). */
   secretsOf: ((s: Session) => string[]) | null = null;
+  /**
+   * Does a repo's default branch require signed commits (set by app.ts; DISP-282)? Undefined until
+   * GitHub answered; the session waits for it and dispatch runs again then.
+   */
+  signingRequired: ((repo: Repo, s: Session) => boolean | undefined) | null = null;
+  private toldSigning = new Set<number>();
 
   constructor(store: Store, bus: Bus, hub: WorkerHub, notifier: Notifier, workers: Workers, users: Users, cfg: Pick<Config, 'authUsers'> = { authUsers: [] }) {
     this.cfg = cfg;
@@ -2009,6 +2017,17 @@ export class Sessions {
         continue;
       }
       this.toldGithub.delete(next.id);
+      // a repo that requires signed commits (DISP-282): never on a worker that said it cannot sign there
+      const signing = this.signingWait(next, `Worker ${name}`, link.facts);
+      if (signing) {
+        wait(signing.reason);
+        if (signing.tell && !this.toldSigning.has(next.id)) {
+          this.toldSigning.add(next.id);
+          this.notify(next, 'sessions.signingWait', `${next.project_key ?? 'Dispatch'}: the worker cannot sign commits`, signing.reason, `signing-wait-${next.id}`);
+        }
+        continue;
+      }
+      this.toldSigning.delete(next.id);
       // a conversation that already exists continues: with the owner's waiting reply, or a note
       const note = next.sdk_session_id && !next.pending_prompt ? RESUME_NOTE : null;
       const prompt = next.pending_prompt ?? note ?? next.initial_prompt;
@@ -2164,8 +2183,32 @@ export class Sessions {
       ...(schedule ? { schedule: { name: schedule.name, scope_md: schedule.scope_md, max_batches: schedule.max_batches } } : {}),
       ...(s.release ? { release: s.release } : {}),
       ...(s.github_check ? { github_check: true } : {}),
+      ...(this.signedRepos(s)?.length ? { signed_repos: this.signedRepos(s) } : {}),
       ...(orchestration ? { orchestration: orchestration.spec } : {}),
     };
+  }
+
+  /** The GitHub repos ("owner/name") a work or release session commits to whose default branch requires signed commits (DISP-282). */
+  private signedRepos(s: Session): string[] | undefined {
+    if (s.kind !== 'work' && s.kind !== 'release') return [];
+    const out: string[] = [];
+    for (const r of this.reposOf(s).filter((x) => (x.kind ?? 'github') === 'github' && !x.local_path)) {
+      const req = this.signingRequired?.(r, s);
+      if (req === undefined) return undefined;
+      if (req) out.push(`${r.github_owner}/${r.github_name}`);
+    }
+    return out;
+  }
+
+  /** Why a session waits for signing (DISP-282): its repos' rules are being read, or its worker cannot sign there (`tell`). */
+  private signingWait(s: Session, worker: string, facts: WorkerFacts | null): { reason: string; tell: boolean } | null {
+    const signed = this.signedRepos(s);
+    if (!signed) return { reason: 'Reading the branch rules of its repos on GitHub', tell: false };
+    for (const repo of signed) {
+      const problem = signingProblem(worker, facts?.signing, repo);
+      if (problem) return { reason: problem, tell: true };
+    }
+    return null;
   }
 
   /** What the planner knows about the workers of whoever started it, to place a batch. */
