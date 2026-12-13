@@ -68,12 +68,21 @@ export function connectUrl(oauth: boolean, to: string) {
   return oauth ? `/api/github/oauth/start?to=${encodeURIComponent(to)}` : '/settings#your-github';
 }
 
-export function resolveGithubIdentity(deps: IdentityDeps, who: { started_by: string | null }, project: Pick<Project, 'key' | 'github_account'> | null, workerId?: number): GithubIdentity | IdentityRefusal {
+export function resolveGithubIdentity(deps: IdentityDeps, who: { started_by: string | null }, project: Pick<Project, 'key' | 'github_account'> & { github_project_only?: boolean } | null, workerId?: number): GithubIdentity | IdentityRefusal {
   const account = project?.github_account ?? null;
   const link = connectUrl(deps.oauth, project ? `/p/${project.key}` : '/settings');
   const user = who.started_by;
+  const hasEnv = deps.envAccounts.length > 0 || (workerId !== undefined && deps.workerAccounts(workerId).length > 0);
+  // the project's own (least-privilege) account wins over anyone's own connection (DISP-281)
+  if (project?.github_project_only) {
+    if (hasEnv) return { source: user === deps.installOwner ? 'owner-env' : 'shared', account };
+    return {
+      refused: true, code: 'github_shared_missing', user, connect_url: `/p/${project.key}`,
+      message: `${project.key} acts on GitHub only as its own account, and the server has none (GITHUB_TOKEN or GITHUB_ACCOUNTS).`,
+    };
+  }
   if (user === null) {
-    if (deps.envAccounts.length || (workerId !== undefined && deps.workerAccounts(workerId).length)) return { source: 'shared', account };
+    if (hasEnv) return { source: 'shared', account };
     // nobody's own connection helps: the install owner sets up a shared account
     return {
       refused: true, code: 'github_shared_missing', user: null, connect_url: '/settings',
