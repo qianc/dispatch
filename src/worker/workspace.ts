@@ -4,7 +4,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { copyFile, mkdir, readdir, rm, rmdir, writeFile } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, hostname, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { CHECK_WAITS, CheckParser, type CheckProgress } from '../shared/checkProgress.ts';
 import { checkQueue } from './checkQueue.ts';
@@ -15,6 +15,8 @@ import type { GithubCred, StartSpec } from '../shared/protocol.ts';
 import { repoFolder, type Repo } from '../shared/types.ts';
 import { maxVersion, VERSION_RE } from '../shared/release.ts';
 import { diffFiles, mergedRange } from '../shared/mergedRange.ts';
+import { explainRuleRefusal, signingRefusal } from '../shared/signing.ts';
+import { signingStatus } from './signing.ts';
 
 /**
  * Extra environment for commands run on behalf of a repo (its GitHub account's token and commit
@@ -170,6 +172,8 @@ export interface MergeResult {
   ci_reused?: boolean;
   /** nothing merged: the branch is not at the commit the caller looked at (DISP-232) */
   moved?: boolean;
+  /** the commit pushed to the default branch (a squash's, which a release finds the items by) */
+  merge_sha?: string;
 }
 
 export interface Leftover {
@@ -673,7 +677,8 @@ export class Workspaces {
     const wt = this.repoDir(sessionId, repo);
     if (!existsSync(wt)) throw new Error(`No worktree for ${repo.github_name} in session ${sessionId}`);
     if (Workspaces.isAttached(wt, repo)) return; // the branch already lives in the owner's repo
-    await this.withRepo(repo, () => git(['push', '-u', 'origin', branch], wt), cred);
+    const push = await this.withRepo(repo, () => run('git', ['push', '-u', 'origin', branch], wt), cred);
+    if (push.code !== 0) throw new Error(explainRuleRefusal(push.out) ?? `git push -u origin ${branch} failed: ${push.out}`);
   }
 
   /**
@@ -683,7 +688,7 @@ export class Workspaces {
    * nothing is pushed: the check did not test what would land. `sha`: the branch commit the caller
    * looked at; a branch that is elsewhere now is not merged (DISP-232).
    */
-  async mergeLocal(repo: Repo, branch: string, message: string, onProgress?: (p: CheckProgress) => void, items: GeneratorItem[] = [], cred?: GithubCred | null, sha?: string, ciGreen = false): Promise<MergeResult> {
+  async mergeLocal(repo: Repo, branch: string, message: string, onProgress?: (p: CheckProgress) => void, items: GeneratorItem[] = [], cred?: GithubCred | null, sha?: string, ciGreen = false, opts: { squash?: boolean; signed?: boolean } = {}): Promise<MergeResult> {
     const tmp = join(this.root, 'merge', randomUUID());
     const prep = await this.withRepo(repo, async () => {
       const refs = await this.refs(repo, branch);
@@ -699,11 +704,23 @@ export class Workspaces {
       if (edited.length) return { dir, base, baseSha, headTree: null, failed: { ok: false, output: handEdited(repo, branch, edited) } as MergeResult };
       // GitHub CI passed on this head (`ciGreen`, DISP-260): a merge with exactly its tree needs no check here
       const headTree = ciGreen ? (await git(['rev-parse', `${head}^{tree}`], dir)).trim() : null;
+      // its default branch requires signed commits (DISP-282): the merge commit must be signed here
+      if (opts.signed) {
+        const st = await signingStatus(dir, `${repo.github_owner}/${repo.github_name}`);
+        if (!st.ok) return { dir, base, baseSha, headTree: null, failed: { ok: false, output: signingRefusal(`Worker ${hostname()}`, st.repo, st.detail) } as MergeResult };
+      }
       await git(['worktree', 'add', '--detach', tmp, baseSha], dir);
-      const m = await run('git', ['merge', '--no-ff', '-m', withoutPrivateWords(message), head], tmp);
+      // squash: one new commit, so only it has to be signed, not every commit of the branch
+      const m = opts.squash
+        ? await run('git', ['merge', '--squash', head], tmp)
+        : await run('git', ['merge', '--no-ff', '-m', withoutPrivateWords(message), head], tmp);
       if (m.code !== 0) {
-        await run('git', ['merge', '--abort'], tmp);
+        await run('git', opts.squash ? ['reset', '--hard'] : ['merge', '--abort'], tmp);
         return { dir, base, baseSha, headTree, failed: { ok: false, conflict: true, output: m.out } as MergeResult };
+      }
+      if (opts.squash) {
+        const c = await run('git', ['commit', '-m', withoutPrivateWords(message)], tmp);
+        if (c.code !== 0) return { dir, base, baseSha, headTree, failed: { ok: false, output: `Could not commit the squashed merge:\n${c.out}` } as MergeResult };
       }
       return { dir, base, baseSha, headTree, failed: null };
     }, cred);
@@ -745,12 +762,15 @@ export class Workspaces {
         const push = await run('git', ['push', repo.local_path ?? 'origin', `HEAD:${repo.default_branch}`], tmp);
         if (push.code !== 0) {
           if (/non-fast-forward|fetch first|\(stale info\)/i.test(push.out)) return { ok: false, output: `${movedOn(repo)}\n\n${push.out}`, check };
+          const rule = explainRuleRefusal(push.out);
+          if (rule) return { ok: false, output: `${rule}\n\n${push.out}`, check };
           const why = repo.local_path && /denyCurrentBranch|checked out|working tree|would be overwritten|unstaged/i.test(push.out)
             ? `Could not update ${repo.default_branch} in ${repo.local_path}: it is checked out there with uncommitted changes, or the repo refuses pushes to it. Commit or stash your changes (or run \`git config receive.denyCurrentBranch updateInstead\` in that repo) and merge again.\n\n`
             : '';
           return { ok: false, output: why + push.out, check };
         }
-        return check ? { ok: true, check } : reused === 'session' ? { ok: true, check_reused: true } : reused === 'ci' ? { ok: true, ci_reused: true } : { ok: true };
+        const merge_sha = (await run('git', ['rev-parse', 'HEAD'], tmp)).out;
+        return { ...(check ? { check } : reused === 'session' ? { check_reused: true } : reused === 'ci' ? { ci_reused: true } : {}), ok: true, merge_sha };
       }, cred);
     } finally {
       await this.withRepo(repo, () => run('git', ['worktree', 'remove', '--force', tmp], dir));

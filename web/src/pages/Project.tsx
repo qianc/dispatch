@@ -608,7 +608,7 @@ function ProjectWorkers({ project, onSave, text, onText, onBlur }: { project: Pr
 }
 
 /** The project's own settings: each saves when it changes, and Revert restores them all (DISP-96). */
-const SETTING_KEYS = ['name', 'description', 'importance_scale', 'effort_scale', 'color', 'icon', 'worker_id', 'placement_md', 'default_force_plan', 'agents_edit_items', 'neighbours', 'muted', 'github_account', 'claude_allowed', 'claude_account', 'disabled'] as const;
+const SETTING_KEYS = ['name', 'description', 'importance_scale', 'effort_scale', 'color', 'icon', 'worker_id', 'placement_md', 'default_force_plan', 'agents_edit_items', 'github_project_only', 'neighbours', 'muted', 'github_account', 'claude_allowed', 'claude_account', 'disabled'] as const;
 type ProjectValues = Pick<ProjectSummary, (typeof SETTING_KEYS)[number]>;
 const valuesOf = (p: ProjectSummary) => Object.fromEntries(SETTING_KEYS.map((k) => [k, p[k]])) as ProjectValues;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -884,6 +884,13 @@ function ProjectSettings({ project }: { project: ProjectSummary }) {
               <span className="block text-[12px] text-muted">Work sessions, scheduled runs and orchestrators. Off: they only comment.</span>
             </span>
             <input type="checkbox" checked={project.agents_edit_items} onChange={(e) => save({ agents_edit_items: e.target.checked })} className="size-5 shrink-0 accent-[var(--color-accent-strong)]" />
+          </label>
+          <label className="flex items-center justify-between gap-3 text-[14px]">
+            <span>
+              Sessions act only as the project's GitHub account
+              <span className="block text-[12px] text-muted">Never as their starter's own connection. Use a token without admin rights (no Administration), so a session cannot change branch rules.</span>
+            </span>
+            <input type="checkbox" checked={project.github_project_only} onChange={(e) => save({ github_project_only: e.target.checked })} className="size-5 shrink-0 accent-[var(--color-accent-strong)]" />
           </label>
           <label className="flex items-center justify-between text-[14px]">
             Mute push notifications

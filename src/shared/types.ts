@@ -57,6 +57,8 @@ export interface Project {
   placement_md: string;
   /** agents may change the title and description of its items themselves (DISP-93); off: they comment */
   agents_edit_items: boolean;
+  /** its sessions act as its GitHub account, never their starter's own (DISP-281) */
+  github_project_only: boolean;
   /** keys of the projects its sessions may file items into (DISP-126); one way, set by the owner */
   neighbours: string[];
   /** read-only (DISP-59): writes are refused, schedules paused, queued sessions wait */
@@ -442,6 +444,15 @@ export interface WorkerFacts {
   caps?: string[];
   /** the commit of Dispatch it runs, and whether it can update itself (DISP-112; missing from older workers) */
   version?: WorkerVersion;
+  /** can it sign commits: per GitHub repo it has a clone of, and '*' outside any repo (DISP-282) */
+  signing?: SigningStatus[];
+}
+
+/** Whether a worker's git signs commits in a repo ("owner/name", or '*': its global config). */
+export interface SigningStatus {
+  repo: string;
+  ok: boolean;
+  detail: string;
 }
 
 export interface WorkerVersion {
@@ -763,6 +774,7 @@ export const projectPatch = z.object({
   worker_id: z.number().int().nullable().optional(),
   placement_md: z.string().max(20_000).optional(),
   agents_edit_items: z.boolean().optional(),
+  github_project_only: z.boolean().optional(),
   neighbours: z.array(z.string()).max(100).optional(),
 });
 

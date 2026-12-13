@@ -130,6 +130,25 @@ describe('Workspaces (git)', () => {
     expect(git(join(remoteRoot, 'me', 'hc.git'), 'log', 'main', '-1', '--format=%s')).toBe('Merge #1');
   });
 
+  it('squashes the branch into one commit, and refuses a repo that requires signatures when it cannot sign (DISP-282)', async () => {
+    const cwd = await ws.prepare(spec('feat'));
+    for (const f of ['b', 'c']) {
+      writeFileSync(join(cwd, `${f}.txt`), 'x\n');
+      git(cwd, 'add', '.');
+      git(cwd, 'commit', '-m', `add ${f}`);
+    }
+    await ws.pushBranch(repo, 1, 'feat');
+    git(ws.cacheDir(repo), 'config', 'commit.gpgsign', 'false');
+    const refused = await ws.mergeLocal(repo, 'feat', 'Merge #1', undefined, [], null, undefined, false, { squash: true, signed: true });
+    expect(refused).toMatchObject({ ok: false });
+    expect(refused.output).toContain('cannot sign commits for me/hc (commit.gpgsign is not true)');
+    const res = await ws.mergeLocal(repo, 'feat', 'Merge #1', undefined, [], null, undefined, false, { squash: true });
+    const bare = join(remoteRoot, 'me', 'hc.git');
+    expect(res).toMatchObject({ ok: true, merge_sha: git(bare, 'rev-parse', 'main') });
+    expect(git(bare, 'log', 'main', '--format=%s %p').split('\n')).toHaveLength(2);
+    expect(git(bare, 'log', 'main', '-1', '--format=%s')).toBe('Merge #1');
+  });
+
   it('takes a green GitHub CI run on the head as the check, when the merge has exactly its tree (DISP-260)', async () => {
     const r = { ...repo, check_command: 'echo ran >> ../check-runs; test -f b.txt' };
     const cwd = await ws.prepare(spec('feat'));

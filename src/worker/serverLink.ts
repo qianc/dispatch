@@ -17,6 +17,8 @@ import { ClaudeRunner, insideDirs, type AgentRunner, type RunnerDeps, type Runne
 import { runServerUpdate, type ServerUpdateOptions } from './serverUpdate.ts';
 import { agentCheck, checkRetries, mappedTests, quickWithTests, TurnCheck, turnChecks } from './turnCheck.ts';
 import { checkTimeoutMs, run, Workspaces } from './workspace.ts';
+import { signingStatus, workerSigning } from './signing.ts';
+import { signingRefusal } from '../shared/signing.ts';
 
 /** CLAUDE.md / AGENTS.md of these folders, as prompt context. */
 async function ruleFiles(dirs: string[], names = ['CLAUDE.md', 'AGENTS.md']) {
@@ -230,6 +232,7 @@ export class ServerLink {
       optional_plugins: (this.shared.opts.optionalPlugins ?? []).map((p) => p.name),
       // runs a session as its user's own GitHub account (DISP-63); knows the update messages (DISP-112)
       caps: ['github_cred', 'self_update'],
+      signing: await workerSigning(this.workspaces.root).catch(() => []),
       ...(this.version() ? { version: this.version() } : {}),
     };
   }
@@ -515,6 +518,11 @@ export class ServerLink {
         const before = spec.kind === 'orchestrator' ? goOn(await this.workspaces.heads(spec)) : null;
         cwd = goOn(await this.workspaces.prepare(spec, created));
         if (before) text = movedNote(goOn(await this.workspaces.moved(spec, before)), text);
+        // a repo that requires signed commits (DISP-282): checked in its worktree, where its own git config applies
+        for (const r of spec.repos.filter((x) => spec.signed_repos?.includes(`${x.github_owner}/${x.github_name}`))) {
+          const st = goOn(await signingStatus(this.workspaces.repoDir(spec.session_id, r), `${r.github_owner}/${r.github_name}`));
+          if (!st.ok) throw new Error(signingRefusal(`Worker ${hostname()}`, st.repo, st.detail));
+        }
         // a planner files items: it gets the project's own rules for them (CLAUDE.md of every repo, not only the cwd's)
         if (spec.kind === 'planner' || spec.kind === 'orchestrator') extra = { context: goOn(await ruleFiles(spec.repos.map((r) => this.workspaces.repoDir(spec.session_id, r)))) };
         // the prompt needs to know which worktrees live in the owner's repo (no push needed there)
@@ -694,7 +702,7 @@ export class ServerLink {
         await ws.pushBranch(cmd.repo, cmd.session_id, cmd.branch, 'github' in cmd ? cmd.github : this.creds.get(cmd.session_id));
         return { ok: true };
       case 'merge_local':
-        return ws.mergeLocal(cmd.repo, cmd.branch, cmd.message, onProgress, cmd.items, cmd.github, cmd.sha, cmd.ci_green);
+        return ws.mergeLocal(cmd.repo, cmd.branch, cmd.message, onProgress, cmd.items, cmd.github, cmd.sha, cmd.ci_green, { squash: cmd.squash, signed: cmd.signed });
       case 'branch_status':
         return ws.branchStatus(cmd.repo, cmd.branch, cmd.last_sha);
       case 'branch_diff':

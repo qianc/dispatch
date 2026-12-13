@@ -40,6 +40,8 @@ export interface StartSpec {
   schedule?: { name: string; scope_md: string; max_batches: number };
   /** a GitHub check (DISP-258): a planner that reads GitHub's findings, files items and proposes fixes */
   github_check?: boolean;
+  /** its GitHub repos ("owner/name") whose default branch requires signed commits (DISP-282): the worker refuses them if it cannot sign */
+  signed_repos?: string[];
   /** release sessions: what to release (the worker takes command and notes from its own config) */
   release?: ReleaseInfo;
   /** orchestrator sessions: the goal, the projects it spans, and the plan as it stands */
@@ -107,7 +109,8 @@ export type WorkerCommand =
   | { c: 'push_branch'; repo: Repo; session_id: number; branch: string; github?: GithubCred | null }
   /** `items`: the export for the repo's generate command (DISP-56), when it has one */
   /** sha: the branch commit the caller looked at; the worker refuses (moved) when the branch is elsewhere (DISP-232) */
-  | { c: 'merge_local'; repo: Repo; branch: string; message: string; items?: GeneratorItem[]; github?: GithubCred | null; sha?: string; ci_green?: boolean }
+  /** `squash`: one squashed commit instead of a merge commit; `signed`: the default branch requires signed commits (DISP-282) */
+  | { c: 'merge_local'; repo: Repo; branch: string; message: string; items?: GeneratorItem[]; github?: GithubCred | null; sha?: string; ci_green?: boolean; squash?: boolean; signed?: boolean }
   /** last_sha: the branch's last known commit (merged or not, once the branch is deleted) */
   | { c: 'branch_status'; repo: Repo; branch: string; last_sha?: string | null }
   /** a file from a repo's default branch, or from a host folder (must be in ASSISTANT_READ_DIRS) */

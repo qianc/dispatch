@@ -335,6 +335,11 @@ function WorkersSection({ me }: { me: Me | undefined }) {
                   {w.facts?.optional_plugins?.length ? ` · optional plugins ${w.facts.optional_plugins.join(', ')}` : ''}
                   {w.legacy ? ' · connects with WORKER_TOKEN' : ''}
                 </div>
+                {!!w.facts?.signing?.length && (
+                  <div className="text-[12px] text-muted break-words">
+                    Signs commits: {w.facts.signing.map((s) => `${s.repo === '*' ? 'by default' : s.repo} ${s.ok ? 'yes' : `no (${s.detail})`}`).join(' · ')}
+                  </div>
+                )}
               </div>
               {w.id !== data?.default_worker_id && mine(w) && <Button small variant="ghost" onClick={() => setDefault.mutate(w.id)}>Make default</Button>}
               {!w.legacy && <Button small variant="ghost" onClick={() => confirm(`Revoke worker "${w.name}"? It is cut off at once.`) && revoke.mutate(w.id)}>Revoke</Button>}

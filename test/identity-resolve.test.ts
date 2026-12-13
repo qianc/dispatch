@@ -79,3 +79,16 @@ describe('needsGithub', () => {
     expect(needsGithub(store([repo({ kind: 'github' })]), null)).toBe(false);
   });
 });
+
+// DISP-281: a project can make every session act as its own (least-privilege) account.
+describe('resolveGithubIdentity with github_project_only', () => {
+  const only = (github_account: string | null = 'bot') => ({ ...project(github_account), github_project_only: true }) as Project;
+  it("the project's account wins over the starter's own connection, the owner's too", () => {
+    expect(resolveGithubIdentity(deps({ connected: { alice: ALICE }, env: ['bot'] }), { started_by: 'alice' }, only())).toEqual({ source: 'owner-env', account: 'bot' });
+    expect(resolveGithubIdentity(deps({ connected: { bob: BOB }, env: ['bot'] }), { started_by: 'bob' }, only())).toEqual({ source: 'shared', account: 'bot' });
+    expect(resolveGithubIdentity(deps({ worker: ['bot'] }), { started_by: 'bob' }, only(), 3)).toEqual({ source: 'shared', account: 'bot' });
+  });
+  it('without an env account it is refused, not run as the starter', () => {
+    expect(resolveGithubIdentity(deps({ connected: { alice: ALICE } }), { started_by: 'alice' }, only())).toMatchObject({ refused: true, code: 'github_shared_missing' });
+  });
+});

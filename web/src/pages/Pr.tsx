@@ -41,10 +41,13 @@ export function PrView() {
   const [how, setHow] = useState<'github' | 'local'>('github');
   const [method, setMethod] = useState<'squash' | 'merge' | 'rebase'>('squash');
   const { data, error, refetch, isFetching } = useQuery({ queryKey: ['pr', id], queryFn: () => api.get<PrDetail>(`/prs/${id}`) });
+  // a worker merge (not a hosted repo's own): a merge commit, or one squashed commit that alone must be signed (DISP-282)
+  const [workerMethod, setWorkerMethod] = useState<'squash' | 'merge'>('merge');
   const mergeHow = data ? mergeBody(data.pr, how, method).how : how;
+  const workerMerge = !!data && mergeHow === 'local' && !data.pr.local && data.repo.kind !== 'hosted';
   // refused (the branch moved on, or GitHub said no): show the PR as it is now
   const merge = useMutation({
-    mutationFn: () => api.post<MergeResult>(`/prs/${id}/merge`, mergeBody(data!.pr, how, method)),
+    mutationFn: () => api.post<MergeResult>(`/prs/${id}/merge`, mergeBody(data!.pr, how, workerMerge ? workerMethod : method)),
     onSettled: () => {
       refetch();
       qc.invalidateQueries({ queryKey: ['inbox'] });
@@ -124,6 +127,9 @@ export function PrView() {
               {!pr.local && !unlinked && <Segmented value={how} onChange={setHow} options={[{ value: 'github', label: 'Merge on GitHub' }, { value: 'local', label: 'Merge locally + push' }]} />}
               {mergeHow === 'github' && (
                 <Segmented value={method} onChange={setMethod} options={[{ value: 'squash', label: 'Squash' }, { value: 'merge', label: 'Merge commit' }, { value: 'rebase', label: 'Rebase' }]} />
+              )}
+              {workerMerge && (
+                <Segmented value={workerMethod} onChange={setWorkerMethod} options={[{ value: 'merge', label: 'Merge commit' }, { value: 'squash', label: 'Squash' }]} />
               )}
               {data.repo.kind === 'hosted' && pr.local ? (
                 <p className="text-[12px] text-muted">

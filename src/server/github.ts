@@ -17,6 +17,7 @@ import type { Identities } from './identities.ts';
 import { isRefusal, type GithubIdentity, type IdentityRefusal } from './identity.ts';
 import { refusalError } from './sessions.ts';
 import { HttpError } from './routes/ctx.ts';
+import { signingProblem } from '../shared/signing.ts';
 
 /** As whom a session acts on GitHub now (identity.ts; null: its project needs no GitHub). */
 export type SessionIdentity = (s: Session) => GithubIdentity | IdentityRefusal | null;
@@ -282,6 +283,34 @@ export class GitHub {
   /** The client for a session's repo, or the error gh() gives when there is none. */
   private client(s: Session | null | undefined, repo: Repo, mode: 'read' | 'write') {
     return this.mustClient(this.as(s, repo, mode).octo, repo);
+  }
+
+  /** Whether each repo's default branch requires signed commits (DISP-282), read from its branch rules and kept an hour. */
+  private signedRules = new Map<string, { at: number; value?: boolean; ask: Promise<boolean> }>();
+
+  /**
+   * Does a repo's default branch require signed commits? `value`: the last answer (undefined until
+   * GitHub gave one); `ask`: the answer, read again after an hour. A lookup that fails counts as no.
+   */
+  requiresSignatures(repo: Repo, s?: Session | null): { value?: boolean; ask: Promise<boolean> } {
+    const t = this.target(repo);
+    if (!t) return { value: false, ask: Promise.resolve(false) };
+    const key = `${t.owner}/${t.repo}@${repo.default_branch}`;
+    const hit = this.signedRules.get(key);
+    if (hit && Date.now() - hit.at < 60 * 60_000) return hit;
+    let octo: Octokit | null = null;
+    try {
+      octo = this.as(s, repo, 'read').octo;
+    } catch {
+      // no one may read it now: nothing to wait for
+    }
+    if (!octo?.request) return { value: hit?.value ?? false, ask: Promise.resolve(hit?.value ?? false) };
+    const entry: { at: number; value?: boolean; ask: Promise<boolean> } = { at: Date.now(), value: hit?.value, ask: Promise.resolve(false) };
+    entry.ask = octo.request('GET /repos/{owner}/{repo}/rules/branches/{branch}', { owner: t.owner, repo: t.repo, branch: repo.default_branch, request: { signal: AbortSignal.timeout(15_000) } })
+      .then((r) => r.data.some((rule: { type: string }) => rule.type === 'required_signatures'), () => hit?.value ?? false)
+      .then((v) => (entry.value = v));
+    this.signedRules.set(key, entry);
+    return entry;
   }
 
   /** Configured accounts with the GitHub login each token belongs to (checked once). */
@@ -913,6 +942,9 @@ export class GitHub {
       full = (await this.client(s, repo, 'read').pulls.get({ owner: t.owner, repo: t.repo, pull_number: p.number })).data as GhPull;
     }
     const state: PullRequest['state'] = full.merged_at || full.merged ? 'merged' : full.state === 'open' ? 'open' : 'closed';
+    // squashed on the worker and closed by Dispatch (DISP-282): GitHub says closed, but it is merged
+    const kept = this.store.prs({ session_id: s.id }).find((x) => x.repo_id === repo.id && x.number === full.number);
+    if (state === 'closed' && kept?.state === 'merged') return kept;
     return this.recordRow(s, repo, {
       number: full.number, url: full.html_url, title: full.title, state,
       mergeable: full.mergeable ?? null, mergeable_state: full.mergeable_state ?? null, head_ref: full.head.ref, head_sha: full.head.sha,
@@ -1099,8 +1131,13 @@ export class GitHub {
       const octo = s ? this.client(s, repo, 'write') : this.mustClient(this.asCaller(caller, repo, 'write').octo, repo);
       await octo.pulls.merge({ owner: t.owner, repo: t.repo, pull_number: pr.number, merge_method: method, ...(sha ? { sha } : {}) });
     } else {
-      const res = await this.mergeOnWorker(pr, repo, pr.local ? this.mergeMessage(pr) : `Merge #${pr.number}: ${pr.title}`, sha);
+      // squashed when the PR page asks, and by itself (auto-merge) where the default branch requires
+      // signed commits (DISP-282): then only the one new commit has to be signed
+      // (GitHub PRs only: a local or hosted review is merged when its branch is in the default branch)
+      const squash = !pr.local && repo.kind !== 'hosted' && method === 'squash' && (!!caller || await this.requiresSignatures(repo, this.sessionOf(pr)).ask);
+      const res = await this.mergeOnWorker(pr, repo, pr.local ? this.mergeMessage(pr) : `Merge #${pr.number}: ${pr.title}`, sha, squash);
       if (!res.ok) return { ok: false as const, conflict: !!res.conflict, output: res.output ?? '' };
+      if (squash) return { ok: true as const, pr: await this.closeSquashed(pr, repo, res.merge_sha ?? null) };
       // a hosted repo's PR on its upstream, merged here: GitHub closes the PR only when it gets the merge (DISP-207)
       const s = this.sessionOf(pr);
       if (repo.kind === 'hosted' && s) {
@@ -1122,8 +1159,8 @@ export class GitHub {
    * progress shows in the session while it runs; how long it took is kept for the next estimate.
    * The worker limits the check's run time (CHECK_TIMEOUT_MIN); here it only has to keep reporting.
    */
-  private async mergeOnWorker(pr: PullRequest, repo: Repo, message: string, sha?: string) {
-    type Res = { ok: boolean; conflict?: boolean; moved?: boolean; output?: string; check?: { ok: boolean; duration_ms: number; units: number }; check_reused?: boolean; ci_reused?: boolean };
+  private async mergeOnWorker(pr: PullRequest, repo: Repo, message: string, sha?: string, squash = false) {
+    type Res = { ok: boolean; conflict?: boolean; moved?: boolean; output?: string; check?: { ok: boolean; duration_ms: number; units: number }; check_reused?: boolean; ci_reused?: boolean; merge_sha?: string };
     // a GitHub repo's merge is pushed to GitHub: as the starter only. Elsewhere their name goes on the commit.
     const s = this.sessionOf(pr);
     const github = this.target(repo) && repo.kind !== 'hosted' ? this.as(s, repo, 'write').cred : this.credOf(s);
@@ -1132,10 +1169,15 @@ export class GitHub {
     // GitHub CI passed on exactly this head (read now, not a stale ci_state): the worker does not run the check again on its tree (DISP-260)
     const ciGreen = !!sha && !pr.local && !!repo.check_command && !!this.target(repo)
       && await this.checkRuns(s, repo, sha).then((c) => ciStateOf(c) === 'success', () => false);
+    // its default branch requires signed commits (DISP-282): a worker that cannot sign does not merge
+    const signed = await this.requiresSignatures(repo, s).ask;
+    const t = this.target(repo);
+    const unsigned = signed && t ? signingProblem("The session's worker", this.hub.facts(worker)?.signing, `${t.owner}/${t.repo}`) : null;
+    if (unsigned) return { ok: false, output: unsigned } as Res;
     // a hosted repo's merge comes back as a push of its default branch: only this worker's, only now (DISP-224)
     const allowPush = <T,>(fn: () => Promise<T>) => (repo.kind === 'hosted' && this.hosted && worker !== null ? this.hosted.whileMerging(repo, worker, fn) : fn());
     try {
-      res = await allowPush(() => this.hub.cmd<Res>(worker, { c: 'merge_local', repo, branch: pr.head_ref, message, items: this.generatorExport(pr, repo), github, ...(sha ? { sha } : {}), ...(ciGreen ? { ci_green: true } : {}) }, 15 * 60_000,
+      res = await allowPush(() => this.hub.cmd<Res>(worker, { c: 'merge_local', repo, branch: pr.head_ref, message, items: this.generatorExport(pr, repo), github, ...(sha ? { sha } : {}), ...(ciGreen ? { ci_green: true } : {}), ...(squash ? { squash: true } : {}), ...(signed ? { signed: true } : {}) }, 15 * 60_000,
         (p) => this.checks.progress(pr, repo, p as CheckProgress)));
       // the branch moved on since the caller looked at it (DISP-232)
       if (res.moved) throw moved();
@@ -1145,6 +1187,26 @@ export class GitHub {
     } finally {
       this.checks.finish(pr, repo, res?.check);
     }
+  }
+
+  /**
+   * After a squash on the worker (DISP-282): GitHub marks a PR merged only when its head is in the
+   * base, so Dispatch closes it there and records the merge itself, with the squashed commit.
+   */
+  private async closeSquashed(pr: PullRequest, repo: Repo, mergeSha: string | null) {
+    const s = this.sessionOf(pr)!;
+    const t = this.mustTarget(repo);
+    const octo = this.client(s, repo, 'write');
+    try {
+      await octo.issues.createComment({ owner: t.owner, repo: t.repo, issue_number: pr.number, body: `Squash-merged into ${repo.default_branch}${mergeSha ? ` as ${mergeSha}` : ''} by Dispatch.` });
+      await octo.pulls.update({ owner: t.owner, repo: t.repo, pull_number: pr.number, state: 'closed' });
+    } catch (e) {
+      // the merge is on the default branch already: only the PR stays open on GitHub
+      this.store.addEvent(s.id, { kind: 'error', text: `Squash-merged #${pr.number}, but closing it on GitHub failed: ${(e as Error).message}` });
+    }
+    return this.recordRow(s, repo, {
+      number: pr.number, url: pr.url, title: pr.title, state: 'merged', mergeable: pr.mergeable, mergeable_state: pr.mergeable_state, head_ref: pr.head_ref, head_sha: pr.head_sha, merge_sha: mergeSha,
+    });
   }
 
   /** A Dispatch merge's commit message: the batch's item keys and the title, not the branch name (DISP-57). */
