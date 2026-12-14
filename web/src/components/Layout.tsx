@@ -1,7 +1,7 @@
 import { ProjectBadge, ProjectKey } from './ProjectBadge.tsx';
 import type { ReactNode } from 'react';
 import { Link, Outlet, useLocation, useNavigate, useParams, useRouteError, type RouteObject } from 'react-router';
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { savedScroll, saveScroll, tabTarget, trackLocation, type Tab } from '../nav.ts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type AssistantChat, type Inbox, type Me, type ProjectSummary, type Session } from '../api.ts';
@@ -11,6 +11,7 @@ import { cx } from './ui.tsx';
 import { Notices } from './Notices.tsx';
 import { liveGroups, OPEN_STATUSES, waitingCount } from '../activity.ts';
 import { byName } from '../projectOrder.ts';
+import { clampSidebar, saveSidebarWidth, savedSidebarWidth, SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, sidebarKeyWidth } from '../sidebarWidth.ts';
 
 
 const BADGE = {
@@ -127,6 +128,7 @@ function Sidebar({ inbox, live, tabs }: { inbox?: Inbox; live: Session[]; tabs: 
   const loc = useLocation();
   const wide = useWide();
   const { data: projects = [] } = useQuery({ queryKey: ['projects'], queryFn: () => api.get<ProjectSummary[]>('/projects'), enabled: wide });
+  const [width, setWidth] = useState(savedSidebarWidth);
   if (!wide) return null;
   const { needs, running: runningNow, queued: queuedNow } = liveGroups(live, inbox);
   // every project, in the projects page's order; the open one is marked, not moved (DISP-79)
@@ -136,7 +138,8 @@ function Sidebar({ inbox, live, tabs }: { inbox?: Inbox; live: Session[]; tabs: 
     <Link key={key} to={to} aria-current={here === to ? 'page' : undefined} className={cx('flex items-center gap-2 px-2 rounded-md text-[13px] hover:bg-raised', size, here === to ? 'bg-raised text-fg' : 'text-muted')}>{children}</Link>
   );
   return (
-    <aside className="sidebar" aria-label="Menu">
+    <aside className="sidebar" aria-label="Menu" style={{ width }}>
+      <ResizeHandle width={width} onChange={setWidth} />
       <div className="px-4 h-[52px] flex items-center font-semibold tracking-tight">Dispatch</div>
       <nav className="side-tabs px-2" aria-label="Main">{tabs}</nav>
       <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-4">
@@ -174,6 +177,7 @@ function Sidebar({ inbox, live, tabs }: { inbox?: Inbox; live: Session[]; tabs: 
           <SideGroup title="Projects">
             {projectList.map((p) => row(`/p/${p.key}`, <>
               <ProjectBadge project={p} size={20} />
+              <ProjectKey k={p.key} className="text-[11px]" />
               <span className="truncate flex-1">{p.name}</span>
               {p.disabled && <span title="Disabled (read-only)" aria-label="read-only" className="text-wait"><Icon name="lock" size={13} /></span>}
               {!!p.counts?.waiting && <span className="text-[11px] text-wait">{p.counts.waiting}</span>}
@@ -183,6 +187,57 @@ function Sidebar({ inbox, live, tabs }: { inbox?: Inbox; live: Session[]; tabs: 
       </div>
       <SignedInAs />
     </aside>
+  );
+}
+
+/**
+ * The menu's right edge (DISP-283): drag it, or focus it and use the arrow keys, to change the
+ * menu's width; a double-click (or Enter) goes back to the default. The width is saved when it settles.
+ */
+function ResizeHandle({ width, onChange }: { width: number; onChange: (w: number) => void }) {
+  const drag = useRef<{ x: number; w: number } | null>(null);
+  const set = (w: number) => {
+    onChange(w);
+    saveSidebarWidth(w);
+  };
+  const move = (e: PointerEvent<HTMLDivElement>) => {
+    if (drag.current) onChange(clampSidebar(drag.current.w + e.clientX - drag.current.x));
+  };
+  const end = (e: PointerEvent<HTMLDivElement>) => {
+    if (!drag.current) return;
+    set(clampSidebar(drag.current.w + e.clientX - drag.current.x));
+    drag.current = null;
+    document.body.classList.remove('resizing');
+  };
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize menu"
+      aria-valuenow={width}
+      aria-valuemin={SIDEBAR_MIN}
+      aria-valuemax={SIDEBAR_MAX}
+      tabIndex={0}
+      title="Drag to resize, double-click to reset"
+      className="sidebar-handle"
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        drag.current = { x: e.clientX, w: width };
+        document.body.classList.add('resizing');
+      }}
+      onPointerMove={move}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onDoubleClick={() => set(SIDEBAR_DEFAULT)}
+      onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
+        const w = sidebarKeyWidth(width, e.key, e.shiftKey);
+        if (w === null) return;
+        e.preventDefault();
+        set(w);
+      }}
+    />
   );
 }
 
