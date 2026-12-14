@@ -108,9 +108,9 @@ test('sort button: orders the filtered list and keeps the choice per project (DI
   await page.goto('/p/SRU');
   const menu = page.getByRole('complementary', { name: 'Menu' });
   await expect(page.getByRole('button', { name: 'Sort: Most severe first' })).toBeVisible();
-  await menu.getByRole('link', { name: 'Sorted', exact: true }).click();
+  await menu.getByRole('link', { name: 'SRT Sorted', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Sort: Oldest first' })).toBeVisible();
-  await menu.getByRole('link', { name: 'Sorted too', exact: true }).click();
+  await menu.getByRole('link', { name: 'SRU Sorted too', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Sort: Most severe first' })).toBeVisible();
 });
 
@@ -790,4 +790,42 @@ test('desktop menu: no name and no Log out when sign-in is off (DISP-64)', async
   await menu.getByRole('link', { name: 'Settings' }).click();
   await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Sign out' })).toHaveCount(0);
+});
+
+test('desktop: the menu shows project keys and its width can be dragged, kept and reset (DISP-283, DISP-284)', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await login(page);
+  await page.request.post('/api/projects', { data: { key: 'WID', name: 'Widths' } });
+  await page.reload();
+  const menu = page.getByRole('complementary', { name: 'Menu' });
+  // the key before the name
+  await expect(menu.getByRole('link', { name: 'WID Widths', exact: true })).toBeVisible();
+
+  const handle = menu.getByRole('separator', { name: 'Resize menu' });
+  const width = async () => (await menu.boundingBox())!.width;
+  expect(await width()).toBe(248);
+  // drag the edge 100px to the right: the content moves with it
+  const box = (await handle.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 100, box.y + 200, { steps: 5 });
+  await page.mouse.up();
+  expect(await width()).toBe(348);
+  const main = page.getByRole('heading', { name: 'Inbox' });
+  expect((await main.boundingBox())!.x).toBeGreaterThanOrEqual(348);
+  // past the limit it stops at the max
+  await handle.focus();
+  for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowRight');
+  expect(await width()).toBe(420);
+  await page.keyboard.press('ArrowLeft');
+  expect(await width()).toBe(404);
+  // kept over a reload
+  await page.reload();
+  await expect(handle).toHaveAttribute('aria-valuenow', '404');
+  expect(await width()).toBe(404);
+  // double-click goes back to the default
+  await handle.dblclick();
+  expect(await width()).toBe(248);
+  await page.reload();
+  expect(await width()).toBe(248);
 });

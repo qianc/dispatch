@@ -186,6 +186,8 @@ body {
   .sidebar {
     display: flex;
     flex-direction: column;
+    position: relative;
+    /* the width the user set is inline (Layout.tsx, sidebarWidth.ts); this is the default */
     width: 248px;
     flex-shrink: 0;
     min-height: 0;
@@ -205,6 +207,30 @@ body {
   }
   .side-tabs .tab:hover { background: var(--color-raised); }
   .side-tabs .tab[aria-current='page'] { background: var(--color-raised); }
+  /* the menu's draggable right edge (DISP-283): a thin line on hover, focus and while dragging */
+  .sidebar-handle {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: -4px;
+    width: 8px;
+    z-index: 10;
+    cursor: col-resize;
+    touch-action: none;
+  }
+  .sidebar-handle::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 3px;
+    width: 2px;
+    background: transparent;
+    transition: background-color 0.15s;
+  }
+  .sidebar-handle:hover::after, .sidebar-handle:focus-visible::after, .resizing .sidebar-handle::after { background: var(--color-accent); }
+  .sidebar-handle:focus-visible { outline: none; }
+  body.resizing { cursor: col-resize; user-select: none; }
 }
 .pt-safe { padding-top: var(--sat); }
 .pb-safe { padding-bottom: var(--sab); }
