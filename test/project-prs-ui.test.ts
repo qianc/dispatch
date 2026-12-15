@@ -219,6 +219,17 @@ describe('the page of a pull request (DISP-111)', () => {
     expect(textOf(html)).not.toContain('can merge this');
   });
 
+  it('a PR whose default branch requires a pull request offers only the merge on GitHub, and says why (DISP-285)', () => {
+    const only = 'main requires a pull request and status checks: merge on GitHub';
+    const html = pageHtml(detail(pr(5, { session_id: 3, started_by: 'alice' }), { github_only: only }));
+    expect(textOf(html)).toContain(`Merge on GitHub only: ${only}.`);
+    expect(buttons(html)).not.toContain('Merge locally + push');
+    expect(buttons(html)).toContain('Squash');
+    expect(buttons(html)).toContain('Merge');
+    // without the rule, both stay
+    expect(buttons(pageHtml(detail(pr(5, { session_id: 3, started_by: 'alice' }))))).toContain('Merge locally + push');
+  });
+
   it('a reader of an unlinked PR sees its state and no buttons', () => {
     const html = pageHtml(detail(pr(41, { approval: approval() }), { can_merge: false, can_approve: false }));
     expect(textOf(html)).toContain('Approved by alice. Sent to GitHub as a review.');

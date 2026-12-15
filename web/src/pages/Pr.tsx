@@ -43,11 +43,13 @@ export function PrView() {
   const { data, error, refetch, isFetching } = useQuery({ queryKey: ['pr', id], queryFn: () => api.get<PrDetail>(`/prs/${id}`) });
   // a worker merge (not a hosted repo's own): a merge commit, or one squashed commit that alone must be signed (DISP-282)
   const [workerMethod, setWorkerMethod] = useState<'squash' | 'merge'>('merge');
-  const mergeHow = data ? mergeBody(data.pr, how, method).how : how;
+  // its default branch takes no direct push (DISP-285): GitHub's merge only
+  const chosenHow = data?.github_only ? 'github' : how;
+  const mergeHow = data ? mergeBody(data.pr, chosenHow, method).how : chosenHow;
   const workerMerge = !!data && mergeHow === 'local' && !data.pr.local && data.repo.kind !== 'hosted';
   // refused (the branch moved on, or GitHub said no): show the PR as it is now
   const merge = useMutation({
-    mutationFn: () => api.post<MergeResult>(`/prs/${id}/merge`, mergeBody(data!.pr, how, workerMerge ? workerMethod : method)),
+    mutationFn: () => api.post<MergeResult>(`/prs/${id}/merge`, mergeBody(data!.pr, chosenHow, workerMerge ? workerMethod : method)),
     onSettled: () => {
       refetch();
       qc.invalidateQueries({ queryKey: ['inbox'] });
@@ -124,7 +126,9 @@ export function PrView() {
           {data.merge_note && <p className="text-[12px] text-muted">{data.merge_note}</p>}
           {canMerge && (
             <>
-              {!pr.local && !unlinked && <Segmented value={how} onChange={setHow} options={[{ value: 'github', label: 'Merge on GitHub' }, { value: 'local', label: 'Merge locally + push' }]} />}
+              {!pr.local && !unlinked && (data.github_only
+                ? <p className="text-[12px] text-muted">Merge on GitHub only: {data.github_only}.</p>
+                : <Segmented value={how} onChange={setHow} options={[{ value: 'github', label: 'Merge on GitHub' }, { value: 'local', label: 'Merge locally + push' }]} />)}
               {mergeHow === 'github' && (
                 <Segmented value={method} onChange={setMethod} options={[{ value: 'squash', label: 'Squash' }, { value: 'merge', label: 'Merge commit' }, { value: 'rebase', label: 'Rebase' }]} />
               )}
