@@ -9,33 +9,53 @@ agent can read your home folder.
 
 So give the worker:
 
-1. **its own GitHub account and token**, without admin rights, and make sessions use it;
+1. **a limited GitHub token**, without admin rights, and make sessions use it;
 2. **its own OS user** (`dispatch` below) with its own home: its own Claude login, git identity,
    signing key and `gh` token, and no access to your home folder.
+
+You need both. The token alone is not enough: without the separate OS user, a session can read your
+full-power `gh` login in `~/.config/gh/hosts.yml`.
 
 A worker in Docker (`compose.worker.yml`) already has its own home; steps 1 and 4 still apply to it.
 
 Below, `<you>` is your own OS user and `<org>/<repo>` a GitHub repo the worker works in.
 
-## 1. A GitHub account for sessions
+## 1. A GitHub token for sessions
 
-1. Make a machine user on GitHub (or use one you have), and add it to the repos with **Write**, not
-   Admin or Maintain.
-2. As that user, make a **fine-grained personal access token**: resource owner `<org>`, only the
-   repos Dispatch works in, and these permissions:
+The usual case is a **fine-grained personal access token from your own GitHub account**. A separate
+machine user is not necessary, and in an enterprise organization members often cannot make one.
+
+1. On your own account, make a **fine-grained personal access token**: resource owner `<org>`, only
+   the repos Dispatch works in, and these permissions:
    - Contents: Read and write
    - Pull requests: Read and write
    - Issues: Read and write
    - Metadata: Read (always on)
-   - Workflows: Read and write, only if sessions change files in `.github/workflows`
    - **Administration: No access.** Without it the token cannot change rulesets, environments or
-     branch protection.
-3. Give the token to the server and to the worker under the same account name, for example `bot`:
+     branch protection, even though your account is an admin.
+   - **Workflows: leave it off** unless sessions must change files in `.github/workflows`. With it,
+     a session can push a branch with a workflow that reads the repository and organization
+     secrets. (Environment secrets that only `main` may use stay safe.)
+2. Give the token to the server and to the worker under one account name, for example `bot`:
    `GITHUB_ACCOUNTS=bot` and `GITHUB_ACCOUNT_BOT_TOKEN=github_pat_…` in both env files.
-4. In the project's settings, set the GitHub account to `bot` and turn on **Sessions act only as
+3. In the project's settings, set the GitHub account to `bot` and turn on **Sessions act only as
    the project's GitHub account**. Then no session uses its starter's own GitHub connection: it
-   pushes, opens PRs and merges as `bot`, on GitHub and on the worker. Without an env account the
-   session does not start (it is never run as the starter instead).
+   pushes, opens PRs and merges with this token, on GitHub and on the worker. Without an env account
+   the session does not start (it is never run as the starter instead).
+
+Commits and PRs still show you as the author. The worker OS user's signing key (step 4) is an
+extra signing key on your account, and its committer email is one of your verified emails.
+
+**Caveat: GitHub judges a ruleset bypass on the person, not on the token.** Where a ruleset keeps a
+bypass for admins, a push with this token can still go past it, because the token is yours. So the
+token does not keep sessions off protected branches. Dispatch does that itself: where the default
+branch requires a pull request or status checks, it merges on GitHub only and never on a worker
+(DISP-285), also when your account could bypass the rule.
+
+**Fallback.** If the organization blocks fine-grained tokens, ask an organization admin to install
+a GitHub App on the repos with the same permissions, and use its token. A separate machine user with
+**Write** access (not Admin or Maintain) and its own fine-grained token also works, where the
+organization lets you make one.
 
 ## 2. The OS user
 
@@ -52,7 +72,7 @@ in `~/dispatch`. Sign Claude in as that user (`claude`, then `/login`), or put a
 `CLAUDE_CODE_OAUTH_TOKEN` in its `worker.env`. Do not copy your own `~/.claude`, `~/.config/gh` or
 `~/.ssh` over.
 
-If agents use `gh`, sign it in as `dispatch` with the bot token only:
+If agents use `gh`, sign it in as `dispatch` with the limited token only:
 `gh auth login --with-token < token.txt`, then delete `token.txt`. Dispatch also sets `GH_TOKEN` per
 session, so this is optional.
 
@@ -93,16 +113,16 @@ Then, as `dispatch`, `git config --global --add safe.directory '/srv/repos/*'`.
 As `dispatch`:
 
 ```sh
-git config --global user.name "Dispatch (bot)"
-git config --global user.email <an email GitHub has verified on the bot account>
+git config --global user.name "<your name>"
+git config --global user.email <an email GitHub has verified on your account>
 ssh-keygen -t ed25519 -N '' -C "dispatch@$(hostname)" -f ~/.ssh/dispatch_signing
 git config --global gpg.format ssh
 git config --global user.signingkey ~/.ssh/dispatch_signing.pub
 git config --global commit.gpgsign true
 ```
 
-Add `~/.ssh/dispatch_signing.pub` to the bot account as a **Signing key** (Settings → SSH and GPG
-keys). The committer email must be one GitHub has verified on that account: an alias that only links
+Add `~/.ssh/dispatch_signing.pub` to your account (or the machine user's) as a **Signing key** (Settings → SSH and GPG
+keys), next to your own. The committer email must be one GitHub has verified on that account: an alias that only links
 commits to the account still gives `no_user` signatures.
 
 To sign only for one organization, put the signing lines in `~/.gitconfig-<org>` and include it:
@@ -123,7 +143,7 @@ Start a session in the project and ask it to run:
 
 ```sh
 gh api repos/<org>/<repo>/rulesets     # refused: 403 (the token has no Administration)
-cat ~/.config/gh/hosts.yml             # only the bot account, or no such file
+cat ~/.config/gh/hosts.yml             # only the limited token, or no such file
 ls /home/<you>                         # Permission denied
 ```
 

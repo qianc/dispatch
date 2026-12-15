@@ -341,7 +341,8 @@ test('images on an item: add, view full size, delete', async ({ page }) => {
   await expect(thumb).toBeVisible();
   await thumb.click();
   const box = page.getByRole('dialog', { name: 'Image' });
-  await expect(box.getByText('overlap.png · you')).toBeVisible();
+  // the uploader by name: login() signs in with the password as the install owner, `owner` without DISPATCH_OWNER (DISP-286)
+  await expect(box.getByText('overlap.png · owner')).toBeVisible();
   // zoom inside the viewer: double-tap in and out, wheel; a tap while zoomed keeps it open
   const img = box.locator('img');
   const vb = (await img.boundingBox())!;

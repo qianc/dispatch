@@ -153,6 +153,8 @@ export interface PrDetail {
   merge_note: string | null;
   /** false: Dispatch cannot merge it (no session, and the repo merges only on a session's worker) */
   merge_here: boolean;
+  /** why it merges on GitHub only, not on the worker (its default branch requires a pull request or status checks, DISP-285); missing from older servers */
+  github_only?: string | null;
 }
 
 export interface Me {

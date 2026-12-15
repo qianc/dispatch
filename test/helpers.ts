@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp } from '../src/server/app.ts';
 import { loadConfig } from '../src/server/config.ts';
+import { NO_RULES } from '../src/server/github.ts';
 
 /**
  * A file database as Dispatch left it before migration `before` (e.g. '051'): every migration up to
@@ -40,8 +41,8 @@ export async function startServer(env: Record<string, string> = {}) {
   const { app, ctx, routes } = await buildApp(cfg, { dbFile: ':memory:' });
   // an orchestration's news for the owner goes out at once, not batched (a test of batching sets it)
   ctx.orchestrator.batchMs = 0;
-  // no test token may ask GitHub for branch rules (DISP-282): no repo requires signed commits here
-  ctx.github.requiresSignatures = () => ({ value: false, ask: Promise.resolve(false) });
+  // no test token may ask GitHub for branch rules (DISP-282, DISP-285): no default branch has a rule here
+  ctx.github.branchRules = () => ({ value: NO_RULES, ask: Promise.resolve(NO_RULES) });
   await app.listen({ port: 0, host: '127.0.0.1' });
   const port = (app.server.address() as { port: number }).port;
   const base = `http://127.0.0.1:${port}`;

@@ -64,6 +64,8 @@ export interface PrDetail {
   merge_note: string | null;
   /** false: this PR cannot be merged in Dispatch at all */
   merge_here: boolean;
+  /** why this PR merges on GitHub only, not on a worker (its default branch requires a pull request or status checks, DISP-285); null: either */
+  github_only: string | null;
 }
 
 type Check = { name: string; status: string; conclusion: string | null; html_url: string | null };
@@ -79,6 +81,7 @@ export function ciStateOf(checks: { status: string; conclusion: string | null }[
 export const NO_SESSION = 'This pull request has no session. Start work from an item.';
 const OWN_PR = 'GitHub does not accept an approval of your own pull request.';
 const NO_MERGE_GENERATE = "This repo merges only in Dispatch, on a session's worker (it has a generate command). A pull request without a session cannot be merged here.";
+const GENERATE_NEEDS_WORKER = 'This repo has a generate command, which runs only in a merge on a worker, so Dispatch cannot merge it.';
 const MOVED = 'This pull request has new commits. Look at the changes again.';
 const NO_DEPLOY = "The repo's deploy command does not run for this merge: it needs a session's worker.";
 
@@ -86,6 +89,53 @@ const NO_DEPLOY = "The repo's deploy command does not run for this merge: it nee
 const refused = (message: string) => Object.assign(new Error(message), { status: 400 });
 /** 409: the branch is not at the commit the caller looked at. */
 const moved = () => Object.assign(new Error(MOVED), { status: 409 });
+
+/** What a default branch requires (DISP-285): from its rulesets and its classic branch protection. */
+export interface BranchRules {
+  signatures: boolean;
+  pull_request: boolean;
+  status_checks: boolean;
+  non_fast_forward: boolean;
+  linear_history: boolean;
+}
+export const NO_RULES: BranchRules = { signatures: false, pull_request: false, status_checks: false, non_fast_forward: false, linear_history: false };
+
+/** A branch that requires a pull request or status checks takes no direct push: why, or null. Whoever could bypass, too. */
+export function githubOnlyReason(branch: string, r: BranchRules): string | null {
+  const what = [r.pull_request && 'a pull request', r.status_checks && 'status checks'].filter(Boolean).join(' and ');
+  return what ? `${branch} requires ${what}: merge on GitHub` : null;
+}
+
+type StatusChecks = { enforcement_level?: string; contexts?: string[]; checks?: unknown[] } | null | undefined;
+const requiresChecks = (c: StatusChecks) => !!c && c.enforcement_level !== 'off' && (c.contexts?.length ?? 0) + (c.checks?.length ?? 0) > 0;
+
+/**
+ * Read a branch's rules. `rules/branches` returns rulesets only; the branch itself says whether classic
+ * protection is on and which status checks it requires (read access); the rest of classic protection
+ * (pull request reviews) is readable with admin access only, and an admin is who could push past it.
+ * The rulesets unreadable: `last` stays.
+ */
+async function readBranchRules(octo: Octokit, owner: string, repo: string, branch: string, last: BranchRules): Promise<BranchRules> {
+  const opts = { owner, repo, branch, request: { signal: AbortSignal.timeout(15_000) } };
+  type Branch = { protected?: boolean; protection?: { required_status_checks?: StatusChecks } };
+  type Protection = { required_status_checks?: StatusChecks; required_pull_request_reviews?: unknown; required_linear_history?: { enabled?: boolean }; allow_force_pushes?: { enabled?: boolean }; required_signatures?: { enabled?: boolean } };
+  const [rules, classic] = await Promise.all([
+    octo.request('GET /repos/{owner}/{repo}/rules/branches/{branch}', opts).then((r) => r.data as { type: string }[], () => null),
+    octo.request('GET /repos/{owner}/{repo}/branches/{branch}', opts).then((r) => r.data as Branch, () => null),
+  ]);
+  if (!rules) return last;
+  const full = classic?.protected
+    ? await octo.request('GET /repos/{owner}/{repo}/branches/{branch}/protection', opts).then((r) => r.data as Protection, () => null)
+    : null;
+  const has = (type: string) => rules.some((rule) => rule.type === type);
+  return {
+    signatures: has('required_signatures') || !!full?.required_signatures?.enabled,
+    pull_request: has('pull_request') || !!full?.required_pull_request_reviews,
+    status_checks: has('required_status_checks') || requiresChecks(classic?.protection?.required_status_checks) || requiresChecks(full?.required_status_checks),
+    non_fast_forward: has('non_fast_forward') || (!!full && !full.allow_force_pushes?.enabled),
+    linear_history: has('required_linear_history') || !!full?.required_linear_history?.enabled,
+  };
+}
 
 /** How long a PR with no checks may still get some: until then the project sync asks again. */
 const CHECKS_MAY_START_MS = 30 * 60_000;
@@ -285,18 +335,19 @@ export class GitHub {
     return this.mustClient(this.as(s, repo, mode).octo, repo);
   }
 
-  /** Whether each repo's default branch requires signed commits (DISP-282), read from its branch rules and kept an hour. */
-  private signedRules = new Map<string, { at: number; value?: boolean; ask: Promise<boolean> }>();
+  /** Each repo's default branch rules (DISP-282, DISP-285), read from GitHub and kept an hour. */
+  private rulesCache = new Map<string, { at: number; value?: BranchRules; ask: Promise<BranchRules> }>();
 
   /**
-   * Does a repo's default branch require signed commits? `value`: the last answer (undefined until
-   * GitHub gave one); `ask`: the answer, read again after an hour. A lookup that fails counts as no.
+   * The rules of a repo's default branch: its rulesets and its classic branch protection. `value`:
+   * the last answer (undefined until GitHub gave one); `ask`: the answer, read again after an hour.
+   * A lookup that fails keeps the last answer (none: no rule). A repo without GitHub has none.
    */
-  requiresSignatures(repo: Repo, s?: Session | null): { value?: boolean; ask: Promise<boolean> } {
+  branchRules(repo: Repo, s?: Session | null): { value?: BranchRules; ask: Promise<BranchRules> } {
     const t = this.target(repo);
-    if (!t) return { value: false, ask: Promise.resolve(false) };
+    if (!t) return { value: NO_RULES, ask: Promise.resolve(NO_RULES) };
     const key = `${t.owner}/${t.repo}@${repo.default_branch}`;
-    const hit = this.signedRules.get(key);
+    const hit = this.rulesCache.get(key);
     if (hit && Date.now() - hit.at < 60 * 60_000) return hit;
     let octo: Octokit | null = null;
     try {
@@ -304,13 +355,28 @@ export class GitHub {
     } catch {
       // no one may read it now: nothing to wait for
     }
-    if (!octo?.request) return { value: hit?.value ?? false, ask: Promise.resolve(hit?.value ?? false) };
-    const entry: { at: number; value?: boolean; ask: Promise<boolean> } = { at: Date.now(), value: hit?.value, ask: Promise.resolve(false) };
-    entry.ask = octo.request('GET /repos/{owner}/{repo}/rules/branches/{branch}', { owner: t.owner, repo: t.repo, branch: repo.default_branch, request: { signal: AbortSignal.timeout(15_000) } })
-      .then((r) => r.data.some((rule: { type: string }) => rule.type === 'required_signatures'), () => hit?.value ?? false)
-      .then((v) => (entry.value = v));
-    this.signedRules.set(key, entry);
+    const last = hit?.value ?? NO_RULES;
+    if (!octo?.request) return { value: last, ask: Promise.resolve(last) };
+    const entry: { at: number; value?: BranchRules; ask: Promise<BranchRules> } = { at: Date.now(), value: hit?.value, ask: Promise.resolve(last) };
+    entry.ask = readBranchRules(octo, t.owner, t.repo, repo.default_branch, last).then((v) => (entry.value = v));
+    this.rulesCache.set(key, entry);
     return entry;
+  }
+
+  /** Does a repo's default branch require signed commits (DISP-282)? See branchRules. */
+  requiresSignatures(repo: Repo, s?: Session | null): { value?: boolean; ask: Promise<boolean> } {
+    const r = this.branchRules(repo, s);
+    return { value: r.value?.signatures, ask: r.ask.then((v) => v.signatures) };
+  }
+
+  /**
+   * Why this PR merges only on GitHub (DISP-285): its default branch requires a pull request or
+   * status checks, so a worker's push to it is refused, or passes only by a bypass meant for people.
+   * null: a worker may merge it (a local review, or a repo without GitHub).
+   */
+  async githubOnly(pr: PullRequest, repo: Repo, s?: Session | null): Promise<string | null> {
+    if (pr.local || !this.target(repo)) return null;
+    return githubOnlyReason(repo.default_branch, await this.branchRules(repo, s ?? this.sessionOf(pr)).ask);
   }
 
   /** Configured accounts with the GitHub login each token belongs to (checked once). */
@@ -910,10 +976,14 @@ export class GitHub {
     if (bad.length) return note(`checks failed (${bad.map((c) => c.name).join(', ')})`);
     // GitHub sees a status or check that is not green, which this read did not (DISP-231)
     if (pr.mergeable_state === 'unstable') return note('GitHub says its checks are not all green (unstable)');
+    // its default branch takes no direct push (DISP-285): GitHub merges it, whatever the setting says
+    const only = how === 'local' || repo.generate_command ? await this.githubOnly(pr, repo, s) : null;
+    if (only && repo.generate_command) return note(`${only}. ${GENERATE_NEEDS_WORKER.slice(0, -1)}`);
+    const mergeHow = only ? 'github' : how;
     let res: Awaited<ReturnType<GitHub['merge']>>;
     try {
       // pinned to the head whose checks were read (DISP-210): GitHub refuses it if the branch moved on
-      res = await this.merge(pr.id, how, 'squash', null, pr.local ? undefined : pr.head_sha ?? undefined);
+      res = await this.merge(pr.id, mergeHow, 'squash', null, pr.local ? undefined : pr.head_sha ?? undefined);
     } catch (e) {
       // GitHub's 4xx (branch protection, a review it needs): told once, not tried again for this head.
       // A 5xx, a network error, or Dispatch's own refusal (no `response`; e.g. a starter taken off
@@ -929,7 +999,7 @@ export class GitHub {
       this.autoMergeNoted.add(refusedKey);
       return note(res.conflict ? 'local merge hit conflicts' : `local merge failed: ${res.output.slice(0, 200)}`);
     }
-    this.store.addEvent(s.id, { kind: 'system', text: `Auto-merged into ${repoName}: ${ref} (${how === 'github' && !pr.local ? 'squash on GitHub' : 'local merge'}).` });
+    this.store.addEvent(s.id, { kind: 'system', text: `Auto-merged into ${repoName}: ${ref} (${mergeHow === 'github' && !pr.local ? 'squash on GitHub' : 'local merge'}).` });
     this.tell(s.id);
     this.queueMergeNotice(s, { merged: label, deploys: !!repo.deploy_command });
   }
@@ -998,9 +1068,11 @@ export class GitHub {
     const pr = await this.syncPr(prId, caller);
     const repo = this.store.repo(pr.repo_id)!;
     // no session: no worker, so nothing that needs one (a generate command's merge, the deploy command)
-    const merge = this.sessionOf(pr) ? { merge_note: null, merge_here: true }
-      : repo.generate_command ? { merge_note: NO_MERGE_GENERATE, merge_here: false }
-      : { merge_note: repo.deploy_command ? NO_DEPLOY : null, merge_here: true };
+    // its default branch takes no direct push (DISP-285): the page offers GitHub's merge only, and says why
+    const github_only = pr.state === 'open' ? await this.githubOnly(pr, repo) : null;
+    const merge = this.sessionOf(pr) ? (github_only && repo.generate_command ? { merge_note: `${github_only}. ${GENERATE_NEEDS_WORKER}`, merge_here: false, github_only } : { merge_note: null, merge_here: true, github_only })
+      : repo.generate_command ? { merge_note: NO_MERGE_GENERATE, merge_here: false, github_only }
+      : { merge_note: repo.deploy_command ? NO_DEPLOY : null, merge_here: true, github_only };
     const auto_merge = this.sessionOf(pr)?.options.auto_merge ?? 'off';
     const hands = pr.session_id === null ? [] : this.store.mergeEvents(pr.session_id);
     // merged: the branch is in the default branch (and may be deleted); show it from its last commit
@@ -1122,6 +1194,9 @@ export class GitHub {
     const repo = this.store.repo(pr.repo_id)!;
     // a generate command runs in Dispatch's merge (DISP-56): GitHub's merge button would skip it
     if (repo.local_path || repo.generate_command) how = 'local';
+    // its default branch takes no direct push (DISP-285): no worker merge, even for someone who could bypass the rule
+    const only = how === 'local' ? await this.githubOnly(pr, repo) : null;
+    if (only) throw refused(repo.generate_command ? `${only}. ${GENERATE_NEEDS_WORKER}` : `${only}.`);
     // for the sync metrics: how far behind it is now (a failed lookup is no reason not to merge)
     this.store.setPrBehindAtMerge(pr.id, await this.behindBy(repo, pr, caller).then((b) => b.behind, () => null));
     if (repo.kind === 'hosted' && pr.local) return this.mergeHosted(repo, pr, method, sha);
@@ -1133,8 +1208,10 @@ export class GitHub {
     } else {
       // squashed when the PR page asks, and by itself (auto-merge) where the default branch requires
       // signed commits (DISP-282): then only the one new commit has to be signed
-      // (GitHub PRs only: a local or hosted review is merged when its branch is in the default branch)
-      const squash = !pr.local && repo.kind !== 'hosted' && method === 'squash' && (!!caller || await this.requiresSignatures(repo, this.sessionOf(pr)).ask);
+      // (GitHub PRs only: a local or hosted review is merged when its branch is in the default branch),
+      // and always where it requires a linear history (DISP-285): a merge commit would be refused
+      const rules = !pr.local && repo.kind !== 'hosted' ? await this.branchRules(repo, this.sessionOf(pr)).ask : NO_RULES;
+      const squash = !pr.local && repo.kind !== 'hosted' && (rules.linear_history || (method === 'squash' && (!!caller || await this.requiresSignatures(repo, this.sessionOf(pr)).ask)));
       const res = await this.mergeOnWorker(pr, repo, pr.local ? this.mergeMessage(pr) : `Merge #${pr.number}: ${pr.title}`, sha, squash);
       if (!res.ok) return { ok: false as const, conflict: !!res.conflict, output: res.output ?? '' };
       if (squash) return { ok: true as const, pr: await this.closeSquashed(pr, repo, res.merge_sha ?? null) };
