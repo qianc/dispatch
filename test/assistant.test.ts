@@ -87,6 +87,30 @@ describe('assistant tools (server side)', () => {
     expect(await rpc('add_repo', { project_key: 'DECKS', repo: 'me/decks' })).toMatch(/already/);
   });
 
+  it('edits a repo with the app checks (DISP-289)', async () => {
+    expect(await rpc('edit_repo', { project_key: 'DECKS', repo: 'decks', default_branch: 'trunk', check_command: 'npm test' })).toMatchObject({ repo: 'me/decks', default_branch: 'trunk', check_command: 'npm test' });
+    await rpc('edit_repo', { project_key: 'DECKS', repo: 'https://github.com/me/decks', check_command: null });
+    expect((await s.call('GET', '/projects/DECKS')).data.repos[0]).toMatchObject({ default_branch: 'trunk', check_command: null });
+    await expect(rpc('edit_repo', { project_key: 'DECKS', repo: 'me/decks', read_dirs: ['x'] })).rejects.toThrow(/local repos only/);
+    await expect(rpc('edit_repo', { project_key: 'DECKS', repo: 'me/other', check_command: 'x' })).rejects.toThrow(/not a repo of DECKS/);
+    await expect(rpc('edit_repo', { project_key: 'DECKS', repo: 'me/decks' })).rejects.toThrow(/Nothing to change/);
+  });
+
+  it('lists, creates, pauses, resumes, edits and deletes schedules (DISP-288)', async () => {
+    expect(await rpc('list_schedules', { project_key: 'DECKS' })).toEqual([]);
+    const made = (await rpc('create_schedule', { project_key: 'DECKS', name: 'Nightly', at_time: '02:00', scope_md: 'Bugs 1–5, backlog 1–3, no plan first', max_batches: 2, options: { auto_merge: 'github' } })) as { id: number };
+    expect(made).toMatchObject({ project: 'DECKS', name: 'Nightly', days: [0, 1, 2, 3, 4, 5, 6], enabled: true, owner: OWNER, options: { auto_merge: 'github', model: 'default' } });
+    await expect(rpc('create_schedule', { project_key: 'DECKS', name: 'x', at_time: '25:00' })).rejects.toThrow(/HH:MM/);
+    expect(await rpc('update_schedule', { id: made.id, enabled: false })).toMatchObject({ enabled: false, next_run: null });
+    expect(await rpc('update_schedule', { id: made.id, enabled: true })).toMatchObject({ enabled: true });
+    // options given in part keep the others
+    expect(await rpc('update_schedule', { id: made.id, at_time: '03:30', options: { effort: 'high' } })).toMatchObject({ at_time: '03:30', options: { auto_merge: 'github', effort: 'high' } });
+    expect(await rpc('list_schedules', { project_key: 'DECKS' })).toHaveLength(1);
+    expect(await rpc('delete_schedule', { id: made.id })).toMatch(/Deleted schedule/);
+    expect((await s.call('GET', '/projects/DECKS/schedules')).data).toEqual([]);
+    await expect(rpc('delete_schedule', { id: made.id })).rejects.toThrow(/No schedule/);
+  });
+
   it('proposes sessions instead of starting them, and the card can be used once', async () => {
     await rpc('propose_session', { type: 'batch', project_key: 'DECKS', item_keys: ['DECKS-1'], prompt: 'go' });
     await rpc('propose_session', { type: 'planner', project_key: 'DECKS' });

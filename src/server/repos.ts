@@ -1,6 +1,7 @@
 // Adding a repo to a project: a GitHub repo (owner/name or URL), or a local folder on the worker host.
+import { z } from 'zod';
 import type { Project, Repo } from '../shared/types.ts';
-import { REPO_NAME } from '../shared/types.ts';
+import { isRepoSubdir, REPO_NAME, repoPatch } from '../shared/types.ts';
 import type { Store } from './store.ts';
 import { HttpError } from './routes/ctx.ts';
 import type { WorkerHub } from './workerHub.ts';
@@ -211,4 +212,35 @@ export async function addHostedRepo(store: Store, hosted: HostedGit, github: Git
     throw new HttpError(400, `Could not ${from ? `import ${input.import}` : 'create the repo'}: ${(e as Error).message}`);
   }
   return store.repo(repo.id)!;
+}
+
+/** A repo's settings, as Settings changes them; `upstream` (owner/name) is for a hosted repo only. */
+export const repoEdit = repoPatch.extend({ upstream: z.string().nullable().optional() });
+
+/** Change a repo's settings with the app's checks: Settings and the assistant (DISP-289). */
+export async function editRepo(store: Store, hosted: HostedGit | null, repo: Repo, input: z.infer<typeof repoEdit>) {
+  const { upstream, ...patch } = input;
+  // the new name must be free among the project's other repos (DISP-178)
+  if (patch.github_name !== undefined && patch.github_name !== repo.github_name) assertNameFree(store, repo.project_id, patch.github_name, repo.id);
+  if (upstream !== undefined) {
+    if (repo.kind !== 'hosted') throw new HttpError(400, 'Only a repo hosted by Dispatch has an upstream.');
+    const up = upstream ? ownerName(upstream) : null;
+    Object.assign(patch, { upstream_owner: up?.owner ?? null, upstream_name: up?.name ?? null });
+  }
+  if (patch.read_dirs?.length) {
+    if (!repo.local_path) throw new HttpError(400, 'Extra readable folders are for local repos only: a GitHub repo has no checkout of yours to read.');
+    const bad = patch.read_dirs.find((d) => !isRepoSubdir(d));
+    if (bad) throw new HttpError(400, `"${bad}" must be a folder inside the repo, e.g. reference-decks/library-work`);
+    patch.read_dirs = [...new Set(patch.read_dirs.map((d) => d.replace(/\/+$/, '')))];
+  }
+  if (patch.generated_paths?.length) {
+    const bad = patch.generated_paths.find((d) => !isRepoSubdir(d));
+    if (bad) throw new HttpError(400, `"${bad}" must be a file inside the repo, e.g. backlog.md`);
+    patch.generated_paths = [...new Set(patch.generated_paths)];
+  }
+  if (repo.kind === 'hosted' && patch.default_branch && patch.default_branch !== repo.default_branch) {
+    if (!hosted) throw new HttpError(400, 'Hosted repos are not set up on this server.');
+    await hosted.setDefaultBranch(repo, patch.default_branch).catch((e: Error) => { throw new HttpError(400, `The repo has no branch ${patch.default_branch}: ${e.message}`); });
+  }
+  return store.updateRepo(repo.id, patch);
 }

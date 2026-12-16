@@ -1,11 +1,11 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { asksOrchestrator } from '../../shared/attention.ts';
-import { OPEN_ITEM_STATUSES, projectInput, projectPatch, isRepoSubdir, repoInput, repoPatch } from '../../shared/types.ts';
+import { OPEN_ITEM_STATUSES, projectInput, projectPatch, repoInput } from '../../shared/types.ts';
 import { HttpError, intParam, notFound, type Ctx } from './ctx.ts';
 import { assertWritable, setDisabled } from '../projectLock.ts';
 import { principalName } from '../access.ts';
-import { addGithubRepo, addHostedRepo, addLocalRepo, assertNameFree, looksLikePath, mergeNote, ownerName, setPlacement } from '../repos.ts';
+import { addGithubRepo, addHostedRepo, addLocalRepo, assertNameFree, editRepo, looksLikePath, mergeNote, repoEdit, setPlacement } from '../repos.ts';
 import { suggestKey } from '../assistant.ts';
 
 export function projectRoutes(app: FastifyInstance, { store, hub, github, workers, users, bus, hosted, sessions }: Ctx) {
@@ -131,29 +131,8 @@ export function projectRoutes(app: FastifyInstance, { store, hub, github, worker
     const id = intParam((req.params as { id: string }).id);
     const repo = store.repo(id);
     if (!repo) throw notFound('Repo');
-    const { upstream, ...patch } = repoPatch.extend({ upstream: z.string().nullable().optional() }).parse(req.body) as ReturnType<typeof repoPatch.parse> & { upstream?: string | null };
-    // the new name must be free among the project's other repos (DISP-178)
-    if (patch.github_name !== undefined && patch.github_name !== repo.github_name) assertNameFree(store, repo.project_id, patch.github_name, repo.id);
-    if (upstream !== undefined) {
-      if (repo.kind !== 'hosted') throw new HttpError(400, 'Only a repo hosted by Dispatch has an upstream.');
-      const up = upstream ? ownerName(upstream) : null;
-      Object.assign(patch, { upstream_owner: up?.owner ?? null, upstream_name: up?.name ?? null });
-    }
-    if (patch.read_dirs?.length) {
-      if (!repo.local_path) throw new HttpError(400, 'Extra readable folders are for local repos only: a GitHub repo has no checkout of yours to read.');
-      const bad = patch.read_dirs.find((d) => !isRepoSubdir(d));
-      if (bad) throw new HttpError(400, `"${bad}" must be a folder inside the repo, e.g. reference-decks/library-work`);
-      patch.read_dirs = [...new Set(patch.read_dirs.map((d) => d.replace(/\/+$/, '')))];
-    }
-    if (patch.generated_paths?.length) {
-      const bad = patch.generated_paths.find((d) => !isRepoSubdir(d));
-      if (bad) throw new HttpError(400, `"${bad}" must be a file inside the repo, e.g. backlog.md`);
-      patch.generated_paths = [...new Set(patch.generated_paths)];
-    }
-    if (repo.kind === 'hosted' && patch.default_branch &&patch.default_branch !== repo.default_branch) {
-      await hosted.setDefaultBranch(repo, patch.default_branch).catch((e: Error) => { throw new HttpError(400, `The repo has no branch ${patch.default_branch}: ${e.message}`); });
-    }
-    const updated = store.updateRepo(id, patch);
+    const patch = repoEdit.parse(req.body);
+    const updated = await editRepo(store, hosted, repo, patch);
     bus.emit({ t: 'project', key: store.project(repo.project_id)!.key });
     return updated;
   });

@@ -3,7 +3,7 @@
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { detectScales, type MdSection } from '../shared/markdownSections.ts';
-import { DEFAULT_EFFORT_SCALE, DEFAULT_IMPORTANCE_SCALE, ITEM_STATUSES, OPEN_ITEM_STATUSES, SOURCE_KINDS, tagList, type Project, type Session } from '../shared/types.ts';
+import { DEFAULT_EFFORT_SCALE, DEFAULT_IMPORTANCE_SCALE, ITEM_STATUSES, OPEN_ITEM_STATUSES, scheduleInput, schedulePatch, SOURCE_KINDS, tagList, type Project, type Repo, type Schedule, type Session } from '../shared/types.ts';
 import type { Bus } from './bus.ts';
 import type { GitHub } from './github.ts';
 import type { Sessions } from './sessions.ts';
@@ -11,10 +11,13 @@ import type { Users } from './users.ts';
 import type { Notifier } from './notify.ts';
 import type { Store } from './store.ts';
 import type { WorkerHub } from './workerHub.ts';
-import { addGithubRepo, addLocalRepo, inspectGithubRepo, looksLikePath, mergeNote, parseRepo } from './repos.ts';
+import { addGithubRepo, addLocalRepo, editRepo, inspectGithubRepo, looksLikePath, mergeNote, parseRepo, repoEdit } from './repos.ts';
+import { addSchedule, changeSchedule, removeSchedule, scheduleView } from './scheduler.ts';
 import { assertWritable, setDisabled } from './projectLock.ts';
 
 export { parseRepo };
+
+const repoName = (r: Repo) => r.local_path ? `local: ${r.local_path}` : `${r.github_owner}/${r.github_name}`;
 
 /** A free project key from a name: "Deck builder" → "DB", "Decks" → "DECKS"; adds digits if taken. */
 export function suggestKey(name: string, taken: (k: string) => boolean): string {
@@ -27,7 +30,7 @@ export function suggestKey(name: string, taken: (k: string) => boolean): string 
 }
 
 /** The assistant's tools that create or change projects and their repos. */
-const PROJECT_TOOLS = ['create_project', 'update_project', 'set_project_state', 'add_repo', 'remove_repo'];
+const PROJECT_TOOLS = ['create_project', 'update_project', 'set_project_state', 'add_repo', 'edit_repo', 'remove_repo'];
 
 /** How much of a transcript read_session gives back, in characters. */
 const TRANSCRIPT_MAX = 60_000;
@@ -121,11 +124,40 @@ export class AssistantTools {
     return inspectGithubRepo(this.github, this.sessions.identity?.(s.started_by, project) ?? null, project, input);
   }
 
+  /** A project's repo by owner/name, GitHub URL, name, or local path. */
+  private repo(project: Project, input: string): Repo {
+    const low = (x: string) => x.trim().replace(/\/+$/, '').toLowerCase();
+    const gh = /^[\w.-]+\/[\w.-]+$|github\.com/.test(input.trim()) && !looksLikePath(input) ? parseRepo(input) : null;
+    const repo = this.store.repos(project.id).find((r) => gh
+      ? low(r.github_owner) === low(gh.owner) && low(r.github_name) === low(gh.name)
+      : low(r.github_name) === low(input) || (!!r.local_path && low(r.local_path) === low(input)));
+    if (!repo) throw new Error(`${input} is not a repo of ${project.key}. Its repos: ${this.store.repos(project.id).map(repoName).join(', ') || 'none'}`);
+    return repo;
+  }
+
+  /** A schedule by its id (list_schedules shows them). */
+  private schedule(id: unknown): Schedule {
+    const sc = this.store.schedule(Number(id));
+    if (!sc) throw new Error(`No schedule ${String(id)}. Use list_schedules to see ids.`);
+    return sc;
+  }
+
+  private scheduleSummary(sc: Schedule) {
+    const v = scheduleView(this.store, sc);
+    const key = this.store.project(sc.project_id)!.key;
+    return {
+      id: v.id, project: key, name: v.name, at_time: v.at_time, time_zone: v.time_zone, days: v.days, scope_md: v.scope_md, max_batches: v.max_batches,
+      options: v.options, enabled: v.enabled, paused_by_disable: v.paused_by_disable || undefined, owner: v.owner, next_run: v.next_run,
+      last_run: v.last_session ? { session: v.last_session.id, status: v.last_session.status, link: `/s/${v.last_session.id}` } : null, last_error: v.last_error ?? undefined,
+      link: `/p/${key}`,
+    };
+  }
+
   private projectSummary(p: Project) {
     const open = this.store.items(p.id, { status: OPEN_ITEM_STATUSES });
     return {
       key: p.key, name: p.name, description: p.description, link: `/p/${p.key}`,
-      repos: this.store.repos(p.id).map((r) => r.local_path ? `local: ${r.local_path} (${r.default_branch})` : `${r.github_owner}/${r.github_name} (${r.default_branch})`),
+      repos: this.store.repos(p.id).map((r) => `${repoName(r)} (${r.default_branch})`),
       importance_scale: p.importance_scale, effort_scale: p.effort_scale, plan_first_default: p.default_force_plan,
       open_backlog: open.filter((i) => i.type === 'backlog').length, open_bugs: open.filter((i) => i.type === 'bug').length,
     };
@@ -189,15 +221,60 @@ export class AssistantTools {
       case 'add_repo':
         return this.addRepo(s, this.writable(p.project_key), String(p.repo ?? ''), p.default_branch ? String(p.default_branch) : undefined, p.check_command ? String(p.check_command) : null);
 
+      case 'edit_repo': {
+        const project = this.writable(p.project_key);
+        const repo = this.repo(project, String(p.repo ?? ''));
+        const { project_key: _k, repo: _r, ...rest } = p;
+        const patch = repoEdit.parse(rest);
+        if (!Object.keys(patch).length) throw new Error('Nothing to change: give the settings to change.');
+        const updated = await editRepo(this.store, this.github.hosted, repo, patch);
+        this.bus.emit({ t: 'project', key: project.key });
+        const { id: _i, project_id: _p, placements: _pl, ...settings } = updated as Repo & { placements?: unknown };
+        return { repo: repoName(updated), ...settings, link: `/p/${project.key}` };
+      }
+
       case 'remove_repo': {
         const project = this.writable(p.project_key);
-        const { owner, name } = parseRepo(String(p.repo ?? ''));
-        const repo = this.store.repos(project.id).find((r) => r.github_owner.toLowerCase() === owner.toLowerCase() && r.github_name.toLowerCase() === name.toLowerCase());
-        if (!repo) throw new Error(`${owner}/${name} is not in ${project.key}`);
+        const repo = this.repo(project, String(p.repo ?? ''));
         this.store.deleteRepo(repo.id);
         // as the Settings route does: the data stays on disk, renamed out of the next repo's way (DISP-238)
         if (repo.kind === 'hosted') await this.github.hosted?.retire(repo);
-        return `Removed ${owner}/${name} from ${project.key}`;
+        this.bus.emit({ t: 'project', key: project.key });
+        return `Removed ${repoName(repo)} from ${project.key}`;
+      }
+
+      // DISP-288: as the Schedules section of Settings; a schedule runs as whoever made it (DISP-63)
+      case 'list_schedules': {
+        const project = this.project(p.project_key);
+        return this.store.schedules(project.id).map((sc) => this.scheduleSummary(sc));
+      }
+
+      case 'create_schedule': {
+        const project = this.writable(p.project_key);
+        const { project_key: _k, ...rest } = p;
+        const made = addSchedule(this.store, project, scheduleInput.parse(rest), this.chatUser(s));
+        this.bus.emit({ t: 'project', key: project.key });
+        return this.scheduleSummary(made);
+      }
+
+      case 'update_schedule': {
+        const sc = this.schedule(p.id);
+        const project = this.writable(this.store.project(sc.project_id)!.key);
+        const { id: _i, ...rest } = p;
+        // options given in part keep the schedule's others
+        const patch = schedulePatch.parse({ ...rest, ...(rest.options ? { options: { ...sc.options, ...(rest.options as object) } } : {}) });
+        if (!Object.values(patch).some((v) => v !== undefined)) throw new Error('Nothing to change: give the fields to change.');
+        const updated = changeSchedule(this.store, sc, patch, this.chatUser(s), this.chatUser(s) === this.users.installOwner);
+        this.bus.emit({ t: 'project', key: project.key });
+        return this.scheduleSummary(updated);
+      }
+
+      case 'delete_schedule': {
+        const sc = this.schedule(p.id);
+        const project = this.writable(this.store.project(sc.project_id)!.key);
+        removeSchedule(this.store, sc, this.chatUser(s), this.chatUser(s) === this.users.installOwner);
+        this.bus.emit({ t: 'project', key: project.key });
+        return `Deleted schedule ${sc.id} (${sc.name}) of ${project.key}`;
       }
 
       case 'list_items': {
@@ -397,6 +474,11 @@ export class AssistantTools {
       at: n.created_at, title: n.title, body: n.body, source: n.source, session: n.session_id, outcome: n.outcome,
       reason: n.reason ?? undefined, devices: n.devices.length ? n.devices : undefined, replaced_by: n.replaced_by ?? undefined,
     }));
+  }
+
+  /** who the chat acts for: its user, or the install owner for a chat no user started */
+  private chatUser(s: Session): string {
+    return s.started_by ?? this.users.installOwner;
   }
 
   private async addRepo(s: Session, project: Project, input: string, branch: string | undefined, check: string | null) {

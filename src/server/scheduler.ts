@@ -1,8 +1,10 @@
 // Scheduled planner runs (DISP-13): each schedule runs a planner on its project at set times (the
 // server's local time). A minute timer starts each slot once; a slot missed while the server was
 // down runs when it is back, if that is less than CATCH_UP_MS later.
-import type { Schedule, Session } from '../shared/types.ts';
+import { scheduleInput, schedulePatch, type Project, type Schedule, type Session } from '../shared/types.ts';
+import type { z } from 'zod';
 import type { Bus } from './bus.ts';
+import { HttpError } from './routes/ctx.ts';
 import type { Sessions } from './sessions.ts';
 import type { Store } from './store.ts';
 
@@ -48,6 +50,41 @@ export function due(s: Timing & Pick<Schedule, 'enabled' | 'last_slot'>, now: Da
 export function passedSlot(s: Timing, now = new Date()): string | null {
   return latestSlot(s, now)?.toISOString() ?? null;
 }
+
+/** A schedule with its next run, and its last run's session (status and result line). at_time is in
+ *  the server's zone, named by time_zone (DISP-160). */
+export function scheduleView(store: Store, s: Schedule) {
+  const last = s.last_session_id ? store.session(s.last_session_id) : undefined;
+  return {
+    ...s,
+    time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    next_run: s.enabled ? nextSlot(s, new Date())?.toISOString() ?? null : null,
+    last_session: last ? { id: last.id, status: last.status, title: last.title, last_text: last.last_text, created_at: last.created_at } : null,
+  };
+}
+
+/** A new schedule, run as `owner` (DISP-63): it waits for its next slot, even when today's has passed within the catch-up time. */
+export function addSchedule(store: Store, p: Project, input: z.infer<typeof scheduleInput>, owner: string) {
+  return store.createSchedule(p.id, { ...input, last_slot: passedSlot(input), owner });
+}
+
+/** Change a schedule as `by`: its owner may change it; the install owner (`byOwner`) may switch someone else's off, nothing more. */
+export function changeSchedule(store: Store, s: Schedule, patch: z.infer<typeof schedulePatch>, by: string | null, byOwner: boolean) {
+  const offOnly = Object.entries(patch).every(([k, v]) => v === undefined || (k === 'enabled' && v === false));
+  if (s.owner !== by && !(byOwner && offOnly)) throw notYours(s);
+  const next = { ...s, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) } as Schedule;
+  // a new time or days, or switching it back on: a slot that already passed does not run
+  const retimed = (patch.at_time && patch.at_time !== s.at_time) || (patch.days && patch.days.join() !== s.days.join()) || (patch.enabled && !s.enabled);
+  return store.updateSchedule(s.id, { ...patch, ...(retimed ? { last_slot: passedSlot(next) } : {}) });
+}
+
+/** Remove a schedule as `by`: its owner or the install owner (`byOwner`). */
+export function removeSchedule(store: Store, s: Schedule, by: string | null, byOwner: boolean) {
+  if (s.owner !== by && !byOwner) throw notYours(s);
+  store.deleteSchedule(s.id);
+}
+
+export const notYours = (s: Schedule) => new HttpError(403, `This schedule is ${s.owner ?? 'nobody'}'s: only they can change or run it.`);
 
 export class Scheduler {
   private store: Store;

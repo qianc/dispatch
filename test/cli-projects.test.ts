@@ -62,6 +62,28 @@ describe('projects and repos from the CLI (DISP-271)', () => {
     expect(await cli('repo', 'list', '--project', 'DB')).toMatch(/local: .*decks {2}\[trunk\][\s\S]*me\/site {2}\[develop\]/);
   });
 
+  it('edits a repo: its branch and commands, an empty value clears one (DISP-289)', async () => {
+    expect(await cli('repo', 'edit', 'me/site', '--project', 'DB', '--branch', 'main', '--check', 'npm test', '--setup', 'npm ci')).toBe('changed: me/site  [main]  check: npm test\n  setup: npm ci');
+    expect(await cli('repo', 'edit', 'site', '--project', 'DB', '--check=')).toBe('changed: me/site  [main]\n  setup: npm ci');
+    expect(await fails('repo', 'edit', 'site', '--project', 'DB')).toMatch(/nothing to change/);
+    expect(await fails('repo', 'edit', 'me/none', '--project', 'DB', '--branch', 'x')).toMatch(/is not a repo of DB/);
+  });
+
+  it('makes, pauses, resumes, edits and removes schedules (DISP-288)', async () => {
+    const added = await cli('schedule', 'add', 'Nightly', '--project', 'DB', '--at', '02:00', '--days', 'mon,wed,5', '--scope', 'Bugs S-M', '--max', '2', '--auto-merge', 'github');
+    expect(added).toMatch(/^added: #(\d+) {2}Nightly {2}02:00 mon,wed,fri {2}on {2}max 2 {2}next: \S+ {2}\(\w+\)\n {2}scope: Bugs S-M$/);
+    const id = added.match(/#(\d+)/)![1];
+    expect(await cli('schedule', 'pause', id, '--project', 'DB')).toContain('  paused  ');
+    expect(await cli('schedule', 'resume', id, '--project', 'DB')).toContain('  on  ');
+    expect(await cli('schedule', 'edit', id, '--project', 'DB', '--at', '03:15', '--effort', 'high')).toContain('03:15 mon,wed,fri');
+    const [sc] = (await s.call('GET', '/projects/DB/schedules')).data;
+    expect(sc.options).toMatchObject({ auto_merge: 'github', effort: 'high' });
+    expect(await cli('schedule', 'list', '--project', 'DB')).toMatch(new RegExp(`^#${id} {2}Nightly[\\s\\S]*times are the server's`));
+    expect(await fails('schedule', 'add', 'X', '--project', 'DB', '--at', '02:00', '--days', 'someday')).toMatch(/not a weekday/);
+    expect(await cli('schedule', 'remove', id, '--project', 'DB')).toMatch(/^removed: #/);
+    expect(await cli('schedule', 'list', '--project', 'DB')).toBe('(DB has no schedules)');
+  });
+
   it('removes repos and leaves the folder alone', async () => {
     expect(await cli('repo', 'remove', '~/decks', '--project', 'DB')).toContain('removed local:');
     expect(await cli('repo', 'remove', 'me/site', '--project', 'DB')).toContain('removed me/site');
