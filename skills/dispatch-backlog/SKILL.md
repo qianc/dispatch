@@ -106,7 +106,17 @@ When a token is refused (`token: rejected`, "not signed in", or "redirected to â
 **Repos of a project** (also `admin`): `dispatch repo list`, `dispatch repo add REPO [--branch B]
 [--check "npm test"]`, `dispatch repo remove REPO`. GitHub repos are checked on GitHub and get their
 default branch from there. Removing takes the repo out of the project only: the folder and the
-GitHub repo stay.
+GitHub repo stay. `dispatch repo edit REPO [--branch B] [--check CMD] [--quick-check CMD] [--setup
+CMD] [--deploy CMD]` changes a repo's settings; an empty value (`--check=`) clears a command.
+
+**Schedules** (need the `sessions` scope; a schedule runs as the person whose token made it): a
+schedule runs a planner on the project at a set time, which picks items within its scope and starts
+up to `--max` batches by itself. `dispatch schedule list` shows them with their ids.
+`dispatch schedule add Nightly --at 02:00 --scope "Bugs of effort XS to M, backlog items XS to S. No
+plan first." --max 2 [--days mon,tue,..] [--auto-merge github] [--model M] [--effort E] [--start
+now|after]` makes one; the time is the server's local time. `dispatch schedule edit ID [same flags]
+[--name N]`, `schedule pause ID`, `schedule resume ID`, `schedule remove ID` change it. Write the
+scope in the user's words, with the project's effort labels.
 
 `dispatch scales` shows the project's importance labels (4 levels) and effort labels. Use those
 labels in `--importance` and `--effort`.

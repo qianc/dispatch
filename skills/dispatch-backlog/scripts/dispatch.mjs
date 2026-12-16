@@ -38,8 +38,18 @@ Projects (need a token with the admin scope, used on the server's own machine)
                                  REPO: a local git folder (absolute or ~/ path, inside the
                                  worker's LOCAL_REPO_DIRS), or a GitHub repo as owner/name or a
                                  github.com URL (checked on GitHub, its default branch looked up)
+  repo edit REPO [--branch B] [--check CMD] [--quick-check CMD] [--setup CMD] [--deploy CMD]
+                                 change a repo's settings; an empty value (--check=) clears a command
   repo remove REPO               take a repo out of the project (the folder and GitHub repo stay)
   repo list                      the project's repos
+
+Schedules (planner runs at set times that start batches within their scope; run as you)
+  schedule list                  the project's schedules, with ids and next runs
+  schedule add NAME --at HH:MM [--days mon,tue,..|0-6] [--scope TEXT | --scope-file F]
+      [--max N] [--model M] [--effort E] [--auto-merge off|github|local] [--start now|after]
+                                 TIME is the server's local time; days default to every day
+  schedule edit ID [--name N] [same fields as add]
+  schedule pause ID | schedule resume ID | schedule remove ID
 
 Reading
   config                         where the settings come from, whether the server takes the
@@ -387,6 +397,44 @@ const repoLine = (r) => `${r.kind === 'hosted' ? `${r.github_name} (hosted)` : r
 const expandHome = (r) => r.replace(/^~(?=$|\/)/, homedir());
 const repoAdded = (r) => `${r.already ? 'already there' : 'added'}: ${repoLine(r)}${r.note ? `\n  note: ${r.note}` : ''}`;
 
+/** A project's repo by owner/name, GitHub URL, name, or local folder (this machine's or a worker's copy). */
+function findRepo(p, target) {
+  const path = resolve(expandHome(target)).replace(/\/+$/, '');
+  const gh = target.trim().match(/^(?:(?:https?:\/\/)?(?:www\.)?github\.com[/:]|git@github\.com:)?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/);
+  const low = (x) => String(x ?? '').toLowerCase();
+  const repo = p.repos.find((r) => r.local_path
+    ? [r.local_path, ...(r.placements ?? []).map((x) => x.local_path)].includes(path) || low(r.github_name) === low(target)
+    : (gh && low(r.github_owner) === low(gh[1]) && low(r.github_name) === low(gh[2])) || low(r.github_name) === low(target));
+  if (!repo) die(`${target} is not a repo of ${p.key}. Its repos:\n${p.repos.map(repoLine).join('\n') || '(none)'}`);
+  return repo;
+}
+
+// ---------- schedules ----------
+const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const scheduleLine = (sc) => `#${sc.id}  ${sc.name}  ${sc.at_time} ${sc.days.length === 7 ? 'daily' : sc.days.map((d) => DAYS[d]).join(',')}  ${sc.enabled ? 'on' : 'paused'}` +
+  `  max ${sc.max_batches}${sc.next_run ? `  next: ${sc.next_run}` : ''}${sc.owner ? `  (${sc.owner})` : ''}${sc.scope_md ? `\n  scope: ${sc.scope_md.replace(/\s+/g, ' ')}` : ''}`;
+
+/** The schedule fields in the flags; run options are merged into `options` (a schedule's own, when editing). */
+function scheduleBody(body, options) {
+  if (typeof flags.at === 'string') body.at_time = flags.at;
+  if (typeof flags.days === 'string') {
+    body.days = list(flags.days).map((d) => {
+      const n = /^\d$/.test(d) ? Number(d) : DAYS.indexOf(d.slice(0, 3).toLowerCase());
+      if (n < 0 || n > 6) die(`--days: "${d}" is not a weekday (mon..sun, or 0 = Sunday .. 6)`);
+      return n;
+    });
+  }
+  if (typeof flags['scope-file'] === 'string') body.scope_md = readFileSync(flags['scope-file'], 'utf8');
+  else if (typeof flags.scope === 'string') body.scope_md = flags.scope;
+  if (typeof flags.max === 'string') body.max_batches = Number(flags.max);
+  const opts = {};
+  for (const [flag, field] of [['model', 'model'], ['effort', 'effort'], ['auto-merge', 'auto_merge'], ['start', 'start']]) {
+    if (typeof flags[flag] === 'string') opts[field] = flags[flag];
+  }
+  if (Object.keys(opts).length) body.options = { ...options, ...opts };
+  return body;
+}
+
 // ---------- commands ----------
 const [cmd, ...rest] = pos;
 switch (cmd) {
@@ -491,16 +539,52 @@ switch (cmd) {
       console.log(repoAdded(await api('POST', `/projects/${p.key}/repos`, body)));
     } else if (sub === 'remove') {
       if (!target) die('repo remove REPO');
-      const path = resolve(expandHome(target)).replace(/\/+$/, '');
-      const gh = target.trim().match(/^(?:(?:https?:\/\/)?(?:www\.)?github\.com[/:]|git@github\.com:)?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/);
-      const low = (x) => String(x ?? '').toLowerCase();
-      const repo = p.repos.find((r) => r.local_path
-        ? [r.local_path, ...(r.placements ?? []).map((x) => x.local_path)].includes(path) || low(r.github_name) === low(target)
-        : (gh && low(r.github_owner) === low(gh[1]) && low(r.github_name) === low(gh[2])) || low(r.github_name) === low(target));
-      if (!repo) die(`${target} is not a repo of ${p.key}. Its repos:\n${p.repos.map(repoLine).join('\n') || '(none)'}`);
+      const repo = findRepo(p, target);
       await api('DELETE', `/repos/${repo.id}`);
       console.log(`removed ${repoLine(repo)} from ${p.key}`);
-    } else die('repo add|remove|list');
+    } else if (sub === 'edit') {
+      if (!target) die('repo edit REPO [--branch B] [--check CMD] [--quick-check CMD] [--setup CMD] [--deploy CMD]');
+      const repo = findRepo(p, target);
+      const body = {};
+      if (typeof flags.branch === 'string') body.default_branch = flags.branch;
+      for (const [flag, field] of [['check', 'check_command'], ['quick-check', 'quick_check_command'], ['setup', 'setup_command'], ['deploy', 'deploy_command']]) {
+        if (typeof flags[flag] === 'string') body[field] = flags[flag].trim() || null;
+      }
+      if (!Object.keys(body).length) die('repo edit: nothing to change (--branch, --check, --quick-check, --setup, --deploy)');
+      const r = await api('PATCH', `/repos/${repo.id}`, body);
+      console.log(`changed: ${repoLine(r)}${r.setup_command ? `\n  setup: ${r.setup_command}` : ''}${r.deploy_command ? `\n  deploy: ${r.deploy_command}` : ''}`);
+    } else die('repo add|edit|remove|list');
+    break;
+  }
+
+  case 'schedule': {
+    const [sub, id] = rest;
+    const p = await project();
+    if (sub === 'list') {
+      const all = await api('GET', `/projects/${p.key}/schedules`);
+      for (const sc of all) console.log(scheduleLine(sc));
+      if (!all.length) console.log(`(${p.key} has no schedules)`);
+      else console.log(`times are the server's (${all[0].time_zone})`);
+      break;
+    }
+    if (sub === 'add') {
+      const name = rest.slice(1).join(' ').trim() || (typeof flags.name === 'string' ? flags.name : '');
+      if (!name || typeof flags.at !== 'string') die('schedule add NAME --at HH:MM [...]');
+      console.log(`added: ${scheduleLine(await api('POST', `/projects/${p.key}/schedules`, scheduleBody({ name }, {})))}`);
+      break;
+    }
+    if (!['edit', 'pause', 'resume', 'remove'].includes(sub)) die('schedule list|add|edit|pause|resume|remove');
+    if (!/^\d+$/.test(id ?? '')) die(`schedule ${sub} ID (ids from schedule list)`);
+    const sc = (await api('GET', `/projects/${p.key}/schedules`)).find((x) => x.id === Number(id));
+    if (!sc) die(`${p.key} has no schedule ${id}; see schedule list`);
+    if (sub === 'remove') {
+      await api('DELETE', `/schedules/${sc.id}`);
+      console.log(`removed: ${scheduleLine(sc)}`);
+      break;
+    }
+    const body = sub === 'edit' ? scheduleBody(typeof flags.name === 'string' ? { name: flags.name } : {}, sc.options) : { enabled: sub === 'resume' };
+    if (!Object.keys(body).length) die('schedule edit: nothing to change');
+    console.log(`changed: ${scheduleLine(await api('PATCH', `/schedules/${sc.id}`, body))}`);
     break;
   }
 

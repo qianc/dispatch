@@ -225,5 +225,6 @@ export type RpcMethod = 'list_items' | 'get_item' | 'get_image' | 'add_to_batch'
   | 'wake_me_in';
 
 export type AssistantMethod =
-  | 'inspect_github_repo' | 'list_projects' | 'create_project' | 'update_project' | 'set_project_state' | 'add_repo' | 'remove_repo'
+  | 'inspect_github_repo' | 'list_projects' | 'create_project' | 'update_project' | 'set_project_state' | 'add_repo' | 'edit_repo' | 'remove_repo'
+  | 'list_schedules' | 'create_schedule' | 'update_schedule' | 'delete_schedule'
   | 'list_items' | 'create_items' | 'update_item' | 'create_source' | 'list_sessions' | 'propose_session' | 'import_sections' | 'read_session' | 'list_notices';

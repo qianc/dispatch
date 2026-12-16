@@ -144,6 +144,24 @@ export async function listFolder(dir: string, name?: string): Promise<{ path: st
   return all.length > MAX_ENTRIES ? { path: dir, entries, more: all.length - MAX_ENTRIES } : { path: dir, entries };
 }
 
+/** The fields create_schedule and update_schedule share. */
+const scheduleFields = () => ({
+  name: z.string().optional(),
+  at_time: z.string().optional().describe('HH:MM, 24-hour, in the server\'s time zone'),
+  days: z.array(z.number().int().min(0).max(6)).optional().describe('Weekdays it runs on, 0 = Sunday … 6 = Saturday; default every day'),
+  scope_md: z.string().optional().describe('What the planner may pick, in prose: types, efforts, tags, modules, e.g. "Bugs of effort XS to M, and backlog items of effort XS to S. Start them without a plan."'),
+  max_batches: z.number().int().min(1).max(10).optional().describe('The most batches one run may start (default 1)'),
+  options: z.object({
+    model: z.string().optional(),
+    effort: z.string().optional(),
+    subagents: z.enum(['auto', 'prefer', 'none']).optional(),
+    start: z.enum(['now', 'after']).optional().describe('after = wait for the project\'s running agents'),
+    auto_merge: z.enum(['off', 'github', 'local']).optional(),
+    check_level: z.enum(['full', 'quick', 'none']).optional(),
+    worker_id: z.number().int().nullable().optional(),
+  }).optional().describe('Run options for the batches it starts'),
+});
+
 type ListFolder = (path: string, name?: string) => ReturnType<typeof listFolder>;
 
 const assistantTools = (rpc: Rpc, readFile: (path: string) => Promise<string>, list: ListFolder, cwd?: string, ask?: AskCrossProject): SdkMcpToolDefinition<any>[] => {
@@ -199,7 +217,38 @@ const assistantTools = (rpc: Rpc, readFile: (path: string) => Promise<string>, l
       default_branch: z.string().optional(),
       check_command: z.string().optional().describe('Command that must pass before a local merge, e.g. "npm test"'),
     }, call(rpc, 'add_repo')),
-    tool('remove_repo', 'Remove a repo from a project.', { project_key: z.string(), repo: z.string() }, call(rpc, 'remove_repo')),
+    tool('edit_repo', "Change a repo's settings, as its Settings form does. Give only the settings to change; null clears a command.", {
+      project_key: z.string(),
+      repo: z.string().describe('owner/name, a github.com URL, the repo name, or its local path'),
+      default_branch: z.string().optional().describe('The branch work branches start from and merge into'),
+      check_command: z.string().nullable().optional().describe('Must pass before a merge, and runs after each turn, e.g. "npm test"'),
+      quick_check_command: z.string().nullable().optional().describe('A faster check for a turn\'s end where GitHub CI runs the full one'),
+      quick_test_command: z.string().nullable().optional().describe('Runs after the quick check with the changed paths\' test files appended, e.g. "npx vitest run"'),
+      quick_test_map: z.array(z.string()).optional().describe('Rules `<regex> => <test file>` from a changed path to its tests'),
+      setup_command: z.string().nullable().optional().describe('Runs in each new session worktree before the agent starts, e.g. "npm ci"'),
+      deploy_command: z.string().nullable().optional().describe('Runs after Dispatch merges into the default branch'),
+      generate_command: z.string().nullable().optional().describe('Runs in the merge checkout after the merge, before the check'),
+      generated_paths: z.array(z.string()).optional().describe('Files only the generate command writes'),
+      worktree_from: z.enum(['repo', 'clone']).nullable().optional().describe('Local repos: make session worktrees in the repo itself or in a separate clone'),
+      read_dirs: z.array(z.string()).optional().describe('Local repos: folders inside the repo that Discuss may read'),
+      upstream: z.string().nullable().optional().describe('Repos hosted by Dispatch: the GitHub repo (owner/name) it mirrors'),
+    }, call(rpc, 'edit_repo')),
+    tool('remove_repo', 'Remove a repo from a project.', { project_key: z.string(), repo: z.string().describe('owner/name, the repo name, or its local path') }, call(rpc, 'remove_repo')),
+    tool('list_schedules', "A project's schedules: recurring planner runs (e.g. nightly) that pick items in their scope and start batches. With id, time, days, scope, options, on or off, owner, next run and last run.", {
+      project_key: z.string(),
+    }, call(rpc, 'list_schedules')),
+    tool('create_schedule', "Make a schedule: at the time on the days it runs a planner on the project, which picks items that fit the scope and starts up to max_batches batches with the options. It runs as the owner, and starts with its next slot.", {
+      project_key: z.string(),
+      ...scheduleFields(),
+      name: z.string().describe('e.g. "Nightly"'),
+      at_time: z.string().describe('HH:MM, 24-hour, in the server\'s time zone (list_schedules names it)'),
+    }, call(rpc, 'create_schedule')),
+    tool('update_schedule', 'Change a schedule (ids from list_schedules). Give only what changes. enabled false pauses it, true resumes it. options given in part keep the others.', {
+      id: z.number().int(),
+      ...scheduleFields(),
+      enabled: z.boolean().optional().describe('false = pause, true = resume'),
+    }, call(rpc, 'update_schedule')),
+    tool('delete_schedule', 'Delete a schedule (ids from list_schedules).', { id: z.number().int() }, call(rpc, 'delete_schedule')),
     tool('get_item', 'Read one item (any project) with its description, comments and image list.', { key: z.string().describe('e.g. HC-42') }, call(rpc, 'get_item')),
     viewImage(rpc),
     tool('add_comment', 'Add a comment (markdown) to an item in any project.', { key: z.string().describe('e.g. HC-42'), body: z.string() }, call(rpc, 'add_comment')),
