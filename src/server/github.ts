@@ -875,7 +875,7 @@ export class GitHub {
    * open question), GitHub says it is mergeable, and every check has passed. Otherwise wait, or
    * tell the owner once why it will not merge.
    */
-  /** Per session: how many auto-merge outcomes were told to the owner (a notice or a message to the agent). */
+  /** Per session: how many auto-merge outcomes were told to the owner (a notice or a message to the agent), or are still to come. */
   private told = new Map<number, number>();
   toldCount(sessionId: number) {
     return this.told.get(sessionId) ?? 0;
@@ -948,7 +948,9 @@ export class GitHub {
       this.store.setPrBlocked(pr.id, null);
       this.bus.emit({ t: 'pr', pr: this.store.pr(pr.id)! });
     }
-    if (pr.mergeable === null) return; // GitHub is still computing it
+    // still waiting (GitHub computing mergeable, checks to start or finish): a later sync merges or says why not,
+    // so this turn end is no "waiting for you" (DISP-291)
+    if (pr.mergeable === null) return this.tell(s.id);
     if (pr.mergeable === false) return note('it has merge conflicts');
     // GitHub refused to merge this head already (DISP-209), or the merge failed here (DISP-233):
     // no more tries until the head moves (the owner's own merge is not held back)
@@ -978,9 +980,9 @@ export class GitHub {
       const ci = ciStateOf(checks);
       this.store.setPrMeta(pr.id, { ci_state: ci });
       // a head pushed just before the turn ended: its runs may not be registered yet (DISP-231)
-      if (ci === 'none' && this.checksMayStart(repo, pr)) return;
+      if (ci === 'none' && this.checksMayStart(repo, pr)) return this.tell(s.id);
     }
-    if (checks.some((c) => c.status !== 'completed')) return; // wait for them
+    if (checks.some((c) => c.status !== 'completed')) return this.tell(s.id); // wait for them
     const bad = checks.filter((c) => !['success', 'neutral', 'skipped'].includes(c.conclusion ?? ''));
     if (bad.length) return note(`checks failed (${bad.map((c) => c.name).join(', ')})`);
     // GitHub sees a status or check that is not green, which this read did not (DISP-231)
