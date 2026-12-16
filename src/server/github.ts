@@ -100,10 +100,13 @@ export interface BranchRules {
 }
 export const NO_RULES: BranchRules = { signatures: false, pull_request: false, status_checks: false, non_fast_forward: false, linear_history: false };
 
-/** A branch that requires a pull request or status checks takes no direct push: why, or null. Whoever could bypass, too. */
-export function githubOnlyReason(branch: string, r: BranchRules): string | null {
+/**
+ * A branch that requires a pull request or status checks takes no direct push: why, or null. Whoever could bypass, too.
+ * `instead`: what to do (a hosted repo's review: open a PR on its upstream, DISP-287).
+ */
+export function githubOnlyReason(branch: string, r: BranchRules, instead = 'merge on GitHub'): string | null {
   const what = [r.pull_request && 'a pull request', r.status_checks && 'status checks'].filter(Boolean).join(' and ');
-  return what ? `${branch} requires ${what}: merge on GitHub` : null;
+  return what ? `${branch} requires ${what}: ${instead}` : null;
 }
 
 type StatusChecks = { enforcement_level?: string; contexts?: string[]; checks?: unknown[] } | null | undefined;
@@ -372,11 +375,17 @@ export class GitHub {
   /**
    * Why this PR merges only on GitHub (DISP-285): its default branch requires a pull request or
    * status checks, so a worker's push to it is refused, or passes only by a bypass meant for people.
+   * A hosted repo's review (DISP-287): merged in Dispatch, its default branch is then pushed to the
+   * upstream, so the upstream's rules count; it goes to GitHub as a PR instead.
    * null: a worker may merge it (a local review, or a repo without GitHub).
    */
   async githubOnly(pr: PullRequest, repo: Repo, s?: Session | null): Promise<string | null> {
-    if (pr.local || !this.target(repo)) return null;
-    return githubOnlyReason(repo.default_branch, await this.branchRules(repo, s ?? this.sessionOf(pr)).ask);
+    const t = this.target(repo);
+    if (!t || (pr.local && repo.kind !== 'hosted')) return null;
+    const rules = await this.branchRules(repo, s ?? this.sessionOf(pr)).ask;
+    return pr.local
+      ? githubOnlyReason(`${repo.default_branch} on ${t.owner}/${t.repo}`, rules, 'open a PR on GitHub instead')
+      : githubOnlyReason(repo.default_branch, rules);
   }
 
   /** Configured accounts with the GitHub login each token belongs to (checked once). */
@@ -977,7 +986,10 @@ export class GitHub {
     // GitHub sees a status or check that is not green, which this read did not (DISP-231)
     if (pr.mergeable_state === 'unstable') return note('GitHub says its checks are not all green (unstable)');
     // its default branch takes no direct push (DISP-285): GitHub merges it, whatever the setting says
-    const only = how === 'local' || repo.generate_command ? await this.githubOnly(pr, repo, s) : null;
+    const hostedReview = repo.kind === 'hosted' && pr.local;
+    const only = how === 'local' || repo.generate_command || hostedReview ? await this.githubOnly(pr, repo, s) : null;
+    // a hosted repo's review (DISP-287): the upstream takes no push of the merge, so the owner opens a PR there
+    if (only && hostedReview) return note(only);
     if (only && repo.generate_command) return note(`${only}. ${GENERATE_NEEDS_WORKER.slice(0, -1)}`);
     const mergeHow = only ? 'github' : how;
     let res: Awaited<ReturnType<GitHub['merge']>>;
@@ -1069,8 +1081,9 @@ export class GitHub {
     const repo = this.store.repo(pr.repo_id)!;
     // no session: no worker, so nothing that needs one (a generate command's merge, the deploy command)
     // its default branch takes no direct push (DISP-285): the page offers GitHub's merge only, and says why
+    // (a hosted repo's review: the page offers "Open a PR on GitHub instead" only, DISP-287)
     const github_only = pr.state === 'open' ? await this.githubOnly(pr, repo) : null;
-    const merge = this.sessionOf(pr) ? (github_only && repo.generate_command ? { merge_note: `${github_only}. ${GENERATE_NEEDS_WORKER}`, merge_here: false, github_only } : { merge_note: null, merge_here: true, github_only })
+    const merge = this.sessionOf(pr) ? (github_only && repo.generate_command && !(repo.kind === 'hosted' && pr.local) ? { merge_note: `${github_only}. ${GENERATE_NEEDS_WORKER}`, merge_here: false, github_only } : { merge_note: null, merge_here: true, github_only })
       : repo.generate_command ? { merge_note: NO_MERGE_GENERATE, merge_here: false, github_only }
       : { merge_note: repo.deploy_command ? NO_DEPLOY : null, merge_here: true, github_only };
     const auto_merge = this.sessionOf(pr)?.options.auto_merge ?? 'off';
@@ -1194,9 +1207,11 @@ export class GitHub {
     const repo = this.store.repo(pr.repo_id)!;
     // a generate command runs in Dispatch's merge (DISP-56): GitHub's merge button would skip it
     if (repo.local_path || repo.generate_command) how = 'local';
-    // its default branch takes no direct push (DISP-285): no worker merge, even for someone who could bypass the rule
-    const only = how === 'local' ? await this.githubOnly(pr, repo) : null;
-    if (only) throw refused(repo.generate_command ? `${only}. ${GENERATE_NEEDS_WORKER}` : `${only}.`);
+    // its default branch takes no direct push (DISP-285): no worker merge, even for someone who could bypass the rule;
+    // nor a hosted repo's review whose upstream takes no push of the merge (DISP-287), whatever `how` says
+    const hostedReview = repo.kind === 'hosted' && pr.local;
+    const only = how === 'local' || hostedReview ? await this.githubOnly(pr, repo) : null;
+    if (only) throw refused(repo.generate_command && !hostedReview ? `${only}. ${GENERATE_NEEDS_WORKER}` : `${only}.`);
     // for the sync metrics: how far behind it is now (a failed lookup is no reason not to merge)
     this.store.setPrBehindAtMerge(pr.id, await this.behindBy(repo, pr, caller).then((b) => b.behind, () => null));
     if (repo.kind === 'hosted' && pr.local) return this.mergeHosted(repo, pr, method, sha);
