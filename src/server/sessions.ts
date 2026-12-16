@@ -25,6 +25,7 @@ import {
   type RunOptions,
   type ReleaseInfo,
   type Repo,
+  type ItemStatus,
   type Schedule,
   type Session,
   type SessionStatus,
@@ -146,6 +147,10 @@ type ItemUpdateProposal = Extract<z.infer<typeof proposalSchema>, { type: 'item_
 const SCHEDULED_START = ['triage', 'backlog', 'todo'];
 /** The statuses a scheduled run may give an item: never done, and it cannot take one off hold. */
 const SCHEDULED_SET = ['triage', 'backlog', 'todo', 'hold', 'canceled'];
+/** The statuses an agent may give an item it releases from its batch (DISP-290). */
+const RELEASE_TO: ItemStatus[] = ['backlog', 'todo', 'hold'];
+/** The start of a scheduled run's batch prompt (DISP-290): nobody watches it, so a blocker ends it without the owner. */
+const SCHEDULED_BATCH = (name: string) => `This batch was started by the scheduled run "${name}": nobody is watching it. If you stop on a blocker before you change the repos (a missing secret, a decision the owner must make, a service that is down), call \`release_from_batch\` for each blocked item with status backlog or hold and the reason, then \`end_session\` as aborted. If you change nothing, the session closes when your turn ends; if you change the repos, it goes to review as usual.`;
 /** Starting work for someone with no worker of their own (DISP-63). */
 export const NO_WORKER = 'You have no worker yet. Add one in Settings → Workers.';
 /** at most this many items from a cross-project search (DISP-55) */
@@ -437,6 +442,9 @@ export class Sessions {
   /** Planning chats whose proposal was accepted while Claude was still writing: complete them at turn end. */
   private closeWhenIdle = new Set<number>();
 
+  /** Batches whose agent called end_session this turn (DISP-290): they end at turn end if nothing changed. */
+  private endWhenIdle = new Map<number, { outcome: 'done' | 'aborted'; reason: string }>();
+
   /**
    * A planning chat has done its job once you accept its proposal: mark it complete. If Claude is
    * still writing, wait for the end of the turn. A message to it later reopens it, as usual.
@@ -489,7 +497,7 @@ export class Sessions {
   }
 
   /** `startedBy`: the user who starts it (null: no user, the legacy token); it runs on their worker. */
-  startBatch(project: Project, input: { title?: string; item_ids: number[]; new_items: ProposedItem[]; prompt: string; force_plan?: boolean; source_id?: number | null; options?: RunOptions; worker?: string; proposal?: { session_id: number; event_id: number } }, startedBy: string | null): Session {
+  startBatch(project: Project, input: { title?: string; item_ids: number[]; new_items: ProposedItem[]; prompt: string; force_plan?: boolean; source_id?: number | null; options?: RunOptions; worker?: string; proposal?: { session_id: number; event_id: number }; schedule_id?: number }, startedBy: string | null): Session {
     assertWritable(this.store, project.id);
     this.assertProposalOpen(input.proposal);
     let requested = input.options?.worker_id ?? null;
@@ -534,6 +542,7 @@ export class Sessions {
       claude_account: claudeAccount,
       worker_id: workerId,
       started_by: startedBy,
+      schedule_id: input.schedule_id ?? null,
     });
     session = this.store.updateSession(session.id, { branch: branchName(project.key, session.id, all.length === 1 || !input.title?.trim() ? all[0]?.title ?? title : title) });
     for (const it of all) this.bus.emit({ t: 'item', item: this.store.updateItem(it.id, { status: 'in_progress', marked: false }) });
@@ -816,8 +825,8 @@ export class Sessions {
     let session: Session;
     try {
       session = this.startBatch(project, {
-        title: proposal.title, item_ids: ok.map((i) => i.id), new_items: proposal.new_items, prompt: proposal.prompt,
-        force_plan: proposal.force_plan || undefined, options: schedule.options, worker: proposal.worker, proposal: { session_id: s.id, event_id: ev.id },
+        title: proposal.title, item_ids: ok.map((i) => i.id), new_items: proposal.new_items, prompt: `${SCHEDULED_BATCH(schedule.name)}\n\n${proposal.prompt}`.trim(),
+        force_plan: proposal.force_plan || undefined, options: schedule.options, worker: proposal.worker, proposal: { session_id: s.id, event_id: ev.id }, schedule_id: schedule.id,
       }, s.started_by);
     } catch (e) {
       return refuse((e as Error).message);
@@ -1361,7 +1370,7 @@ export class Sessions {
           return;
         }
         // a scheduled run (DISP-13) sends no push: it ends with its turn, and its last message says what it did
-        if (s.schedule_id && msg.status !== 'running') {
+        if (s.kind === 'planner' && s.schedule_id && msg.status !== 'running') {
           this.proposalNotice.delete(s.id);
           this.closeWhenIdle.delete(s.id);
           if (msg.status === 'idle') this.finish(s.id, 'completed');
@@ -1381,6 +1390,17 @@ export class Sessions {
         if (msg.status === 'idle' && this.closeWhenIdle.delete(s.id)) {
           this.finish(s.id, 'completed'); // its proposal was accepted during the turn
           return;
+        }
+        // the agent ended its batch, or a scheduled run's batch stopped (DISP-290): with nothing changed it
+        // closes now, with no push and nothing in the owner's review list; a batch with changes goes to review
+        const ending = this.endWhenIdle.get(s.id);
+        if (msg.status !== 'running') this.endWhenIdle.delete(s.id);
+        if (msg.status === 'idle' && s.kind === 'work' && was !== 'idle' && (ending || s.schedule_id)) {
+          if (!msg.unclean && msg.changes === false && !this.store.prs({ session_id: s.id }).length) {
+            this.endWithoutChanges(s.id, ending ?? { outcome: 'done', reason: '' });
+            return;
+          }
+          if (ending) this.addEvent(s.id, { kind: 'system', text: `Not ended as ${ending.outcome}: ${msg.changes === false && !msg.unclean ? 'it has a pull request' : 'its repos have changes, or the worker could not tell'}, so it goes to review.` });
         }
         // with auto-merge on, the merge check speaks for this turn (merged / not merged / branch behind);
         // "waiting for you" goes out only if it said nothing
@@ -1528,7 +1548,18 @@ export class Sessions {
       }
       case 'release_from_batch':
         if (s.kind !== 'work') throw new Error('Only a work session has a batch.');
-        return this.releaseFromBatch(s, byKey(p.key), String(p.reason ?? ''), s);
+        return this.releaseFromBatch(s, byKey(p.key), String(p.reason ?? ''), s, p.status == null ? undefined : String(p.status) as ItemStatus);
+      case 'end_session': {
+        if (s.kind !== 'work') throw new Error('Only a work session ends itself.');
+        if (s.orchestrator_id) throw new Error('A step\'s batch is ended by its orchestrator: say in your last message why you stop.');
+        const outcome = p.outcome === 'done' || p.outcome === 'aborted' ? p.outcome : null;
+        if (!outcome) throw new Error('Give the outcome: done or aborted.');
+        const reason = String(p.reason ?? '').trim();
+        if (!reason) throw new Error('Give the reason: what you found, or the blocker.');
+        if (this.store.prs({ session_id: s.id }).length) throw new Error('This session has a pull request: it goes to review when your turn ends.');
+        this.endWhenIdle.set(s.id, { outcome, reason });
+        return { ending: outcome, note: 'The session ends when this turn ends, if the repos have no changes (no commits, no edited or new files); else it goes to review as usual. End your turn now.' };
+      }
       case 'create_item': {
         if (p.project_key != null && String(p.project_key).trim().toUpperCase() !== project.key) return this.createNeighbourItem(s, project, p);
         const parsed = proposedItemSchema.parse(p);
@@ -1566,14 +1597,15 @@ export class Sessions {
    * before (todo when it was already being worked on), with the reason as a comment for the next session.
    * `by`: the session that asks, `s` itself or its orchestrator.
    */
-  releaseFromBatch(s: Session, it: Item, reason: string, by: Session) {
+  releaseFromBatch(s: Session, it: Item, reason: string, by: Session, to?: ItemStatus) {
     reason = reason.trim();
     if (!reason) throw new Error('Give the reason: the blocker, and what you saw.');
+    if (to !== undefined && !RELEASE_TO.includes(to)) throw new Error(`A released item goes to ${RELEASE_TO.join(', ')}, not ${to}.`);
     if (!s.item_ids.includes(it.id)) throw new Error(`${it.key} is not in the batch of session #${s.id}.`);
     if (it.status === 'done' || it.status === 'canceled') throw new Error(`${it.key} is ${it.status}: a closed item is not released.`);
     assertWritable(this.store, it.project_id);
     const prev = this.store.removeSessionItem(s.id, it.id);
-    const status = prev && ['triage', 'backlog', 'todo', 'hold'].includes(prev) ? prev : 'todo';
+    const status = to ?? (prev && ['triage', 'backlog', 'todo', 'hold'].includes(prev) ? prev : 'todo');
     this.store.addComment(it.id, 'claude', `Released from session #${s.id}${by.id === s.id ? '' : ` by orchestration #${by.id}`}: ${reason}`, by.id);
     const item = this.store.updateItem(it.id, { status });
     this.bus.emit({ t: 'item', item });
@@ -1754,7 +1786,7 @@ export class Sessions {
     const parsed = proposalSchema.parse(raw);
     if (parsed.type === 'item_update') return this.proposeItemUpdate(s, parsed);
     const proposal = parsed;
-    const schedule = proposal.type === 'batch' && s.schedule_id ? this.store.schedule(s.schedule_id) : undefined;
+    const schedule = proposal.type === 'batch' && s.kind === 'planner' && s.schedule_id ? this.store.schedule(s.schedule_id) : undefined;
     if (proposal.type === 'batch' && schedule) return this.startScheduledBatch(s, schedule, proposal);
     if (proposal.type === 'items' && !proposal.source_id) proposal.source_id = s.source_id;
     const seq = this.addEvent(s.id, { kind: 'proposal', proposal })?.seq;
@@ -2077,6 +2109,19 @@ export class Sessions {
    * checkouts (an investigation, a check): no merge will close its items, so they go to in review
    * with its result, and the owner sets them to done (DISP-274). Nothing is closed on the agent's word.
    */
+  /**
+   * A batch that ends with no changes to the repos (DISP-290): as the agent asked with end_session, or
+   * done when a scheduled run's batch stops. Done: its items go to review with its result (DISP-274).
+   * Aborted: they go back to the status they had, with the reason.
+   */
+  private endWithoutChanges(sessionId: number, end: { outcome: 'done' | 'aborted'; reason: string }) {
+    const s = this.mustGet(sessionId);
+    this.addEvent(s.id, { kind: 'system', text: `Ended as ${end.outcome} with no changes to the repos${end.reason ? `: ${end.reason}` : ''}` });
+    if (end.outcome === 'done') this.reviewWithoutChanges(s.id);
+    else for (const it of this.store.itemsByIds(s.item_ids)) if (it.status === 'in_progress') this.releaseFromBatch(s, it, end.reason, s);
+    this.finish(s.id, end.outcome === 'done' ? 'completed' : 'stopped');
+  }
+
   private reviewWithoutChanges(sessionId: number) {
     const s = this.store.session(sessionId);
     // a new turn started, or the session ended, while GitHub was asked

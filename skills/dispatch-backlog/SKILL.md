@@ -116,7 +116,10 @@ up to `--max` batches by itself. `dispatch schedule list` shows them with their 
 plan first." --max 2 [--days mon,tue,..] [--auto-merge github] [--model M] [--effort E] [--start
 now|after]` makes one; the time is the server's local time. `dispatch schedule edit ID [same flags]
 [--name N]`, `schedule pause ID`, `schedule resume ID`, `schedule remove ID` change it. Write the
-scope in the user's words, with the project's effort labels.
+scope in the user's words, with the project's effort labels. A batch a schedule starts closes by
+itself when it changes no repo: when it stops on a blocker (a missing secret, a decision, a service
+that is down), its agent puts the items back to backlog or hold with a comment saying why. Only
+batches that change code reach the user's review, so the scope need not say what to do on a blocker.
 
 `dispatch scales` shows the project's importance labels (4 levels) and effort labels. Use those
 labels in `--importance` and `--effort`.
