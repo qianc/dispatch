@@ -80,6 +80,9 @@ export function PrView() {
   // found by the project's PR sync: no session, so no item, no worker and no agent to send back to work (DISP-111)
   const unlinked = pr.session_id === null;
   const approval = approvalView(pr);
+  // a hosted repo's review whose upstream takes no push of the merge (DISP-287): it goes to GitHub as a PR
+  const hostedReview = data.repo.kind === 'hosted' && pr.local;
+  const upstreamOnly = hostedReview && !!data.github_only;
   const hasActions = pr.state === 'open' && (canMerge || !!data.can_approve || !!approval || !!data.merge_note);
 
   return (
@@ -135,18 +138,22 @@ export function PrView() {
               {workerMerge && (
                 <Segmented value={workerMethod} onChange={setWorkerMethod} options={[{ value: 'merge', label: 'Merge commit' }, { value: 'squash', label: 'Squash' }]} />
               )}
-              {data.repo.kind === 'hosted' && pr.local ? (
+              {upstreamOnly ? (
+                <p className="text-[12px] text-muted">No merge in Dispatch: {data.github_only}.</p>
+              ) : hostedReview ? (
                 <p className="text-[12px] text-muted">
                   Dispatch merges the branch into {data.base_ref} in its own repo
                   {data.repo.check_command ? `, after the session's worker runs the check (${data.repo.check_command})` : ''}
                   {data.repo.upstream ? `, then pushes ${data.base_ref} to ${data.repo.upstream} on GitHub` : ''}.
                 </p>
               ) : mergeHow === 'local' && <p className="text-[12px] text-muted">The worker merges the branch into {data.base_ref}, runs the repo's check command if set, and pushes it{pr.local ? ' into your local repo (your working tree must be clean)' : ''}.</p>}
-              <Button variant={checking ? undefined : 'primary'} className="w-full" disabled={merge.isPending} onClick={() => confirm(`Merge ${pr.local ? pr.head_ref : `#${pr.number}`} into ${data.base_ref}?`) && merge.mutate()}>
-                {merge.isPending ? 'Merging…' : 'Merge'}
-              </Button>
-              {data.repo.kind === 'hosted' && pr.local && data.repo.upstream && (
-                <Button className="w-full" disabled={toGithub.isPending} onClick={() => confirm(`Push ${pr.head_ref} to ${data.repo.upstream} and review it there as a pull request?`) && toGithub.mutate()}>
+              {!upstreamOnly && (
+                <Button variant={checking ? undefined : 'primary'} className="w-full" disabled={merge.isPending} onClick={() => confirm(`Merge ${pr.local ? pr.head_ref : `#${pr.number}`} into ${data.base_ref}?`) && merge.mutate()}>
+                  {merge.isPending ? 'Merging…' : 'Merge'}
+                </Button>
+              )}
+              {hostedReview && data.repo.upstream && (
+                <Button variant={upstreamOnly ? 'primary' : undefined} className="w-full" disabled={toGithub.isPending} onClick={() => confirm(`Push ${pr.head_ref} to ${data.repo.upstream} and review it there as a pull request?`) && toGithub.mutate()}>
                   {toGithub.isPending ? 'Opening the PR…' : 'Open a PR on GitHub instead'}
                 </Button>
               )}
