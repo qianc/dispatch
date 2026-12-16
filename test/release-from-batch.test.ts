@@ -31,6 +31,15 @@ describe('release_from_batch', () => {
     expect(s.ctx.store.session(next.id)!.item_ids).toEqual([a.id]);
   });
 
+  // DISP-290
+  it('puts the item on hold or in the backlog when the agent says so', async () => {
+    const a = await item('Needs a decision');
+    const work = (await s.call('POST', '/projects/RFB/batches', { item_ids: [a.id] })).data;
+    await expect(s.ctx.sessions.rpc(work.id, 'release_from_batch', { key: a.key, reason: 'x', status: 'done' })).rejects.toThrow(/backlog, todo, hold/);
+    expect(await s.ctx.sessions.rpc(work.id, 'release_from_batch', { key: a.key, reason: 'Which provider?', status: 'hold' })).toMatchObject({ status: 'hold' });
+    expect(await status(a.id)).toBe('hold');
+  });
+
   it('an item added later goes back to its own status; one already worked on goes to todo', async () => {
     const a = await item('Start');
     const held = await item('On hold', 'hold');

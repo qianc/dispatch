@@ -177,6 +177,43 @@ describe('scheduled planner runs', () => {
     expect((await s.call('POST', `/schedules/${sc.id}/run`)).status).toBe(200);
   });
 
+  // DISP-290: a batch of a scheduled run that changed no repo closes by itself; one with code goes to review
+  it('its batches close by themselves when they change nothing, and go to review when they do', async () => {
+    const sc = await schedule({ max_batches: 3 });
+    const [blocked, checked, coded] = [await item('Needs a secret'), await item('Check the logs'), await item('Fix the bug')];
+    const p = await run(sc.id);
+    const start = async (it: { id: number }) => {
+      await s.ctx.sessions.rpc(p.id, 'propose', { type: 'batch', title: 'x', item_ids: [it.id], prompt: 'go' });
+      const w = s.ctx.store.sessions({ kind: 'work' }).find((x) => x.item_ids.includes(it.id))!;
+      s.ctx.store.updateSession(w.id, { status: 'running' });
+      return w;
+    };
+    const end = (id: number, changes: boolean) => s.ctx.sessions.onWorkerMessage(s.ctx.store.session(id)!.worker_id!, { t: 'status', session_id: id, status: 'idle', changes });
+
+    const a = await start(blocked);
+    expect(a).toMatchObject({ schedule_id: sc.id });
+    expect(a.initial_prompt).toMatch(/^This batch was started by the scheduled run "Nightly"/);
+    await s.ctx.sessions.rpc(a.id, 'release_from_batch', { key: blocked.key, reason: 'No API key for the mail service.', status: 'hold' });
+    await s.ctx.sessions.rpc(a.id, 'end_session', { outcome: 'aborted', reason: 'Blocked on a missing secret.' });
+    end(a.id, false);
+    expect(s.ctx.store.session(a.id)!.status).toBe('stopped');
+    expect(s.ctx.store.item(blocked.id)!.status).toBe('hold');
+    expect(s.ctx.store.comments(blocked.id).map((c) => c.body_md)).toEqual([`Released from session #${a.id}: No API key for the mail service.`]);
+
+    // no end_session: with nothing changed it closes as done, and its item waits in review with the result
+    const b = await start(checked);
+    end(b.id, false);
+    expect(s.ctx.store.session(b.id)!.status).toBe('completed');
+    expect(s.ctx.store.item(checked.id)!.status).toBe('in_review');
+
+    const c = await start(coded);
+    end(c.id, true);
+    expect(s.ctx.store.session(c.id)!.status).toBe('idle');
+    expect(s.ctx.store.item(coded.id)!.status).toBe('in_progress');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(pushes).toEqual(['SC: waiting for you']);
+  });
+
   it('the scheduler runs each due slot once and keeps a failure on the schedule', async () => {
     const sc = await schedule({ at_time: '02:00' });
     const sched = new Scheduler(s.ctx.store, s.ctx.sessions, s.ctx.bus);

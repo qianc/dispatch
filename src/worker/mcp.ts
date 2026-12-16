@@ -559,10 +559,15 @@ export function dispatchMcp(kind: SessionKind, rpc: Rpc, readFile: (path: string
       tool('add_to_batch', 'Add existing items to this batch when the owner asks you to also work on them (e.g. "also look at 100"). Dispatch then tracks them with this session and closes them when the branch merges.', {
         keys: z.array(z.string()).min(1).describe('Item keys, e.g. ["HC-3"]'),
       }, call(rpc, 'add_to_batch')),
-      tool('release_from_batch', 'Give back an item of this batch that you cannot work on (blocked, or not yours to do): it leaves the batch, goes back to the status it had before (normally todo) so another session can take it, and gets your reason as a comment. Not for done items.', {
+      tool('release_from_batch', 'Give back an item of this batch that you cannot work on (blocked, or not yours to do): it leaves the batch, goes back to the status it had before (normally todo) or the status you give, so another session can take it, and gets your reason as a comment. Not for done items.', {
         key: z.string().describe('Item key, e.g. HC-42'),
         reason: z.string().min(1).describe('Why: the blocker, and what you saw, for the next session'),
+        status: z.enum(['backlog', 'todo', 'hold']).optional().describe('Where it goes: hold when it waits for the owner (a decision, a secret), backlog when it waits for something else. Default: the status it had before'),
       }, call(rpc, 'release_from_batch')),
+      tool('end_session', 'End this session when your turn ends, because you changed nothing in the repos: done (nothing to change, its items go to review with your last message) or aborted (a blocker: its items go back to their old status with your reason). It then does not wait in the owner\'s review list. If the repos have changes when the turn ends, it goes to review as usual. Release blocked items with their own status first.', {
+        outcome: z.enum(['done', 'aborted']),
+        reason: z.string().min(1).describe('What you found, or the blocker'),
+      }, call(rpc, 'end_session')),
       createItem(rpc, 'File a new backlog item or bug you found that is outside this batch. It is linked to this session.', neighbours),
     );
     if (editItems) {

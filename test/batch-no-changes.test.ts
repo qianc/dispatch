@@ -111,6 +111,62 @@ describe('a batch that changes no repo', () => {
   });
 });
 
+// DISP-290: the agent ends its own batch when it changed nothing, so it does not wait for the owner's review
+describe('end_session', () => {
+  let s: Server;
+  beforeEach(async () => {
+    s = await startServer();
+    await projects(s);
+  });
+  afterEach(() => s.app.close());
+
+  const store = () => s.ctx.store;
+  const batch = async () => {
+    const a = (await s.call('POST', '/projects/AA/items', { title: 'Look into it', status: 'backlog' })).data as { id: number; key: string };
+    const sess = s.ctx.sessions.startBatch(store().projectByKey('AA')!, { item_ids: [a.id], new_items: [], prompt: '' }, OWNER);
+    store().updateSession(sess.id, { status: 'running' });
+    return { id: sess.id, a };
+  };
+  const idle = (id: number, extra: Partial<StatusMsg>) =>
+    s.ctx.sessions.onWorkerMessage(store().session(id)!.worker_id!, { t: 'status', session_id: id, status: 'idle', ...extra });
+
+  it('aborted: the session stops and its items go back with the reason', async () => {
+    const { id, a } = await batch();
+    await s.ctx.sessions.rpc(id, 'end_session', { outcome: 'aborted', reason: 'The staging server is down.' });
+    idle(id, { changes: false });
+    expect(store().session(id)!.status).toBe('stopped');
+    expect(store().item(a.id)!.status).toBe('backlog');
+    expect(store().comments(a.id).at(-1)!.body_md).toBe(`Released from session #${id}: The staging server is down.`);
+  });
+
+  it('done: the session completes and its items go to review', async () => {
+    const { id, a } = await batch();
+    await s.ctx.sessions.rpc(id, 'end_session', { outcome: 'done', reason: 'Nothing to change.' });
+    idle(id, { changes: false });
+    expect(store().session(id)!.status).toBe('completed');
+    expect(store().item(a.id)!.status).toBe('in_review');
+  });
+
+  it('a batch with changes, or one the worker cannot tell, goes to review as usual', async () => {
+    for (const extra of [{ changes: true }, {}, { changes: false, unclean: 'error' }]) {
+      const { id, a } = await batch();
+      await s.ctx.sessions.rpc(id, 'end_session', { outcome: 'aborted', reason: 'x' });
+      idle(id, extra);
+      expect(store().session(id)!.status).toBe('idle');
+      expect(store().item(a.id)!.status).toBe('in_progress');
+      expect(store().events(id).at(-1)!.body).toMatchObject({ kind: 'system', text: expect.stringMatching(/^Not ended as aborted/) });
+    }
+  });
+
+  it('needs an outcome and a reason; without end_session an idle batch waits for the owner', async () => {
+    const { id } = await batch();
+    await expect(s.ctx.sessions.rpc(id, 'end_session', { outcome: 'later', reason: 'x' })).rejects.toThrow(/done or aborted/);
+    await expect(s.ctx.sessions.rpc(id, 'end_session', { outcome: 'done', reason: ' ' })).rejects.toThrow(/reason/);
+    idle(id, { changes: false });
+    expect(store().session(id)!.status).toBe('idle');
+  });
+});
+
 describe('the batch prompt on work with no repo change', () => {
   const spec: StartSpec = {
     session_id: 1, kind: 'work', project_key: 'P', project_name: 'P', importance_scale: [], effort_scale: [], title: 't', branch: 'b',
