@@ -245,6 +245,8 @@ describe('auto-merge', () => {
     expect(await turnEnds([{ name: 't', status: 'completed', conclusion: 'success', html_url: null }])).toEqual(['AM: done and merged | Fixed the legend.']);
     expect(await turnEnds([{ name: 'lint', status: 'completed', conclusion: 'failure', html_url: null }])).toEqual(['AM: not auto-merged | r PR #7: checks failed (lint)']);
     expect(await turnEnds([], false)).toEqual(['AM: waiting for you | Fixed the legend.']);
+    // checks still run: the merge notice comes later, and is the only one (DISP-291)
+    expect(await turnEnds([{ name: 't', status: 'in_progress', conclusion: null, html_url: null }])).toEqual([]);
   });
 
   it('shows "checking", not "ready to review", while auto-merge waits for the checks (DISP-1)', async () => {
