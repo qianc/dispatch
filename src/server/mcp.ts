@@ -11,6 +11,7 @@ import type { Principal } from './access.ts';
 import type { Attachments } from './attachments.ts';
 import type { Bus } from './bus.ts';
 import type { OAuth } from './oauth.ts';
+import type { BadTokens } from './rateLimit.ts';
 import { labelReleased } from './releases.ts';
 import { assertWritable } from './projectLock.ts';
 import type { Store } from './store.ts';
@@ -252,10 +253,12 @@ export function trackerTools(store: Store, bus: Bus, attachments: Attachments | 
 }
 
 /** /mcp: Streamable HTTP, stateless (a fresh server per request), OAuth bearer tokens only. */
-export function mcpRoutes(app: FastifyInstance, deps: { store: Store; bus: Bus; attachments: Attachments | null; oauth: OAuth; publicUrl: string; rules?: (p: Project) => Promise<string> }) {
+export function mcpRoutes(app: FastifyInstance, deps: { store: Store; bus: Bus; attachments: Attachments | null; oauth: OAuth; badTokens: BadTokens; publicUrl: string; rules?: (p: Project) => Promise<string> }) {
   const handle = async (req: FastifyRequest, reply: FastifyReply) => {
+    if (deps.badTokens.refused(req, reply)) return reply;
     const bearer = req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
     const who = bearer ? deps.oauth.verify(bearer) : null;
+    deps.badTokens.checked(req, !!who);
     if (!who) {
       const meta = `${deps.publicUrl.replace(/\/$/, '')}/.well-known/oauth-protected-resource/mcp`;
       return reply.status(401).header('www-authenticate', `Bearer resource_metadata="${meta}"`).send({ error: 'invalid_token' });
