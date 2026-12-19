@@ -212,7 +212,7 @@ describe('local repos end to end on the server', () => {
     await s.call('POST', '/projects', { key: 'GHR', name: 'Gh' });
     const gh = (await s.call('POST', '/projects/GHR/repos', { github_owner: 'me', github_name: 'x' })).data;
     expect((await s.call('PATCH', `/repos/${gh.id}`, { read_dirs: ['refs'] })).data.error).toMatch(/local repos only/);
-    expect((await s.call('PATCH', `/repos/${repo.id}`, { read_dirs: ['refs/', 'refs', 'missing'] })).data.read_dirs).toEqual(['refs', 'missing']);
+    expect((await s.call('PATCH', `/repos/${repo.id}`, { read_dirs: ['refs//', 'refs', 'missing'] })).data.read_dirs).toEqual(['refs', 'missing']);
 
     const item = (await s.call('POST', '/projects/REF/items', { title: 'Look at the render' })).data;
     const chat = (await s.call('POST', `/items/${item.id}/discuss`, { text: 'which folders?' })).data;

@@ -135,6 +135,13 @@ export function mergeNote(info: LocalRepoInfo) {
 
 const OWNER_NAME = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)$/;
 
+/** "a/b//" → "a/b". A loop, not /\/+$/: that regex is quadratic on many slashes not at the end (DISP-304). */
+function trimSlashes(d: string) {
+  let end = d.length;
+  while (end > 0 && d[end - 1] === '/') end--;
+  return d.slice(0, end);
+}
+
 /** "owner/name" → its parts, or an error the owner can read. */
 export function ownerName(v: string): { owner: string; name: string } {
   const m = OWNER_NAME.exec(v.trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, ''));
@@ -231,7 +238,7 @@ export async function editRepo(store: Store, hosted: HostedGit | null, repo: Rep
     if (!repo.local_path) throw new HttpError(400, 'Extra readable folders are for local repos only: a GitHub repo has no checkout of yours to read.');
     const bad = patch.read_dirs.find((d) => !isRepoSubdir(d));
     if (bad) throw new HttpError(400, `"${bad}" must be a folder inside the repo, e.g. reference-decks/library-work`);
-    patch.read_dirs = [...new Set(patch.read_dirs.map((d) => d.replace(/\/+$/, '')))];
+    patch.read_dirs = [...new Set(patch.read_dirs.map(trimSlashes))];
   }
   if (patch.generated_paths?.length) {
     const bad = patch.generated_paths.find((d) => !isRepoSubdir(d));
