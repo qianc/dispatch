@@ -44,6 +44,8 @@ export interface StartSpec {
   github_check?: boolean;
   /** its GitHub repos ("owner/name") whose default branch requires signed commits (DISP-282): the worker refuses them if it cannot sign */
   signed_repos?: string[];
+  /** the Assistant chat: the model its owner picked for it (DISP-298); none: the worker's own chat model */
+  chat_model?: string;
   /** release sessions: what to release (the worker takes command and notes from its own config) */
   release?: ReleaseInfo;
   /** orchestrator sessions: the goal, the projects it spans, and the plan as it stands */

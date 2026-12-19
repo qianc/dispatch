@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CHAT_MODELS, type ChatModel } from '../../../src/shared/types.ts';
 import { api, type AssistantChat, type ProjectSummary, type Session } from '../api.ts';
 import { taggedKeys } from '../mentions.ts';
 import { ChatInput } from '../components/ChatInput.tsx';
@@ -17,6 +18,30 @@ const EXAMPLES = [
   'Read ~/projects/notes/retro.md and file the issues under Decks',
   "What's running right now?",
 ];
+
+/** The chat's choices (DISP-298): the start batch dialog's, where Default is the chat's own model. */
+const CHAT_MODEL_LABELS: Record<ChatModel, string> = { default: 'Haiku', opus: 'Opus', sonnet: 'Sonnet', fable: 'Fable' };
+
+/** Which model answers in the chat (DISP-298): the next message uses it, in this chat and the next. */
+function ChatModelPicker() {
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ['assistant-model'], queryFn: () => api.get<{ model: ChatModel }>('/assistant/model') });
+  const save = useMutation({
+    mutationFn: (model: ChatModel) => api.put<{ model: ChatModel }>('/assistant/model', { model }),
+    onSuccess: (d) => qc.setQueryData(['assistant-model'], d),
+  });
+  if (!data) return null;
+  return (
+    <select
+      className="h-8 rounded-lg border border-line-strong bg-panel pl-2 text-[13px] text-fg"
+      aria-label="Model" title="The model that answers in this chat"
+      value={save.isPending ? save.variables : data.model} disabled={save.isPending}
+      onChange={(e) => save.mutate(e.target.value as ChatModel)}
+    >
+      {CHAT_MODELS.map((m) => <option key={m} value={m}>{CHAT_MODEL_LABELS[m]}</option>)}
+    </select>
+  );
+}
 
 /** The app is on screen (not in the background, not a hidden browser tab). */
 function useVisible() {
@@ -86,7 +111,7 @@ export function Assistant() {
   }, [visible, unreadSeq, data?.session_id, qc]);
   if (!data) return <Page title="Assistant">{null}</Page>;
   if (data.session_id) {
-    return <SessionView key={data.session_id} chat={{ id: data.session_id, title: 'Assistant', subtitle: 'Ask me to set up projects, repos and items', onNew: () => newChat.mutate(), projects, intro: noticeView }} />;
+    return <SessionView key={data.session_id} chat={{ id: data.session_id, title: 'Assistant', subtitle: 'Ask me to set up projects, repos and items', onNew: () => newChat.mutate(), projects, intro: noticeView, actions: <ChatModelPicker /> }} />;
   }
   return <EmptyChat projects={projects} notice={noticeView} prefill={prefill} onPrefilled={() => setPrefill(null)} />;
 }
@@ -125,6 +150,7 @@ export function EmptyChat({ projects, notice, prefill = null, onPrefilled }: { p
     <Page
       title="Assistant"
       subtitle="Ask me to set up projects, repos and items"
+      actions={<ChatModelPicker />}
       footer={
         <ChatInput value={text} onChange={setText} onSubmit={send} canSubmit={!images.uploading} projects={projects} autoFocus={focus} placeholder="Tell me what to do — @ tags a project; paste a screenshot of an error to log a bug" {...images.input} />
       }

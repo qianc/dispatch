@@ -1,11 +1,12 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { SESSION_KINDS, answerInput, batchInput, plannerInput, proposedItemSchema } from '../../shared/types.ts';
+import { CHAT_MODELS, SESSION_KINDS, answerInput, batchInput, plannerInput, proposedItemSchema } from '../../shared/types.ts';
 import { attentionOf, cardText, failureReason } from '../../shared/attention.ts';
 import type { Principal } from '../access.ts';
 import { assertCanDrive, canDrive, canStop } from '../sessionGuard.ts';
 import type { PullRequest, Session } from '../../shared/types.ts';
 import { HttpError, intParam, notFound, type Ctx } from './ctx.ts';
+import { getChatModel, setChatModel } from '../modelDefaults.ts';
 
 
 /** A chat message: text, images pasted into it (POST /api/chat-images first, DISP-34), or both. */
@@ -133,6 +134,10 @@ export function sessionRoutes(app: FastifyInstance, { store, sessions, hub, work
     const { text, images, ...opts } = message.parse(req.body);
     return sessions.assistantSend(who(req).user, text, images, opts);
   });
+
+  /** The model your assistant chat answers on (DISP-298): the next message uses it, in this chat and the next. */
+  app.get('/api/assistant/model', async (req) => ({ model: getChatModel(store.db, who(req).user) }));
+  app.put('/api/assistant/model', async (req) => ({ model: setChatModel(store.db, who(req).user, z.object({ model: z.enum(CHAT_MODELS) }).parse(req.body).model) }));
 
   app.post('/api/assistant/new', async (req) => {
     const cur = sessions.currentAssistant(who(req).user);

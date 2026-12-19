@@ -229,7 +229,11 @@ export interface AllCosts {
   unlinked: CostTotals;
 }
 
-export const MODELS = ['default', 'opus', 'sonnet', 'haiku'] as const;
+/** what a batch may run on, in the order the pickers show them: Fable took Haiku's place (DISP-297) */
+export const MODELS = ['default', 'opus', 'sonnet', 'fable'] as const;
+/** what the Assistant chat may answer on (DISP-298): 'default' is the worker's own chat model (Haiku) */
+export const CHAT_MODELS = MODELS;
+export type ChatModel = (typeof CHAT_MODELS)[number];
 /** what the orchestrator itself may run on, in the order the pickers show them: never Haiku */
 export const ORCHESTRATOR_MODELS = ['default', 'fable', 'opus', 'sonnet'] as const;
 export type OrchestratorModel = (typeof ORCHESTRATOR_MODELS)[number];
@@ -254,7 +258,8 @@ export type CheckLevel = (typeof CHECK_LEVELS)[number];
 
 export const runOptions = z.object({
   /** Claude Code model alias; 'default' = the server's default model (`ModelDefaults`) */
-  model: z.enum(MODELS).default('default'),
+  // a model saved before it stopped being a choice (Haiku: a schedule, the sheet's last choice) is 'default'
+  model: z.preprocess((m) => (m === 'haiku' ? 'default' : m), z.enum(MODELS)).default('default'),
   effort: z.enum(EFFORTS).default('default'),
   /** how superpowers should run the implementation plan: Claude decides, subagent-driven, or inline */
   subagents: z.enum(SUBAGENT_MODES).default('auto'),

@@ -76,3 +76,14 @@ describe('Ask the Assistant about a project (DISP-84)', () => {
     expect(html).not.toContain('role="status"');
   });
 });
+
+describe('Assistant chat: the model picker (DISP-298)', () => {
+  it("shows the chat's model, with the start batch dialog's choices (Default is the chat's own Haiku)", () => {
+    const qc = new QueryClient();
+    qc.setQueryData(['assistant-model'], { model: 'fable' });
+    const html = renderPage(createElement(A.EmptyChat, { projects: [] }), { qc });
+    const picker = html.match(/<select[^>]*aria-label="Model"[^>]*>(.*?)<\/select>/)![1];
+    expect([...picker.matchAll(/<option[^>]*>(.*?)<\/option>/g)].map((m) => m[1])).toEqual(['Haiku', 'Opus', 'Sonnet', 'Fable']);
+    expect(picker).toMatch(/<option value="fable" selected="">Fable<\/option>/);
+  });
+});

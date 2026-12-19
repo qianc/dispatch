@@ -462,6 +462,7 @@ export class ServerLink {
       // it closed during the fetch (idle close, crash): the message starts it again, unless the server closed it
       if (this.runners.get(id) !== live) return this.dropped.has(live) ? undefined : this.launch(spec, text, false, turnId);
       take(turnId);
+      live.setChatModel?.(spec.chat_model);
       return live.push(text);
     }
     const waiting = this.starting.get(id);

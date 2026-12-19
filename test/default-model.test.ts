@@ -46,7 +46,7 @@ describe('the server default model', () => {
     const a = await batch();
     expect(s.ctx.store.session(a.id)!.options).toMatchObject({ model: 'default', effort: 'default' });
     expect(specOf(a.id).options).toMatchObject({ model: 'opus', effort: 'medium' });
-    expect(specOf((await batch({ model: 'haiku', effort: 'high' })).id).options).toMatchObject({ model: 'haiku', effort: 'high' });
+    expect(specOf((await batch({ model: 'sonnet', effort: 'high' })).id).options).toMatchObject({ model: 'sonnet', effort: 'high' });
     // a change of the setting applies to the next turn of a session on 'default'
     await s.call('PUT', '/settings/model', { model: 'fable', effort: 'low' });
     expect(specOf(a.id).options).toMatchObject({ model: 'fable', effort: 'low' });
@@ -58,6 +58,26 @@ describe('the server default model', () => {
     const done = await waitFor(() => s.ctx.store.session(b.id)?.run_model, 'the run model');
     expect(done).toBe('fake-opus');
     expect((await s.call('GET', `/sessions/${b.id}`)).data.session.run_model).toBe('fake-opus');
+  });
+
+  it('the Assistant chat answers on the model its owner picks, kept for the next message and chat (DISP-298)', async () => {
+    expect((await s.call('GET', '/assistant/model')).data).toEqual({ model: 'default' });
+    const chat = (await s.call('POST', '/assistant/messages', { text: 'hi' })).data as { id: number };
+    // 'default': the worker's own chat model, so the spec names none
+    expect(specOf(chat.id).chat_model).toBeUndefined();
+    expect((await s.call('PUT', '/assistant/model', { model: 'haiku' })).status).toBe(400);
+    expect((await s.call('PUT', '/assistant/model', { model: 'fable' })).data).toEqual({ model: 'fable' });
+    expect((await s.call('GET', '/assistant/model')).data).toEqual({ model: 'fable' });
+    expect(specOf(chat.id).chat_model).toBe('fable');
+    await s.call('POST', '/assistant/new');
+    const next = (await s.call('POST', '/assistant/messages', { text: 'again' })).data as { id: number };
+    expect(specOf(next.id).chat_model).toBe('fable');
+    await s.call('POST', '/assistant/new');
+  });
+
+  it("Fable runs as Fable (DISP-297); a Haiku saved before Fable took its place starts on the server's model", async () => {
+    expect(specOf((await batch({ model: 'fable' })).id).options).toMatchObject({ model: 'fable' });
+    expect(specOf((await batch({ model: 'haiku' } as unknown as Partial<RunOptions>)).id).options).toMatchObject({ model: 'opus' });
   });
 });
 
