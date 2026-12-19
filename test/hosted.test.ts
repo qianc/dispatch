@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -214,6 +214,13 @@ describe('hosted repos on the server', () => {
     await h.importFrom(r, src, {});
     expect((await h.readFile(r, 'x.txt')).toString()).toBe('x\n');
     expect(git(h.dir(r), 'symbolic-ref', 'HEAD')).toBe('refs/heads/trunk');
+  });
+
+  it('reads an import URL that starts with - as a URL, not a git option (DISP-300)', async () => {
+    const marker = join(mkdtempSync(join(tmpdir(), 'dsp-inj-')), 'ran');
+    const h = new HostedGit(mkdtempSync(join(tmpdir(), 'dsp-hd-')));
+    await expect(h.importFrom(repo(5), `--upload-pack=touch ${marker};`, {})).rejects.toThrow("repository '--upload-pack=");
+    expect(existsSync(marker)).toBe(false);
   });
 });
 

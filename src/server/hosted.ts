@@ -174,7 +174,7 @@ export class HostedGit {
     if (this.exists(repo)) throw new Error(`Hosted repo ${dir} already exists`);
     await mkdir(this.root, { recursive: true });
     try {
-      await must(null, ['clone', '--quiet', '--bare', url, dir], env);
+      await must(null, ['clone', '--quiet', '--bare', '--', url, dir], env);
       const branch = defaultBranch ?? ((await git(dir, ['symbolic-ref', '--short', 'HEAD'])).out.trim() || 'main');
       await this.configure(dir, branch);
       await this.ensureSafe(repo);
