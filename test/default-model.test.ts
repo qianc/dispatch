@@ -46,7 +46,7 @@ describe('the server default model', () => {
     const a = await batch();
     expect(s.ctx.store.session(a.id)!.options).toMatchObject({ model: 'default', effort: 'default' });
     expect(specOf(a.id).options).toMatchObject({ model: 'opus', effort: 'medium' });
-    expect(specOf((await batch({ model: 'haiku', effort: 'high' })).id).options).toMatchObject({ model: 'haiku', effort: 'high' });
+    expect(specOf((await batch({ model: 'sonnet', effort: 'high' })).id).options).toMatchObject({ model: 'sonnet', effort: 'high' });
     // a change of the setting applies to the next turn of a session on 'default'
     await s.call('PUT', '/settings/model', { model: 'fable', effort: 'low' });
     expect(specOf(a.id).options).toMatchObject({ model: 'fable', effort: 'low' });
@@ -58,6 +58,11 @@ describe('the server default model', () => {
     const done = await waitFor(() => s.ctx.store.session(b.id)?.run_model, 'the run model');
     expect(done).toBe('fake-opus');
     expect((await s.call('GET', `/sessions/${b.id}`)).data.session.run_model).toBe('fake-opus');
+  });
+
+  it("Fable runs as Fable (DISP-297); a Haiku saved before Fable took its place starts on the server's model", async () => {
+    expect(specOf((await batch({ model: 'fable' })).id).options).toMatchObject({ model: 'fable' });
+    expect(specOf((await batch({ model: 'haiku' } as unknown as Partial<RunOptions>)).id).options).toMatchObject({ model: 'opus' });
   });
 });
 

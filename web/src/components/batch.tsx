@@ -8,7 +8,7 @@ import { useWorkers } from '../workers.ts';
 import { defaultHint, modelName, useModelDefaults } from '../models.ts';
 
 const LABELS = {
-  model: { default: 'Default', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' },
+  model: { default: 'Default', opus: 'Opus', sonnet: 'Sonnet', fable: 'Fable' },
   // the orchestrator itself: never Haiku
   orchestratorModel: { default: 'Default', fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet' },
   effort: { default: 'Default', low: 'Low', medium: 'Med', high: 'High', xhigh: 'XHigh', max: 'Max' },
@@ -221,7 +221,8 @@ export function pickWorker(able: number[] | null, preferred: (number | null | un
 export function runOptionsSummary(o: SessionOptions, runModel?: string | null): string[] {
   const out: string[] = [];
   if (runModel) out.push(modelName(runModel));
-  else if (o.model !== 'default') out.push({ ...LABELS.model, ...LABELS.orchestratorModel }[o.model]);
+  // modelName, not the picker's labels: an old session's Haiku is no choice now, but still named
+  else if (o.model !== 'default') out.push(modelName(o.model));
   if (o.effort !== 'default') out.push(`effort ${o.effort}`);
   if (o.subagents !== 'auto') out.push(LABELS.subagents[o.subagents].toLowerCase());
   if (o.start === 'after') out.push('after running ones');
