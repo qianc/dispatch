@@ -133,12 +133,18 @@ const MAX_TRACKED = 10_000;
  */
 export class LoginLimiter {
   private failures = new Map<string, { n: number; last: number }>();
+  private free: number;
+
+  /** `free`: failures an address may have before it waits */
+  constructor(free = FREE_FAILURES) {
+    this.free = free;
+  }
 
   /** Seconds this address must still wait, or 0. */
   wait(ip: string, at = Date.now()): number {
     const f = this.failures.get(ip);
-    if (!f || f.n < FREE_FAILURES) return 0;
-    const until = f.last + Math.min(MAX_WAIT_MS, FIRST_WAIT_MS * 2 ** (f.n - FREE_FAILURES));
+    if (!f || f.n < this.free) return 0;
+    const until = f.last + Math.min(MAX_WAIT_MS, FIRST_WAIT_MS * 2 ** (f.n - this.free));
     return until > at ? Math.ceil((until - at) / 1000) : 0;
   }
 

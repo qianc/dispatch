@@ -18,6 +18,7 @@ import { Access, ROUTE_ACCESS, fromOwnOrigin, type Principal } from './access.ts
 import { Devices } from './devices.ts';
 import { OAuth } from './oauth.ts';
 import { mcpRoutes } from './mcp.ts';
+import { BadTokens, registerRateLimit } from './rateLimit.ts';
 import { GitHub } from './github.ts';
 import { Notifier } from './notify.ts';
 import { SessionError, Sessions } from './sessions.ts';
@@ -255,6 +256,9 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   });
   await app.register(cookie);
   await app.register(websocket);
+  // a cap per client on every route, and a wait after too many bad tokens (DISP-305)
+  await registerRateLimit(app, cfg.trustedProxies);
+  const badTokens = new BadTokens(cfg.trustedProxies);
 
   // Every response: never shown in a frame (the consent page /authorize would be a clickjacking
   // target), no MIME sniffing, no referrer to other sites. The app's page also gets the full policy.
@@ -305,7 +309,9 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
       if (!fromOwnOrigin(req)) return reply.status(403).send({ error: 'This request came from another site. Open Dispatch itself.' });
       return;
     }
+    if (badTokens.refused(req, reply)) return reply;
     const who = access.principal(req);
+    badTokens.checked(req, !!who);
     if (!who) return reply.status(401).send({ error: 'Not signed in' });
     // a browser session changes things only from Dispatch's own pages, not from another site that sends the cookie along
     if (who.kind === 'user' && !fromOwnOrigin(req)) return reply.status(403).send({ error: 'This request came from another site. Open Dispatch itself.' });
@@ -349,7 +355,7 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   // MCP for Claude on other machines: OAuth (/authorize, /token, …) and the tracker tools at /mcp
   const oauth = new OAuth(cfg, db, access);
   oauth.routes(app, users);
-  mcpRoutes(app, { store, bus, attachments, oauth, publicUrl: cfg.publicUrl, rules: assistant.rules });
+  mcpRoutes(app, { store, bus, attachments, oauth, badTokens, publicUrl: cfg.publicUrl, rules: assistant.rules });
 
   app.get('/worker', { websocket: true }, (socket, req) => {
     // a worker's own token (dsw_…), or the server's WORKER_TOKEN for the legacy worker
