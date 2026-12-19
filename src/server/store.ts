@@ -793,6 +793,13 @@ export class Store {
       ? this.db.all('SELECT * FROM schedules ORDER BY id')
       : this.db.all('SELECT * FROM schedules WHERE project_id = ? ORDER BY at_time, id', projectId)).map((r) => this.toSchedule(r));
   }
+  /** A project's schedules, and those of other projects whose run covers one of its repos (DISP-296). */
+  schedulesCovering(projectId: number): Schedule[] {
+    return this.db.all(
+      `SELECT * FROM schedules s WHERE s.project_id = ? OR EXISTS (SELECT 1 FROM json_each(s.repo_ids) j JOIN repos r ON r.id = j.value WHERE r.project_id = ?) ORDER BY s.at_time, s.id`,
+      projectId, projectId,
+    ).map((r) => this.toSchedule(r));
+  }
   schedule(id: number): Schedule | undefined {
     const r = this.db.get('SELECT * FROM schedules WHERE id = ?', id);
     return r && this.toSchedule(r);
@@ -815,6 +822,10 @@ export class Store {
     }
     this.db.run(`UPDATE schedules SET ${sets.join(', ')} WHERE id = ?`, ...params, id);
     return this.schedule(id)!;
+  }
+  /** The planner sessions a schedule started from session `fromId` on: its last run, in every project it reached (DISP-296). */
+  scheduleRunsFrom(scheduleId: number, fromId: number): Session[] {
+    return this.db.all(`${SESSION_SELECT} WHERE s.schedule_id = ? AND s.kind = 'planner' AND s.id >= ? ORDER BY s.id`, scheduleId, fromId).map((r) => this.toSession(r));
   }
   deleteSchedule(id: number) {
     this.db.run('DELETE FROM schedules WHERE id = ?', id);

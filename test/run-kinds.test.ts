@@ -34,7 +34,8 @@ describe('run kinds', () => {
     const bad = await t.s.call('POST', '/projects/PP/schedules', { name: 'x', at_time: '06:00', run_kind: 'nope' });
     expect(bad.status).toBe(400);
     expect(bad.data.error).toMatch(/Kinds: .*github-review/);
-    expect((await t.s.call('GET', '/run-kinds')).data).toEqual(expect.arrayContaining([{ id: 'audit', title: 'Audit' }]));
+    // the form shows each kind's brief, so the owner knows what the scope adds to
+    expect((await t.s.call('GET', '/run-kinds')).data).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'github-review', brief: expect.stringContaining('failed GitHub Actions runs') })]));
     await t.s.app.close();
   });
 
@@ -53,6 +54,13 @@ describe('run kinds', () => {
     expect(text).toContain('Security only.');
     expect(text).toContain('## Your brief');
     expect(text).toContain('merge_pr');
+    expect(text).toMatch(/the scope wins/);
+    // each session names its repos and the schedule's project; the schedule lists every session of its last run
+    expect(runs.find((x) => x.project_key === 'QQ')!.initial_prompt).toMatch(/a schedule of PP\).*me\/lib/);
+    const view = (await t.s.call('GET', '/projects/PP/schedules')).data[0];
+    expect(view.last_runs.map((r: { project_key: string }) => r.project_key)).toEqual(['PP', 'QQ']);
+    // QQ's own list shows the run of PP that covers its repo
+    expect((await t.s.call('GET', '/projects/QQ/schedules')).data).toEqual([expect.objectContaining({ id: sc.id, project_key: 'PP' })]);
     expect(tools(true)).toEqual(expect.arrayContaining(['github_findings', 'merge_pr', 'report_findings', 'propose_batch', 'create_item']));
     expect(tools(false)).not.toContain('merge_pr');
     expect((await t.s.call('POST', `/schedules/${sc.id}/run`)).status).toBe(409);

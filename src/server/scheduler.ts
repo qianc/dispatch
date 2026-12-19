@@ -95,9 +95,13 @@ export function scheduleView(store: Store, s: Schedule) {
   const last = s.last_session_id ? store.session(s.last_session_id) : undefined;
   return {
     ...s,
+    /** the project it belongs to: another one's, for a run that covers this project's repos */
+    project_key: store.project(s.project_id)?.key ?? '',
     time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     next_run: s.enabled ? nextSlot(s, new Date())?.toISOString() ?? null : null,
     last_session: last ? { id: last.id, status: last.status, title: last.title, last_text: last.last_text, created_at: last.created_at } : null,
+    // a run kind starts a session per project: all of the last run's, so the ones in other projects are found too
+    last_runs: s.run_kind && last ? store.scheduleRunsFrom(s.id, last.id).map((x) => ({ id: x.id, project_key: x.project_key, status: x.status, last_text: x.last_text })) : [],
   };
 }
 

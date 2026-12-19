@@ -18,12 +18,13 @@ export function scheduleRoutes(app: FastifyInstance, { store, bus, scheduler, us
   const changed = (s: Schedule) => bus.emit({ t: 'project', key: store.project(s.project_id)!.key });
 
   // the kinds a schedule may run instead of the batch planner (DISP-296)
-  app.get('/api/run-kinds', async () => runKinds().map(({ id, title }) => ({ id, title })));
+  app.get('/api/run-kinds', async () => runKinds());
 
   app.get('/api/projects/:key/schedules', async (req) => {
     const p = store.projectByKey(String((req.params as { key: string }).key));
     if (!p) throw notFound('Project');
-    return store.schedules(p.id).map(view);
+    // also the runs of other projects that cover its repos, so a project shows every run that reaches it
+    return store.schedulesCovering(p.id).map(view);
   });
 
   app.post('/api/projects/:key/schedules', async (req) => {
