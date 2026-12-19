@@ -1430,8 +1430,38 @@ export class GitHub {
       // never the secret itself: what kind it is and where to see it on GitHub
       secret_scanning: secrets.map((a) => ({ number: a.number, url: a.html_url, type: a.secret_type_display_name ?? a.secret_type, created_at: a.created_at })),
       failed_runs,
+      // from the PR sync (DISP-111): Dependabot's and stale PRs (DISP-294)
+      open_prs: this.store.prs({ repo_id: repo.id, open_only: true }).filter((p) => p.number > 0).map((p) => ({
+        number: p.number, title: p.title, url: p.url, author: p.author, draft: p.draft, checks: p.ci_state, mergeable: p.mergeable,
+        days_since_update: p.gh_updated_at ? Math.floor((Date.now() - Date.parse(p.gh_updated_at)) / 86_400_000) : null, dispatch_session: p.session_id,
+      })),
       not_read,
     };
+  }
+
+  /**
+   * A run merges a dependency bot's PR (DISP-294): read again now, it must be a bot's open, ready
+   * PR, not one of Dispatch's sessions, with every check passed and nothing in the way. It is
+   * merged on GitHub as the run's starter, at the commit that was checked. A refusal says why.
+   */
+  async mergeBotPr(s: Session, repo: Repo, number: number): Promise<PullRequest> {
+    const t = this.mustTarget(repo);
+    const octo = this.client(s, repo, 'read');
+    const p = (await octo.pulls.get({ ...t, pull_number: number })).data as GhPull;
+    const row = this.store.prByNumber(repo.id, number);
+    if (row?.session_id) throw new Error(`#${number} is the pull request of Dispatch session #${row.session_id}: it merges with its session.`);
+    const ci = await this.checkRunsWith(octo, repo, p.head.sha).then(ciStateOf);
+    const pr = this.recordUnlinked(repo, p, ci);
+    const login = p.user?.login ?? '';
+    const why = pr.state !== 'open' ? `it is ${pr.state}`
+      : !login.endsWith('[bot]') ? `it is by ${login || 'an unknown author'}, not a dependency bot`
+      : p.draft ? 'it is a draft'
+      : ci !== 'success' ? `its checks are ${ci === 'none' ? 'missing' : ci}`
+      : p.mergeable === false ? 'it cannot be merged (conflicts)' : null;
+    if (why) throw new Error(`Not merged: ${why}. File it for the owner instead.`);
+    const res = await this.merge(pr.id, 'github', 'squash', { user: s.started_by, name: s.started_by ?? 'Dispatch' }, p.head.sha);
+    if (!res.ok) throw new Error(`Not merged: ${res.output || 'the merge failed'}`);
+    return res.pr;
   }
 }
 

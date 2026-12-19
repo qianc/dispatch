@@ -178,7 +178,9 @@ export function plannerPrompt(spec: StartSpec, context: { label: string; text: s
     `Effort scale (index): ${spec.effort_scale.map((l, i) => `${i}=${l}`).join(', ')}.`,
     '',
   ];
-  if (spec.schedule) {
+  if (spec.run && spec.schedule) {
+    lines.push(...runJob(spec.run, spec.schedule));
+  } else if (spec.schedule) {
     lines.push(...scheduledJob(spec.schedule, !!spec.agents_edit_items), ...neighbourLine(spec.neighbours));
   } else if (spec.github_check) {
     lines.push(...githubCheckJob());
@@ -310,6 +312,31 @@ function githubCheckJob(): string[] {
     '4. Call `propose_batch` once with the filed items (and open items you found that cover a finding) as item_ids, title "Fix GitHub findings", and a prompt that says the diagnosis is in each item\'s description and that the fix is done when the alert closes or the run passes. The owner ticks on the card which ones to start; you never start work yourself.',
     '5. End with a short list: each finding or failed run, one line of diagnosis, its link, and the item key (new or existing), or why you left it out (not a real problem, a duplicate). Say what `not_read` lists, so the owner knows what was not checked.',
     'If GitHub reports nothing, say so in one line and propose nothing.',
+  ];
+}
+
+/** A run (DISP-296): the frame every run kind shares, then the kind's brief and the owner's scope. */
+function runJob(r: NonNullable<StartSpec['run']>, s: NonNullable<StartSpec['schedule']>): string[] {
+  const n = s.max_batches;
+  return [
+    `## Your job: the run "${s.name}" (${r.title})`,
+    'Nobody is watching: do not ask questions, decide yourself. The owner reads what you did later, in the session list.',
+    `The repos of this run: ${r.repos.join(', ') || '(none)'}. Look only at these.`,
+    '',
+    'The scope of this run, from the owner:',
+    '',
+    s.scope_md.trim() || '(no scope given: what your brief says)',
+    '',
+    'What you do yourself is marked as handled by the run, so the owner sees it needs little of them:',
+    `- \`merge_pr\` merges a dependency bot's pull request whose checks pass, and files the merge as a done item. ${r.auto_merge ? "This run's settings allow merging." : "This run's settings do not allow merging: do not call it."}`,
+    `- \`propose_batch\` starts a batch at once, with this run's options (auto-merge, check level); its items are marked as handled by the run. You may start at most ${n} batch${n === 1 ? '' : 'es'} in this run.`,
+    'What needs the owner\'s decision is a normal item: file it with `create_item`, with what you found, the evidence and what you recommend.',
+    '`report_findings` shows the owner a report to pick work from.',
+    'Do only what your brief asks for. End with a short summary: it is the result of this run.',
+    '',
+    '## Your brief',
+    '',
+    r.brief,
   ];
 }
 

@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { crossProjectSummary, type Proposal, type ProposedItem, type Question, type SessionEventBody } from '../../../src/shared/types.ts';
+import { crossProjectSummary, type Proposal, type ProposedItem, type Question, type ReportFinding, type SessionEventBody } from '../../../src/shared/types.ts';
 import { api, type Item, type PendingInput, type Project, type Session, type SessionEvent } from '../api.ts';
 import { dispatchEvents, shownAnswer } from '../orchestration.ts';
 import { Button, Chip, ErrorText, ITEM_STATUS_LABEL, ImportanceIcon, Md, cx, inputCls } from './ui.tsx';
@@ -385,6 +385,30 @@ function ProposedItemRow({ item, project, on, toggle }: { item: ProposedItem; pr
   );
 }
 
+const SEVERITY_TONE = { critical: 'bad', high: 'bad', medium: 'wait', low: 'neutral' } as const;
+
+/** A finding of a run's report (DISP-295): tick it to make it an item; its action shows, its evidence folds out. */
+function ReportFindingRow({ item, finding, project, on, toggle }: { item: ProposedItem; finding: ReportFinding; project: Project; on: boolean; toggle: () => void }) {
+  return (
+    <div className="py-1.5 border-b border-line last:border-b-0">
+      <button type="button" onClick={toggle} aria-pressed={on} className="w-full flex items-start gap-2 text-left">
+        <span className={cx('mt-0.5 size-4 rounded border shrink-0', on ? 'bg-accent-strong border-accent-strong' : 'border-line')} />
+        <span className="flex-1 min-w-0">
+          <span className="block text-[14px] [overflow-wrap:anywhere]">{item.title}</span>
+          <span className="block text-[12px] text-muted">{finding.repo}</span>
+        </span>
+        <Chip tone={SEVERITY_TONE[finding.severity]}>{finding.severity}</Chip>
+        {effortLabel(project, item.effort) && <Chip>{effortLabel(project, item.effort)}</Chip>}
+      </button>
+      <div className="ml-6 mt-1 text-[13px]"><Md>{finding.action_md}</Md></div>
+      <details className="ml-6 mt-1 text-[13px]">
+        <summary className="text-muted cursor-pointer">Evidence</summary>
+        <div className="mt-1 rounded-lg bg-raised p-2"><Md>{finding.evidence_md}</Md></div>
+      </details>
+    </div>
+  );
+}
+
 /** Assistant proposals name their project; others belong to the session's project. */
 /** The Assistant proposes an orchestration: the goal (which the owner may edit) and the projects it may work in. */
 export function OrchestrationProposalCard({ eventId, done, proposal, session, readOnly }: { eventId: number; done: string | null; proposal: Extract<Proposal, { type: 'orchestration' }>; session: Pick<Session, 'id'>; readOnly: boolean }) {
@@ -554,6 +578,9 @@ function ProposalCard({ eventId, done, proposal, session, project, readOnly }: {
     title, item_ids: usable, new_items: newItems.filter((_, i) => pickedNew.has(i)), prompt, force_plan: forcePlan, options: sent,
   });
   const createItems = () => create.mutate({ items: newItems.filter((_, i) => pickedNew.has(i)), source_id: proposal.type === 'items' ? proposal.source_id : null });
+  const report = proposal.type === 'items' ? proposal.report : undefined;
+  // a report's ticked findings as a batch of new items, with the project's usual run options
+  const startReport = () => start.mutate({ title: report!.title, item_ids: [], new_items: newItems.filter((_, i) => pickedNew.has(i)), prompt: '', force_plan: false, options: sent });
 
   const toggle = <T,>(set: Set<T>, v: T, apply: (s: Set<T>) => void) => {
     const n = new Set(set);
@@ -569,8 +596,9 @@ function ProposalCard({ eventId, done, proposal, session, project, readOnly }: {
   return (
     <div className={cx('rounded-xl border border-accent/50 bg-panel shadow-sm p-3', replaced && 'opacity-60')}>
       <div className="text-[12px] font-semibold uppercase tracking-wide text-accent mb-2">
-        {proposal.type === 'batch' ? 'Proposed batch' : 'Proposed items'}{session.kind === 'assistant' && ` · ${project.name}`}
+        {proposal.type === 'batch' ? 'Proposed batch' : report ? `Report · ${report.title}` : 'Proposed items'}{session.kind === 'assistant' && ` · ${project.name}`}
       </div>
+      {report?.summary_md && <div className="text-[14px] mb-2"><Md>{report.summary_md}</Md></div>}
       {proposal.type === 'batch' && (
         <input className={cx(inputCls, 'mb-2 font-medium')} value={title} onChange={(e) => setTitle(e.target.value)} disabled={locked} aria-label="Batch title" />
       )}
@@ -593,8 +621,9 @@ function ProposalCard({ eventId, done, proposal, session, project, readOnly }: {
         <p className="mt-1 text-[13px] text-muted">Every item on this card is already closed or in progress elsewhere. There is nothing left to start.</p>
       )}
       {newItems.length > 0 && proposal.type === 'batch' && <div className="text-[12px] text-muted mt-2">New items</div>}
-      {newItems.map((it, i) => (
-        <ProposedItemRow key={i} item={it} project={project} on={pickedNew.has(i)} toggle={() => !locked && toggle(pickedNew, i, setPickedNew)} />
+      {newItems.map((it, i) => (report?.findings[i]
+        ? <ReportFindingRow key={i} item={it} finding={report.findings[i]} project={project} on={pickedNew.has(i)} toggle={() => !locked && toggle(pickedNew, i, setPickedNew)} />
+        : <ProposedItemRow key={i} item={it} project={project} on={pickedNew.has(i)} toggle={() => !locked && toggle(pickedNew, i, setPickedNew)} />
       ))}
       {proposal.type === 'batch' && !locked && (
         <>
@@ -617,9 +646,16 @@ function ProposalCard({ eventId, done, proposal, session, project, readOnly }: {
           Start batch ({usable.length + pickedNew.size})
         </Button>
       ) : (
-        <Button variant="primary" className="w-full mt-3" disabled={create.isPending || !pickedNew.size} onClick={createItems}>
-          Create {pickedNew.size} items
-        </Button>
+        <div className="flex gap-2 mt-3">
+          <Button variant="primary" className="flex-1" disabled={create.isPending || start.isPending || !pickedNew.size} onClick={createItems}>
+            Create {pickedNew.size} items
+          </Button>
+          {report && (
+            <Button className="flex-1" disabled={create.isPending || start.isPending || !pickedNew.size} onClick={startReport}>
+              Start a batch ({pickedNew.size})
+            </Button>
+          )}
+        </div>
       )}
       <ErrorText error={start.error ?? create.error} />
     </div>

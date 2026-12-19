@@ -35,6 +35,14 @@ export const icons = {
       <path d="M12 6v6l4 2" />
     </>
   ),
+  /** robot (Lucide "bot"): handled by a run on its own (DISP-294): little for the owner to do */
+  auto: (
+    <>
+      <path d="M12 8V4H8" />
+      <rect width="16" height="12" x="4" y="8" rx="2" />
+      <path d="M2 14h2M20 14h2M15 13v2M9 13v2" />
+    </>
+  ),
   /** padlock: a disabled (read-only) project */
   lock: (
     <>

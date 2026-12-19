@@ -145,6 +145,7 @@ function toItem(r: Row): Item {
     created_at: String(r.created_at),
     updated_at: String(r.updated_at),
     done_at: r.done_at == null ? null : String(r.done_at),
+    auto_handled: bool(r.auto_handled),
   };
 }
 
@@ -482,6 +483,10 @@ export class Store {
     );
     return this.item(id)!;
   }
+  /** Items a run acted on by itself (DISP-294). */
+  markAutoHandled(ids: number[]) {
+    for (const id of ids) this.db.run('UPDATE items SET auto_handled = 1 WHERE id = ?', id);
+  }
   /** Tags and modules used in a project, most used first — suggestions for the item form. */
   facets(projectId: number): { tags: { name: string; count: number }[]; modules: { name: string; count: number }[] } {
     const count = (col: 'labels' | 'modules') =>
@@ -612,6 +617,9 @@ export class Store {
       about_session: numOrNull(r.about_session),
       github_check: bool(r.github_check),
       orchestrator_id: numOrNull(r.orchestrator_id),
+      run_kind: (r.run_kind as string | null) ?? null,
+      run_repo_ids: json<number[] | null>(r.run_repo_ids, null),
+      auto_handled: bool(r.auto_handled),
       created_at: String(r.created_at),
       updated_at: String(r.updated_at),
       ended_at: (r.ended_at as string | null) ?? null,
@@ -688,18 +696,19 @@ export class Store {
       .map((r) => this.toSession(r));
   }
   /** `started_by`: the user who started it (null: no user); `worker_id`: the worker it runs on. */
-  createSession(s: { project_id: number | null; kind: SessionKind; title: string; status: SessionStatus; force_plan: boolean; branch: string | null; initial_prompt: string; source_id: number | null; item_ids: number[]; options?: SessionOptions; claude_account?: string | null; worker_id: number; started_by: string | null; moved_from?: number | null; release?: ReleaseInfo | null; schedule_id?: number | null; retry_of?: number | null; about_session?: number | null; github_check?: boolean }): Session {
+  createSession(s: { project_id: number | null; kind: SessionKind; title: string; status: SessionStatus; force_plan: boolean; branch: string | null; initial_prompt: string; source_id: number | null; item_ids: number[]; options?: SessionOptions; claude_account?: string | null; worker_id: number; started_by: string | null; moved_from?: number | null; release?: ReleaseInfo | null; schedule_id?: number | null; retry_of?: number | null; about_session?: number | null; github_check?: boolean; run_kind?: string | null; run_repo_ids?: number[] | null; auto_handled?: boolean }): Session {
     return this.db.tx(() => {
       const { lastId } = this.db.run(
-        'INSERT INTO sessions (project_id, kind, title, status, force_plan, branch, initial_prompt, source_id, options, claude_account, worker_id, moved_from, release_info, schedule_id, started_by, retry_of, about_session, github_check) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO sessions (project_id, kind, title, status, force_plan, branch, initial_prompt, source_id, options, claude_account, worker_id, moved_from, release_info, schedule_id, started_by, retry_of, about_session, github_check, run_kind, run_repo_ids, auto_handled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         s.project_id, s.kind, s.title, s.status, s.force_plan ? 1 : 0, s.branch, s.initial_prompt, s.source_id, JSON.stringify(s.options ?? DEFAULT_RUN_OPTIONS), s.claude_account ?? null,
         s.worker_id, s.moved_from ?? null, s.release ? JSON.stringify(s.release) : null, s.schedule_id ?? null, s.started_by, s.retry_of ?? null, s.about_session ?? null, s.github_check ? 1 : 0,
+        s.run_kind ?? null, s.run_repo_ids ? JSON.stringify(s.run_repo_ids) : null, s.auto_handled ? 1 : 0,
       );
       for (const id of s.item_ids) this.db.run(SESSION_ITEM_INSERT, lastId, id);
       return this.session(lastId)!;
     });
   }
-  updateSession(id: number, patch: Partial<Pick<Session, 'status' | 'branch' | 'sdk_session_id' | 'run_model' | 'waiting_reason' | 'last_text' | 'usage' | 'title' | 'ended_at' | 'options' | 'worker_id' | 'paused' | 'pending_prompt' | 'login_needed' | 'limit_wait' | 'unclean' | 'github_login' | 'closed_at' | 'closed_reason'>>): Session {
+  updateSession(id: number, patch: Partial<Pick<Session, 'status' | 'branch' | 'sdk_session_id' | 'run_model' | 'waiting_reason' | 'last_text' | 'usage' | 'title' | 'ended_at' | 'options' | 'worker_id' | 'paused' | 'pending_prompt' | 'login_needed' | 'limit_wait' | 'unclean' | 'github_login' | 'closed_at' | 'closed_reason' | 'auto_handled'>>): Session {
     const sets: string[] = ['updated_at = ?'];
     const params: (string | number | null)[] = [now()];
     for (const [k, v] of Object.entries(patch)) {
@@ -772,6 +781,8 @@ export class Store {
       last_session_id: numOrNull(r.last_session_id),
       last_error: (r.last_error as string | null) ?? null,
       owner: (r.owner as string | null) ?? null,
+      run_kind: (r.run_kind as string | null) ?? null,
+      repo_ids: json<number[] | null>(r.repo_ids, null),
       created_at: String(r.created_at),
       updated_at: String(r.updated_at),
     };
@@ -786,10 +797,11 @@ export class Store {
     const r = this.db.get('SELECT * FROM schedules WHERE id = ?', id);
     return r && this.toSchedule(r);
   }
-  createSchedule(projectId: number, s: Pick<Schedule, 'name' | 'at_time' | 'days' | 'scope_md' | 'max_batches' | 'options' | 'enabled' | 'last_slot'> & { owner: string }): Schedule {
+  createSchedule(projectId: number, s: Pick<Schedule, 'name' | 'at_time' | 'days' | 'scope_md' | 'max_batches' | 'options' | 'enabled' | 'last_slot'> & Partial<Pick<Schedule, 'run_kind' | 'repo_ids'>> & { owner: string }): Schedule {
     const { lastId } = this.db.run(
-      'INSERT INTO schedules (project_id, name, at_time, days, scope_md, max_batches, options, enabled, last_slot, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO schedules (project_id, name, at_time, days, scope_md, max_batches, options, enabled, last_slot, owner, run_kind, repo_ids) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       projectId, s.name, s.at_time, JSON.stringify(s.days), s.scope_md, s.max_batches, JSON.stringify(s.options), s.enabled ? 1 : 0, s.last_slot, s.owner,
+      s.run_kind ?? null, s.repo_ids ? JSON.stringify(s.repo_ids) : null,
     );
     return this.schedule(lastId)!;
   }
@@ -799,7 +811,7 @@ export class Store {
     for (const [k, v] of Object.entries(patch)) {
       if (v === undefined) continue;
       sets.push(`${k} = ?`);
-      params.push(k === 'days' || k === 'options' ? JSON.stringify(v) : typeof v === 'boolean' ? (v ? 1 : 0) : (v as string | number | null));
+      params.push(k === 'days' || k === 'options' || (k === 'repo_ids' && v) ? JSON.stringify(v) : typeof v === 'boolean' ? (v ? 1 : 0) : (v as string | number | null));
     }
     this.db.run(`UPDATE schedules SET ${sets.join(', ')} WHERE id = ?`, ...params, id);
     return this.schedule(id)!;

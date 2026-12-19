@@ -112,6 +112,8 @@ function createItem(rpc: Rpc, description: string, neighbours: Neighbour[]) {
   }, call(rpc, 'create_item'));
 }
 
+const githubFindings = (rpc: Rpc) => tool('github_findings', "Read what GitHub reports for the repos: open code scanning (security and code quality), Dependabot and secret scanning alerts, the failed GitHub Actions runs on the default branch and on open pull requests (the latest run per workflow, with the end of each failed job's log), and the open pull requests (author, draft, checks, days since the last update). `not_read` names what GitHub did not give (a feature that is off, or no access).", {}, call(rpc, 'github_findings'));
+
 /** The title and description of an item: only where the project lets agents change them (DISP-93). */
 const textFields = (edit: boolean): Record<string, z.ZodType> => (edit
   ? {
@@ -151,6 +153,8 @@ const scheduleFields = () => ({
   days: z.array(z.number().int().min(0).max(6)).optional().describe('Weekdays it runs on, 0 = Sunday … 6 = Saturday; default every day'),
   scope_md: z.string().optional().describe('What the planner may pick, in prose: types, efforts, tags, modules, e.g. "Bugs of effort XS to M, and backlog items of effort XS to S. Start them without a plan."'),
   max_batches: z.number().int().min(1).max(10).optional().describe('The most batches one run may start (default 1)'),
+  run_kind: z.string().nullable().optional().describe('A run kind instead of the batch planner: "github-review" (daily GitHub review: merges safe bot PRs, starts fixes, files the rest) or "audit" (a report to pick work from); null = the batch planner. The scope then says what the run covers.'),
+  repos: z.array(z.string()).optional().describe('A run kind\'s repos, "owner/name", also of other projects (one run per project); empty = this project\'s repos'),
   options: z.object({
     model: z.string().optional(),
     effort: z.string().optional(),
@@ -497,8 +501,9 @@ const noFiles = async () => {
  * `editItems`: the project lets agents change item titles and descriptions (DISP-93).
  * `neighbours`: the projects work sessions and scheduled runs may also file items into (DISP-126).
  * `githubCheck`: a planner that reads GitHub's findings and files items for them itself (DISP-258).
+ * `run`: a scheduled run of a run kind (DISP-296): it also reads GitHub, merges bot PRs and writes a report.
  */
-export function dispatchMcp(kind: SessionKind, rpc: Rpc, readFile: (path: string) => Promise<string> = noFiles, list: ListFolder = noFiles, scheduled = false, cross?: { ownKey: string; ask: AskCrossProject }, cwd?: string, editItems = false, neighbours: Neighbour[] = [], githubCheck = false) {
+export function dispatchMcp(kind: SessionKind, rpc: Rpc, readFile: (path: string) => Promise<string> = noFiles, list: ListFolder = noFiles, scheduled = false, cross?: { ownKey: string; ask: AskCrossProject }, cwd?: string, editItems = false, neighbours: Neighbour[] = [], githubCheck = false, run = false) {
   const crossTools = cross && !scheduled && (kind === 'planner' || kind === 'discuss') ? crossProjectTools(rpc, cross.ownKey, cross.ask) : [];
   if (kind === 'assistant') return createSdkMcpServer({ name: 'dispatch', version: '1.0.0', tools: assistantTools(rpc, readFile, list, cwd, cross?.ask) });
   if (kind === 'orchestrator') return createSdkMcpServer({ name: 'dispatch', version: '1.0.0', tools: orchestratorTools(rpc, editItems) });
@@ -603,6 +608,30 @@ export function dispatchMcp(kind: SessionKind, rpc: Rpc, readFile: (path: string
       }, call(rpc, 'update_item')),
       createItem(rpc, 'File a new backlog item or bug you found. It is not started unless you put it in a batch.', neighbours),
     );
+    if (run) {
+      tools.push(
+        githubFindings(rpc),
+        tool('merge_pr', "Merge a dependency bot's pull request (Dependabot, Renovate) in a repo of this run. Dispatch reads it again and merges only a bot's open, ready pull request whose checks all passed, when this run's settings allow merging; otherwise it refuses and says why. The merge is filed as a done item.", {
+          repo: z.string().describe('"owner/name" of the repo'),
+          number: z.number().int().describe('Pull request number'),
+          reason: z.string().min(1).describe('Why it is safe to merge, e.g. "patch bump of lodash 4.17.20 → 4.17.21, checks pass"'),
+        }, call(rpc, 'merge_pr')),
+        tool('report_findings', 'Show the owner a report of your findings, as a card in this session: they tick the findings that become items, or a batch. Call it once, with every finding, most severe first.', {
+          title: z.string().describe('Short title, e.g. "Security audit of api"'),
+          summary_md: z.string().describe('A few lines: what you audited and the main points'),
+          findings: z.array(z.object({
+            title: z.string().describe('The item title it becomes, max 200 chars'),
+            repo: z.string().describe('"owner/name"'),
+            severity: z.enum(['critical', 'high', 'medium', 'low']),
+            evidence_md: z.string().describe('Where and why: file and line, a short quote, the reasoning'),
+            action_md: z.string().describe('What you suggest doing'),
+            type: itemShape.type,
+            importance: itemShape.importance,
+            effort: itemShape.effort,
+          })).min(1),
+        }, call(rpc, 'report_findings')),
+      );
+    }
   } else {
     tools.push(
       tool('propose_batch', 'Show the owner a proposed batch as a card they can edit and start. A batch = one session, one branch, one PR.', {
@@ -621,7 +650,7 @@ export function dispatchMcp(kind: SessionKind, rpc: Rpc, readFile: (path: string
     );
     if (githubCheck) {
       tools.push(
-        tool('github_findings', "Read what GitHub reports for this project's repos: open code scanning (security and code quality), Dependabot and secret scanning alerts, and the failed GitHub Actions runs on the default branch and on open pull requests (the latest run per workflow, with the end of each failed job's log). `not_read` names what GitHub did not give (a feature that is off, or no access).", {}, call(rpc, 'github_findings')),
+        githubFindings(rpc),
         createItem(rpc, 'File a tracker item for a GitHub finding, with your diagnosis and the link to the alert or run in its description. It is not started unless the owner starts it from your batch card.', []),
       );
     }

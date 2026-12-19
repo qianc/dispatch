@@ -57,6 +57,7 @@ export function Schedules({ project }: { project: ProjectSummary }) {
                 <span className="text-[13px] text-muted shrink-0">{s.at_time} {s.time_zone} · {daysLabel(s.days)}</span>
               </div>
               <div className="text-[13px] text-muted mt-0.5 truncate">
+                {s.run_kind && <>{s.run_kind} · </>}
                 {s.owner && <>{s.owner} · </>}
                 {s.enabled ? (s.next_run ? nextRun(s.next_run, s.time_zone) : '') : s.paused_by_disable ? 'Paused: project disabled' : 'Off'}
                 {s.last_error ? <span className="text-bad"> · Last run failed: {s.last_error}</span>
@@ -94,10 +95,19 @@ function ScheduleForm({ project, schedule, onDone }: { project: ProjectSummary; 
     enabled: schedule?.enabled ?? true,
   });
   const [options, setOptions] = useState<RunOptions>(schedule?.options ?? DEFAULT_RUN_OPTIONS);
+  // a run kind (DISP-296) instead of the batch planner, on repos of any project
+  const { data: kinds = [] } = useQuery({ queryKey: ['run-kinds'], queryFn: () => api.get<{ id: string; title: string }[]>('/run-kinds') });
+  const { data: projects = [] } = useQuery({ queryKey: ['projects'], queryFn: () => api.get<ProjectSummary[]>('/projects') });
+  const [runKind, setRunKind] = useState(schedule?.run_kind ?? null);
+  const ownRepos = project.repos.filter((r) => !r.local_path).map((r) => r.id);
+  const [repoIds, setRepoIds] = useState<number[]>(schedule?.repo_ids ?? ownRepos);
+  const toggleRepo = (id: number) => setRepoIds(repoIds.includes(id) ? repoIds.filter((x) => x !== id) : [...repoIds, id]);
   const refresh = () => qc.invalidateQueries({ queryKey: ['schedules', project.key] });
   const save = useMutation({
     mutationFn: () => {
-      const body = { ...f, max_batches: batchesPerRun(f.max_batches), options };
+      // this project's own repos are kept as "this project's", so a repo added later is in too
+      const own = repoIds.length === ownRepos.length && ownRepos.every((id) => repoIds.includes(id));
+      const body = { ...f, max_batches: batchesPerRun(f.max_batches), options, run_kind: runKind, repo_ids: runKind && !own ? repoIds : null };
       return schedule ? api.patch(`/schedules/${schedule.id}`, body) : api.post(`/projects/${project.key}/schedules`, body);
     },
     onSuccess: () => { refresh(); onDone(); },
@@ -111,7 +121,28 @@ function ScheduleForm({ project, schedule, onDone }: { project: ProjectSummary; 
     <form onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
       {schedule && !rights.edit && <p className="text-[13px] mb-3 rounded-lg border border-wait/40 bg-wait/5 px-3 py-2">{schedule.owner ?? 'Nobody'}'s schedule. It runs as them. Only they can change it.</p>}
       <fieldset disabled={!rights.edit} className="min-w-0">
-      <p className="text-[13px] text-muted mb-3">At this time a planner looks at the backlog within the scope and starts the batches it picks, with the options below. It asks nothing; starting nothing is fine. It never starts items on hold.</p>
+      <p className="text-[13px] text-muted mb-3">{runKind
+        ? 'At this time an agent carries out this kind of run on the repos below, one run per project. What it handles itself shows with a robot icon; what needs you becomes a normal item or a report to pick from. Switched off, it still runs with Run now.'
+        : 'At this time a planner looks at the backlog within the scope and starts the batches it picks, with the options below. It asks nothing; starting nothing is fine. It never starts items on hold.'}</p>
+      <Field label="Kind">
+        <select className={inputCls} value={runKind ?? ''} onChange={(e) => setRunKind(e.target.value || null)} aria-label="Kind">
+          <option value="">Start batches from the backlog</option>
+          {kinds.map((k) => <option key={k.id} value={k.id}>{k.title}</option>)}
+        </select>
+      </Field>
+      {runKind && (
+        <Field label="Repos" group>
+          <div className="max-h-48 overflow-y-auto rounded-lg border border-line">
+            {projects.flatMap((p) => p.repos.filter((r) => !r.local_path).map((r) => (
+              <label key={r.id} className="flex items-center gap-2 px-3 py-1.5 text-[14px] border-b border-line last:border-b-0">
+                <input type="checkbox" checked={repoIds.includes(r.id)} onChange={() => toggleRepo(r.id)} className="size-4 accent-[var(--color-accent-strong)]" />
+                <span className="text-[12px] text-muted w-12 shrink-0">{p.key}</span>
+                <span className="min-w-0 truncate">{r.github_owner}/{r.github_name}</span>
+              </label>
+            )))}
+          </div>
+        </Field>
+      )}
       <Field label="Name"><input className={inputCls} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} aria-label="Schedule name" /></Field>
       <Field label="Time" hint={timeZone ? `The server's time zone: ${timeZone}.` : "The server's local time."}>
         {/* DISP-41: mobile browsers give native time inputs a min intrinsic width that w-full alone does not cap */}
@@ -127,7 +158,7 @@ function ScheduleForm({ project, schedule, onDone }: { project: ProjectSummary; 
           ))}
         </div>
       </Field>
-      <Field label="Scope" hint="What the planner may pick, in your words: modules, tags, kinds of work, or a task such as triaging new bugs.">
+      <Field label="Scope" hint={runKind ? 'What this run covers, in your words, e.g. "security only" for an audit.' : 'What the planner may pick, in your words: modules, tags, kinds of work, or a task such as triaging new bugs.'}>
         <textarea className={cx(inputCls, 'min-h-24')} value={f.scope_md} onChange={(e) => setF({ ...f, scope_md: e.target.value })} placeholder="e.g. Bugs in the ui module, small effort only. Triage new bugs first." aria-label="Scope" />
       </Field>
       <Field label="Most batches per run">
@@ -143,7 +174,7 @@ function ScheduleForm({ project, schedule, onDone }: { project: ProjectSummary; 
       </label>
       </fieldset>
       <ErrorText error={save.error ?? run.error ?? remove.error ?? switchOff.error} />
-      {rights.edit && <Button variant="primary" className="w-full" disabled={!f.name.trim() || !f.days.length || save.isPending}>{schedule ? 'Save' : 'Add schedule'}</Button>}
+      {rights.edit && <Button variant="primary" className="w-full" disabled={!f.name.trim() || !f.days.length || (!!runKind && !repoIds.length) || save.isPending}>{schedule ? 'Save' : 'Add schedule'}</Button>}
       {!rights.edit && rights.toggle && <Button type="button" className="w-full" disabled={switchOff.isPending} onClick={() => switchOff.mutate()}>Switch off</Button>}
       {schedule && (
         <>
