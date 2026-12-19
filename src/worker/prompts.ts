@@ -332,7 +332,7 @@ function runJob(r: NonNullable<StartSpec['run']>, s: NonNullable<StartSpec['sche
     `- \`propose_batch\` starts a batch at once, with this run's options (auto-merge, check level); its items are marked as handled by the run. You may start at most ${n} batch${n === 1 ? '' : 'es'} in this run.`,
     'What needs the owner\'s decision is a normal item: file it with `create_item`, with what you found, the evidence and what you recommend.',
     '`report_findings` shows the owner a report to pick work from.',
-    'Do only what your brief asks for. End with a short summary: it is the result of this run.',
+    "Do only what your brief asks for. Where the owner's scope differs from your brief (it asks for more, or for less), the scope wins, within the tools and settings above. End with a short summary: it is the result of this run.",
     '',
     '## Your brief',
     '',

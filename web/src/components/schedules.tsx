@@ -2,11 +2,11 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { DEFAULT_RUN_OPTIONS, type RunOptions } from '../../../src/shared/types.ts';
+import { DEFAULT_RUN_OPTIONS, type RunKind, type RunOptions } from '../../../src/shared/types.ts';
 import { api, type Me, type ProjectSummary, type ScheduleView, type Session } from '../api.ts';
 import { scheduleRights } from '../access.ts';
 import { RunOptionsFields, runOptionsSummary } from './batch.tsx';
-import { Button, Card, ErrorText, Field, Section, SessionStatusChip, Sheet, cx, inputCls } from './ui.tsx';
+import { Button, Card, ErrorText, Field, Md, Section, SessionStatusChip, Sheet, cx, inputCls } from './ui.tsx';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 /** Monday first, as the owner reads a week */
@@ -57,10 +57,12 @@ export function Schedules({ project }: { project: ProjectSummary }) {
                 <span className="text-[13px] text-muted shrink-0">{s.at_time} {s.time_zone} · {daysLabel(s.days)}</span>
               </div>
               <div className="text-[13px] text-muted mt-0.5 truncate">
+                {s.project_id !== project.id && <>from {s.project_key} · </>}
                 {s.run_kind && <>{s.run_kind} · </>}
                 {s.owner && <>{s.owner} · </>}
                 {s.enabled ? (s.next_run ? nextRun(s.next_run, s.time_zone) : '') : s.paused_by_disable ? 'Paused: project disabled' : 'Off'}
                 {s.last_error ? <span className="text-bad"> · Last run failed: {s.last_error}</span>
+                  : s.last_runs.length > 1 ? <> · Last run: {s.last_runs.map((r) => r.project_key).join(', ')}</>
                   : s.last_session ? <> · Last: {s.last_session.last_text ?? s.last_session.status}</> : null}
               </div>
             </button>
@@ -96,10 +98,12 @@ function ScheduleForm({ project, schedule, onDone }: { project: ProjectSummary; 
   });
   const [options, setOptions] = useState<RunOptions>(schedule?.options ?? DEFAULT_RUN_OPTIONS);
   // a run kind (DISP-296) instead of the batch planner, on repos of any project
-  const { data: kinds = [] } = useQuery({ queryKey: ['run-kinds'], queryFn: () => api.get<{ id: string; title: string }[]>('/run-kinds') });
+  const { data: kinds = [] } = useQuery({ queryKey: ['run-kinds'], queryFn: () => api.get<RunKind[]>('/run-kinds') });
   const { data: projects = [] } = useQuery({ queryKey: ['projects'], queryFn: () => api.get<ProjectSummary[]>('/projects') });
   const [runKind, setRunKind] = useState(schedule?.run_kind ?? null);
-  const ownRepos = project.repos.filter((r) => !r.local_path).map((r) => r.id);
+  // a schedule of another project, shown here as its run covers this project's repos: its own project's repos are "own"
+  const home = projects.find((p) => p.id === schedule?.project_id) ?? project;
+  const ownRepos = home.repos.filter((r) => !r.local_path).map((r) => r.id);
   const [repoIds, setRepoIds] = useState<number[]>(schedule?.repo_ids ?? ownRepos);
   const toggleRepo = (id: number) => setRepoIds(repoIds.includes(id) ? repoIds.filter((x) => x !== id) : [...repoIds, id]);
   const refresh = () => qc.invalidateQueries({ queryKey: ['schedules', project.key] });
@@ -130,6 +134,13 @@ function ScheduleForm({ project, schedule, onDone }: { project: ProjectSummary; 
           {kinds.map((k) => <option key={k.id} value={k.id}>{k.title}</option>)}
         </select>
       </Field>
+      {runKind && kinds.find((k) => k.id === runKind) && (
+        <details className="mb-3 rounded-lg border border-line px-3 py-2">
+          <summary className="text-[14px] cursor-pointer">What this run does (its brief)</summary>
+          <div className="mt-2 text-[13px]"><Md>{kinds.find((k) => k.id === runKind)!.brief}</Md></div>
+          <p className="mt-2 text-[13px] text-muted">Your scope below is added to this brief, and wins where they differ: use it to narrow or widen what the run does.</p>
+        </details>
+      )}
       {runKind && (
         <Field label="Repos" group>
           <div className="max-h-48 overflow-y-auto rounded-lg border border-line">
@@ -158,7 +169,7 @@ function ScheduleForm({ project, schedule, onDone }: { project: ProjectSummary; 
           ))}
         </div>
       </Field>
-      <Field label="Scope" hint={runKind ? 'What this run covers, in your words, e.g. "security only" for an audit.' : 'What the planner may pick, in your words: modules, tags, kinds of work, or a task such as triaging new bugs.'}>
+      <Field label="Scope" hint={runKind ? 'Added to the brief above, and it wins where they differ, e.g. "Only security alerts", or "Also start a batch for a failing check on main".' : 'What the planner may pick, in your words: modules, tags, kinds of work, or a task such as triaging new bugs.'}>
         <textarea className={cx(inputCls, 'min-h-24')} value={f.scope_md} onChange={(e) => setF({ ...f, scope_md: e.target.value })} placeholder="e.g. Bugs in the ui module, small effort only. Triage new bugs first." aria-label="Scope" />
       </Field>
       <Field label="Most batches per run">
@@ -166,7 +177,7 @@ function ScheduleForm({ project, schedule, onDone }: { project: ProjectSummary; 
       </Field>
       <details className="mb-3">
         <summary className="text-[14px] py-2 cursor-pointer">Run options for its batches{summary.length ? <span className="text-muted"> · {summary.join(', ')}</span> : ''}</summary>
-        <div className="pt-2"><RunOptionsFields value={options} set={(p) => setOptions({ ...options, ...p })} project={project} /></div>
+        <div className="pt-2"><RunOptionsFields value={options} set={(p) => setOptions({ ...options, ...p })} project={home} /></div>
       </details>
       <label className="flex items-center justify-between text-[14px] py-2 border-t border-line mb-3">
         On
@@ -178,7 +189,18 @@ function ScheduleForm({ project, schedule, onDone }: { project: ProjectSummary; 
       {!rights.edit && rights.toggle && <Button type="button" className="w-full" disabled={switchOff.isPending} onClick={() => switchOff.mutate()}>Switch off</Button>}
       {schedule && (
         <>
-          {schedule.last_session && (
+          {schedule.last_runs.length > 1 ? (
+            <div className="mt-3 rounded-lg border border-line text-[14px]">
+              <div className="px-3 pt-2 text-[12px] text-muted">Last run, one session per project</div>
+              {schedule.last_runs.map((r) => (
+                <Link key={r.id} to={`/s/${r.id}`} className="flex items-center gap-2 px-3 py-2 border-b border-line last:border-b-0">
+                  <span className="text-[12px] text-muted w-12 shrink-0">{r.project_key}</span>
+                  <span className="flex-1 min-w-0 truncate">{r.last_text ?? `Session #${r.id}`}</span>
+                  <SessionStatusChip status={r.status} />
+                </Link>
+              ))}
+            </div>
+          ) : schedule.last_session && (
             <Link to={`/s/${schedule.last_session.id}`} className="flex items-center gap-2 mt-3 px-3 py-2 rounded-lg border border-line text-[14px]">
               <span className="flex-1 min-w-0 truncate">Last run: {schedule.last_session.last_text ?? schedule.last_session.title}</span>
               <SessionStatusChip status={schedule.last_session.status} />

@@ -760,7 +760,7 @@ export class Sessions {
     const workerId = this.scheduledWorker(project, schedule);
     const session = this.store.createSession({
       project_id: project.id, kind: 'planner', title: `${kind.title}: ${schedule.name}`, status: 'queued', force_plan: false, branch: null,
-      initial_prompt: `It is time for the run "${schedule.name}" (${kind.title}). Carry out your brief on the repos of this run.`,
+      initial_prompt: `It is time for the run "${schedule.name}" (${kind.title}, a schedule of ${this.store.project(schedule.project_id)?.key ?? project.key}). Carry out your brief on ${repos.map((r) => `${r.github_owner}/${r.github_name}`).join(', ')}.`,
       source_id: null, item_ids: [], claude_account: this.claudeAccountFor(project, schedule.options.claude_account, undefined, workerId),
       worker_id: workerId, schedule_id: schedule.id, started_by: schedule.owner, run_kind: kind.id, run_repo_ids: repos.map((r) => r.id), auto_handled: true,
     });

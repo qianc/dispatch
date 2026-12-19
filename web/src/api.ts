@@ -200,10 +200,13 @@ export interface Accounts {
 
 /** A scheduled planner run, with its next run and its last run's session. */
 export type ScheduleView = Schedule & {
+  project_key: string;
   /** the server's time zone: at_time and the runs are in it */
   time_zone: string;
   next_run: string | null;
   last_session: Pick<Session, 'id' | 'status' | 'title' | 'last_text' | 'created_at'> | null;
+  /** a run kind's last run: its session in each project it reached (DISP-296) */
+  last_runs: Pick<Session, 'id' | 'project_key' | 'status' | 'last_text'>[];
 };
 
 export interface ReleaseOption {
