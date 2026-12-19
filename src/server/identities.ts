@@ -203,7 +203,7 @@ export class Identities {
     const cred = this.get(user);
     this.db.run('DELETE FROM github_identities WHERE user = ?', user);
     if (r.kind === 'oauth' && cred && 'token' in cred) {
-      await this.revoke(cred.token).catch((e) => console.warn(`could not end ${user}'s GitHub grant:`, (e as Error).message));
+      await this.revoke(cred.token).catch((e) => console.warn("could not end %s's GitHub grant: %s", user, (e as Error).message));
     }
   }
 

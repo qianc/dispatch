@@ -343,7 +343,7 @@ export class ServerLink {
   /** Whether a work session changed anything (DISP-274); undefined when it cannot tell. */
   private async changesOf(spec: StartSpec): Promise<boolean | undefined> {
     return this.workspaces.changes(spec.session_id, spec.repos, spec.branch).catch((e) => {
-      console.warn(`could not tell whether session ${spec.session_id} changed anything:`, (e as Error).message);
+      console.warn('could not tell whether session %s changed anything: %s', spec.session_id, (e as Error).message);
       return undefined;
     });
   }
@@ -365,7 +365,7 @@ export class ServerLink {
     const kept = new Set(now.map((r) => `${r.id}:${repoFolder(r)}`));
     const gone = before.filter((r) => !kept.has(`${r.id}:${repoFolder(r)}`));
     if (!gone.length) return;
-    await this.workspaces.tidy(id, gone, null, { deleteMerged: false, force: true, keepDir: true }).catch((e) => console.warn(`removing old checkouts of session ${id} failed:`, (e as Error).message));
+    await this.workspaces.tidy(id, gone, null, { deleteMerged: false, force: true, keepDir: true }).catch((e) => console.warn('removing old checkouts of session %s failed: %s', id, (e as Error).message));
   }
 
   /** Checkouts on disk: always, except in fake mode, where only an orchestrator over offline repos has them. */
@@ -383,7 +383,7 @@ export class ServerLink {
       await this.workspaces.prepare(spec);
       return movedNote(await this.workspaces.moved(spec, before), text);
     } catch (e) {
-      console.warn(`refreshing the checkouts of session ${spec.session_id} failed:`, (e as Error).message);
+      console.warn('refreshing the checkouts of session %s failed: %s', spec.session_id, (e as Error).message);
       return text;
     }
   }
@@ -391,7 +391,7 @@ export class ServerLink {
   /** Before a turn: fetch hosted repos, so the agent can merge origin/<base> without network access. */
   private async fetchHosted(spec: StartSpec) {
     for (const repo of spec.repos.filter((r) => r.kind === 'hosted')) {
-      await this.workspaces.refresh(repo).catch((e) => console.warn(`fetch of ${repo.github_name} failed:`, (e as Error).message));
+      await this.workspaces.refresh(repo).catch((e) => console.warn('fetch of %s failed: %s', repo.github_name, (e as Error).message));
     }
   }
 
@@ -596,7 +596,7 @@ export class ServerLink {
       this.starting.delete(id);
       if (holdsSlot) this.shared.slots.set(this.slotKey(id), false);
       if (queued.length) take(queued[queued.length - 1].turn); // the failure answers the last message too
-      console.error(`[${this.entry.name}] session ${id} failed to start`, e);
+      console.error('[%s] session %s failed to start', this.entry.name, id, e);
       this.send({ t: 'status', session_id: id, status: 'failed', error: `Could not start: ${(e as Error).message}` });
     } finally {
       if (this.startAborts.get(id) === abort) this.startAborts.delete(id);

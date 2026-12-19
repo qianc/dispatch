@@ -384,7 +384,7 @@ export class Workspaces {
     const dir = this.cacheDir(repo);
     if (!existsSync(join(dir, '.git'))) {
       await mkdir(join(dir, '..'), { recursive: true });
-      await git(['clone', ...(repo.local_path ? [] : ['--filter=blob:none']), this.remoteUrl(repo), dir]);
+      await git(['clone', ...(repo.local_path ? [] : ['--filter=blob:none']), '--', this.remoteUrl(repo), dir]);
     } else {
       await git(['fetch', 'origin', '--prune'], dir);
     }
