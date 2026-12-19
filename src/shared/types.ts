@@ -182,6 +182,8 @@ export interface Item {
   updated_at: string;
   /** when it became done; null while it is not done */
   done_at: string | null;
+  /** a run acted on it by itself (DISP-294): a PR it merged, a fix it started; shown with its own icon */
+  auto_handled?: boolean;
   /** set where an item is handed to an agent: how many images it has */
   image_count?: number;
   /** set where an item is handed to an agent: its comments, oldest first */
@@ -334,6 +336,12 @@ export interface Session {
   github_check: boolean;
   /** the orchestrator session this work session is a step of */
   orchestrator_id: number | null;
+  /** a run (DISP-296): the run kind it carries out (a planner with a schedule) */
+  run_kind?: string | null;
+  /** a run's repos, of its project (DISP-296) */
+  run_repo_ids?: number[] | null;
+  /** a run session, or a batch a run started by itself (DISP-294): shown with its own icon */
+  auto_handled?: boolean;
   created_at: string;
   updated_at: string;
   ended_at: string | null;
@@ -374,9 +382,16 @@ export interface Schedule {
   last_error: string | null;
   /** who made it: its runs are theirs, on their workers */
   owner: string | null;
+  /** a run kind (DISP-296) instead of the batch planner; null: the batch planner */
+  run_kind: string | null;
+  /** a run kind's repos, also of other projects; null: this project's repos */
+  repo_ids: number[] | null;
   created_at: string;
   updated_at: string;
 }
+
+/** A kind of run (DISP-296): a brief in src/server/runKinds/<id>.md. */
+export interface RunKind { id: string; title: string; brief: string }
 
 /** A release a worker offers, from its own config: `repo` is owner/name, a repo name, or a local path. */
 export interface ReleaseCapability {
@@ -584,9 +599,15 @@ export type Proposal =
   | { type: 'planner'; project_key: string; prompt: string }
   /** from the Assistant: an orchestration over these projects, which the owner starts */
   | { type: 'orchestration'; title: string; goal: string; project_keys: string[] }
-  | { type: 'items'; source_id: number | null; items: ProposedItem[] }
+  /** `report`: an audit's findings (DISP-295), one per item, in the same order */
+  | { type: 'items'; source_id: number | null; items: ProposedItem[]; report?: Report }
   /** Discuss: a change to one item that the owner applies (or not). `before` holds the old values. */
   | { type: 'item_update'; item_id: number; item_key: string; changes: ItemChanges; before: ItemChanges; comment: string | null; reason: string };
+
+/** A run's report (DISP-295): the owner ticks the findings that become items. */
+export interface Report { title: string; summary_md: string; findings: ReportFinding[] }
+export const SEVERITIES = ['low', 'medium', 'high', 'critical'] as const;
+export interface ReportFinding { repo: string; severity: (typeof SEVERITIES)[number]; evidence_md: string; action_md: string }
 
 export interface ItemChanges {
   title?: string;
@@ -789,6 +810,8 @@ export const scheduleInput = z.object({
   max_batches: z.number().int().min(1).max(10).default(1),
   options: runOptions.default(DEFAULT_RUN_OPTIONS),
   enabled: z.boolean().default(true),
+  run_kind: z.string().nullable().default(null),
+  repo_ids: z.array(z.number().int()).min(1).max(100).nullable().default(null),
 });
 export const schedulePatch = z.object({
   name: z.string().trim().min(1).max(100).optional(),
@@ -798,6 +821,8 @@ export const schedulePatch = z.object({
   max_batches: z.number().int().min(1).max(10).optional(),
   options: runOptions.optional(),
   enabled: z.boolean().optional(),
+  run_kind: z.string().nullable().optional(),
+  repo_ids: z.array(z.number().int()).min(1).max(100).nullable().optional(),
 });
 
 export const repoInput = z.object({

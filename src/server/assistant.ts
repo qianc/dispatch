@@ -142,12 +142,27 @@ export class AssistantTools {
     return sc;
   }
 
+  /** A run's repos by name ("owner/name", any project) as the ids a schedule keeps (DISP-296). */
+  private withRepoIds(p: Record<string, unknown>) {
+    const { repos, ...rest } = p;
+    if (!Array.isArray(repos)) return rest;
+    const all = this.store.projects().flatMap((pr) => this.store.repos(pr.id));
+    return {
+      ...rest,
+      repo_ids: repos.length ? repos.map((n) => {
+        const r = all.find((x) => repoName(x).toLowerCase() === String(n).toLowerCase());
+        if (!r) throw new Error(`No GitHub repo ${String(n)}: give "owner/name" (list_projects shows them).`);
+        return r.id;
+      }) : null,
+    };
+  }
+
   private scheduleSummary(sc: Schedule) {
     const v = scheduleView(this.store, sc);
     const key = this.store.project(sc.project_id)!.key;
     return {
       id: v.id, project: key, name: v.name, at_time: v.at_time, time_zone: v.time_zone, days: v.days, scope_md: v.scope_md, max_batches: v.max_batches,
-      options: v.options, enabled: v.enabled, paused_by_disable: v.paused_by_disable || undefined, owner: v.owner, next_run: v.next_run,
+      options: v.options, run_kind: v.run_kind ?? undefined, repos: v.repo_ids?.map((id) => this.store.repo(id)).filter((r) => !!r).map((r) => repoName(r!)), enabled: v.enabled, paused_by_disable: v.paused_by_disable || undefined, owner: v.owner, next_run: v.next_run,
       last_run: v.last_session ? { session: v.last_session.id, status: v.last_session.status, link: `/s/${v.last_session.id}` } : null, last_error: v.last_error ?? undefined,
       link: `/p/${key}`,
     };
@@ -252,7 +267,7 @@ export class AssistantTools {
       case 'create_schedule': {
         const project = this.writable(p.project_key);
         const { project_key: _k, ...rest } = p;
-        const made = addSchedule(this.store, project, scheduleInput.parse(rest), this.chatUser(s));
+        const made = addSchedule(this.store, project, scheduleInput.parse(this.withRepoIds(rest)), this.chatUser(s));
         this.bus.emit({ t: 'project', key: project.key });
         return this.scheduleSummary(made);
       }
@@ -262,7 +277,7 @@ export class AssistantTools {
         const project = this.writable(this.store.project(sc.project_id)!.key);
         const { id: _i, ...rest } = p;
         // options given in part keep the schedule's others
-        const patch = schedulePatch.parse({ ...rest, ...(rest.options ? { options: { ...sc.options, ...(rest.options as object) } } : {}) });
+        const patch = schedulePatch.parse({ ...this.withRepoIds(rest), ...(rest.options ? { options: { ...sc.options, ...(rest.options as object) } } : {}) });
         if (!Object.values(patch).some((v) => v !== undefined)) throw new Error('Nothing to change: give the fields to change.');
         const updated = changeSchedule(this.store, sc, patch, this.chatUser(s), this.chatUser(s) === this.users.installOwner);
         this.bus.emit({ t: 'project', key: project.key });

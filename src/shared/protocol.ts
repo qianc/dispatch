@@ -38,6 +38,8 @@ export interface StartSpec {
   neighbours?: { key: string; name: string; importance_scale: string[]; effort_scale: string[] }[];
   /** a scheduled planner run (DISP-13): it starts what it picks, within this scope, unwatched */
   schedule?: { name: string; scope_md: string; max_batches: number };
+  /** a run (DISP-296): a scheduled planner that carries out a run kind's brief on these repos (of its project) */
+  run?: { kind: string; title: string; brief: string; repos: string[]; auto_merge: boolean };
   /** a GitHub check (DISP-258): a planner that reads GitHub's findings, files items and proposes fixes */
   github_check?: boolean;
   /** its GitHub repos ("owner/name") whose default branch requires signed commits (DISP-282): the worker refuses them if it cannot sign */
@@ -217,6 +219,8 @@ export type RpcMethod = 'list_items' | 'get_item' | 'get_image' | 'add_to_batch'
   | 'cross_project' | AssistantMethod
   /** a GitHub check reads what GitHub reports for its project's repos (DISP-258) */
   | 'github_findings'
+  /** a run merges a dependency bot's PR, or writes its report (DISP-294, DISP-295) */
+  | 'merge_pr' | 'report_findings'
   /** an orchestrator's plan and its steps */
   | 'set_plan' | 'start_step' | 'update_step' | 'get_session' | 'finish'
   /** an orchestrator changes its approved plan by itself when the change is minor, or retries a failed step once (DISP-119) */

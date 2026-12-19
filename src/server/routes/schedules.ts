@@ -3,7 +3,7 @@
 // it off or remove it.
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { scheduleInput, schedulePatch, type Schedule } from '../../shared/types.ts';
-import { addSchedule, changeSchedule, notYours, removeSchedule, scheduleView } from '../scheduler.ts';
+import { addSchedule, changeSchedule, notYours, removeSchedule, runKinds, scheduleView } from '../scheduler.ts';
 import { HttpError, intParam, notFound, type Ctx } from './ctx.ts';
 
 export function scheduleRoutes(app: FastifyInstance, { store, bus, scheduler, users }: Ctx) {
@@ -16,6 +16,9 @@ export function scheduleRoutes(app: FastifyInstance, { store, bus, scheduler, us
   /** who acts: the caller, or the install owner for the legacy API token (it acts for the install) */
   const user = (req: FastifyRequest) => req.principal!.user ?? (req.principal!.legacy ? users.installOwner : null);
   const changed = (s: Schedule) => bus.emit({ t: 'project', key: store.project(s.project_id)!.key });
+
+  // the kinds a schedule may run instead of the batch planner (DISP-296)
+  app.get('/api/run-kinds', async () => runKinds().map(({ id, title }) => ({ id, title })));
 
   app.get('/api/projects/:key/schedules', async (req) => {
     const p = store.projectByKey(String((req.params as { key: string }).key));

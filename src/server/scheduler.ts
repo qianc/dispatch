@@ -1,12 +1,50 @@
 // Scheduled planner runs (DISP-13): each schedule runs a planner on its project at set times (the
 // server's local time). A minute timer starts each slot once; a slot missed while the server was
 // down runs when it is back, if that is less than CATCH_UP_MS later.
-import { scheduleInput, schedulePatch, type Project, type Schedule, type Session } from '../shared/types.ts';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { scheduleInput, schedulePatch, type Project, type Repo, type RunKind, type Schedule, type Session } from '../shared/types.ts';
 import type { z } from 'zod';
 import type { Bus } from './bus.ts';
 import { HttpError } from './routes/ctx.ts';
 import type { Sessions } from './sessions.ts';
 import type { Store } from './store.ts';
+
+/** Run kinds (DISP-296): one brief per file, `<id>.md`, its first `# ` line the title. A new kind is a new file. */
+export const RUN_KINDS_DIR = join(import.meta.dirname, 'runKinds');
+
+export function runKinds(dir = RUN_KINDS_DIR): RunKind[] {
+  return readdirSync(dir).filter((f) => f.endsWith('.md')).sort().map((f) => {
+    const text = readFileSync(join(dir, f), 'utf8');
+    const title = /^# (.+)$/m.exec(text)?.[1].trim() ?? f.slice(0, -3);
+    return { id: f.slice(0, -3), title, brief: text.replace(/^# .+\n/m, '').trim() };
+  });
+}
+
+export function runKind(id: string, dir = RUN_KINDS_DIR): RunKind {
+  const all = runKinds(dir);
+  const k = all.find((x) => x.id === id);
+  if (!k) throw new HttpError(400, `No run kind "${id}". Kinds: ${all.map((x) => x.id).join(', ')}.`);
+  return k;
+}
+
+/** A run's GitHub repos (its own, or its project's), by project: each project gets its own run session. */
+export function runRepos(store: Store, s: Pick<Schedule, 'project_id' | 'repo_ids'>): Map<number, Repo[]> {
+  const repos = s.repo_ids ? s.repo_ids.map((id) => store.repo(id)).filter((r): r is Repo => !!r) : store.repos(s.project_id);
+  const out = new Map<number, Repo[]>();
+  for (const r of repos.filter((x) => !x.local_path)) out.set(r.project_id, [...(out.get(r.project_id) ?? []), r]);
+  return out;
+}
+
+/** A run kind and repos that exist; repos of any project, but only GitHub ones. */
+function checkRun(store: Store, run: { run_kind?: string | null; repo_ids?: number[] | null }) {
+  if (run.run_kind) runKind(run.run_kind);
+  for (const id of run.repo_ids ?? []) {
+    const r = store.repo(id);
+    if (!r) throw new HttpError(400, `No repo ${id}.`);
+    if (r.local_path) throw new HttpError(400, `${r.github_name} is a local repo: a run reads GitHub repos only.`);
+  }
+}
 
 /** A missed slot still runs up to this long after its time; later, it waits for the next slot. */
 export const CATCH_UP_MS = 6 * 3600_000;
@@ -65,6 +103,7 @@ export function scheduleView(store: Store, s: Schedule) {
 
 /** A new schedule, run as `owner` (DISP-63): it waits for its next slot, even when today's has passed within the catch-up time. */
 export function addSchedule(store: Store, p: Project, input: z.infer<typeof scheduleInput>, owner: string) {
+  checkRun(store, input);
   return store.createSchedule(p.id, { ...input, last_slot: passedSlot(input), owner });
 }
 
@@ -72,6 +111,7 @@ export function addSchedule(store: Store, p: Project, input: z.infer<typeof sche
 export function changeSchedule(store: Store, s: Schedule, patch: z.infer<typeof schedulePatch>, by: string | null, byOwner: boolean) {
   const offOnly = Object.entries(patch).every(([k, v]) => v === undefined || (k === 'enabled' && v === false));
   if (s.owner !== by && !(byOwner && offOnly)) throw notYours(s);
+  checkRun(store, patch);
   const next = { ...s, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) } as Schedule;
   // a new time or days, or switching it back on: a slot that already passed does not run
   const retimed = (patch.at_time && patch.at_time !== s.at_time) || (patch.days && patch.days.join() !== s.days.join()) || (patch.enabled && !s.enabled);
@@ -133,8 +173,8 @@ export class Scheduler {
     const project = this.store.project(s.project_id)!;
     try {
       // startScheduled refuses an owner taken off AUTH_USERS (DISP-173, DISP-195)
-      const session = this.sessions.startScheduled(project, s);
-      this.store.updateSchedule(s.id, { last_session_id: session.id, last_error: null });
+      const [session, partly] = s.run_kind ? this.startRuns(s) : [this.sessions.startScheduled(project, s), null];
+      this.store.updateSchedule(s.id, { last_session_id: session.id, last_error: partly });
       return session;
     } catch (e) {
       this.store.updateSchedule(s.id, { last_error: (e as Error).message });
@@ -142,5 +182,27 @@ export class Scheduler {
     } finally {
       this.bus.emit({ t: 'project', key: project.key });
     }
+  }
+
+  /** A run kind (DISP-296): one run session per project of its repos. The first is returned, with why others could not start; one that cannot start does not stop the others. */
+  private startRuns(s: Schedule): [Session, string | null] {
+    const kind = runKind(s.run_kind!);
+    const started: Session[] = [];
+    const errors: string[] = [];
+    let refused: Error | null = null;
+    for (const [projectId, repos] of runRepos(this.store, s)) {
+      const p = this.store.project(projectId);
+      if (!p || p.disabled) continue;
+      try {
+        started.push(this.sessions.startRun(p, s, kind, repos));
+      } catch (e) {
+        refused ??= e as Error;
+        errors.push(`${p.key}: ${(e as Error).message}`);
+      }
+      if (p.id !== s.project_id) this.bus.emit({ t: 'project', key: p.key });
+    }
+    // none started: the first refusal, with its status (a run still open is a 409), naming every project
+    if (!started.length) throw refused ? Object.assign(refused, { message: errors.join(' ') }) : new Error('This run has no GitHub repo to read.');
+    return [started[0], errors.length ? errors.join(' ') : null];
   }
 }

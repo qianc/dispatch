@@ -11,6 +11,7 @@ import {
   OPEN_ITEM_STATUSES,
   itemPatch,
   proposedItemSchema,
+  SEVERITIES,
   type InputAnswer,
   type Item,
   type ItemChanges,
@@ -22,6 +23,8 @@ import {
   type OrchestratorModel,
   type Project,
   type ProposedItem,
+  type PullRequest,
+  type RunKind,
   type RunOptions,
   type ReleaseInfo,
   type Repo,
@@ -41,6 +44,7 @@ import type { Attachments } from './attachments.ts';
 import type { Bus } from './bus.ts';
 import type { ChildNoticeKind, Notice, Notifier } from './notify.ts';
 import { labelReleased } from './releases.ts';
+import { runKind } from './scheduler.ts';
 import { orchestratorCheckouts, placementProblem } from './repos.ts';
 import { assertWritable, disabledMessage } from './projectLock.ts';
 import type { Store } from './store.ts';
@@ -110,7 +114,13 @@ const proposalSchema = z.discriminatedUnion('type', [
     worker: z.string().optional(),
     worker_reason: z.string().max(300).optional(),
   }),
-  z.object({ type: z.literal('items'), source_id: z.number().int().nullable().default(null), items: z.array(proposedItemSchema).min(1) }),
+  z.object({
+    type: z.literal('items'), source_id: z.number().int().nullable().default(null), items: z.array(proposedItemSchema).min(1),
+    report: z.object({
+      title: z.string(), summary_md: z.string(),
+      findings: z.array(z.object({ repo: z.string(), severity: z.enum(SEVERITIES), evidence_md: z.string(), action_md: z.string() })),
+    }).optional(),
+  }),
   z.object({ type: z.literal('planner'), project_key: z.string(), prompt: z.string().default('') }),
   z.object({ type: z.literal('orchestration'), title: z.string().min(1), goal: z.string().min(1), project_keys: z.array(z.string()).min(1) }),
   z.object({
@@ -156,7 +166,15 @@ export const NO_WORKER = 'You have no worker yet. Add one in Settings → Worker
 /** at most this many items from a cross-project search (DISP-55) */
 const CROSS_SEARCH_MAX = 20;
 /** The agents' `dispatch` tools that change their project: refused while it is disabled (DISP-59). */
-const RPC_WRITES = ['attach_image', 'add_comment', 'add_to_batch', 'release_from_batch', 'create_item', 'release_items', 'update_item', 'propose'];
+const RPC_WRITES = ['attach_image', 'add_comment', 'add_to_batch', 'release_from_batch', 'create_item', 'release_items', 'update_item', 'propose', 'merge_pr', 'report_findings'];
+/** A run's report (DISP-295): its findings, each the item the owner may tick. */
+const reportInput = z.object({
+  title: z.string().min(1).max(200),
+  summary_md: z.string().default(''),
+  findings: z.array(proposedItemSchema.pick({ type: true, title: true, importance: true, effort: true }).extend({
+    repo: z.string(), severity: z.enum(SEVERITIES), evidence_md: z.string(), action_md: z.string(),
+  })).min(1).max(100),
+});
 
 /** An image file the worker read from the session checkout (DISP-74): checked again here, as for a paste. */
 function checkoutImageData(path: string, data: unknown): { data: Buffer } {
@@ -214,8 +232,10 @@ export class Sessions {
   private neighbourRulesShown = new Set<string>();
   /** The orchestrator's tools (set by app.ts). */
   orchestratorRpc: ((s: Session, method: string, p: Record<string, unknown>) => Promise<unknown>) | null = null;
-  /** What GitHub reports for a GitHub check's project (DISP-258; set by app.ts). */
-  githubFindings: ((s: Session, project: Project) => Promise<unknown>) | null = null;
+  /** What GitHub reports for a GitHub check's or a run's repos (DISP-258; set by app.ts). */
+  githubFindings: ((s: Session, repos: Repo[]) => Promise<unknown>) | null = null;
+  /** A run merges a dependency bot's PR (DISP-294; set by app.ts, see GitHub.mergeBotPr). */
+  mergeBotPr: ((s: Session, repo: Repo, number: number) => Promise<PullRequest>) | null = null;
   /**
    * What an orchestrator session spans (set by app.ts): the repos of its projects, the project it
    * acts as on GitHub for its own read-only checkouts, and its part of the start spec.
@@ -707,11 +727,7 @@ export class Sessions {
     const open = this.store.sessions({ project_id: project.id, kind: 'planner' }).find((s) => s.schedule_id === schedule.id && !FINAL_STATUSES.includes(s.status));
     if (open) throw new SessionError(`The last run of "${schedule.name}" (#${open.id}) has not finished yet.`, 409);
     if (!this.store.repos(project.id).length) throw new SessionError('Add a repo to this project first.');
-    const workerId = this.workerFor(project, null, schedule.owner);
-    this.preflight(schedule.owner, project, workerId, (r) => (r.code === 'github_not_connected'
-      ? `Schedule '${schedule.name}' runs as ${r.user}, who has not connected GitHub.`
-      : r.code === 'github_token_unreadable' ? `Schedule '${schedule.name}' runs as ${r.user}, whose GitHub connection cannot be used. Connect again in Settings → Your GitHub.`
-      : `Schedule '${schedule.name}': ${r.message}`));
+    const workerId = this.scheduledWorker(project, schedule);
     const session = this.store.createSession({
       project_id: project.id, kind: 'planner', title: `Scheduled: ${schedule.name}`, status: 'queued', force_plan: false, branch: null,
       initial_prompt: `It is time for the scheduled run "${schedule.name}". Follow the scope in your instructions: start the work that clearly fits it, or nothing.`,
@@ -721,6 +737,41 @@ export class Sessions {
     this.emitSession(session);
     this.dispatch();
     return this.store.session(session.id)!;
+  }
+
+  /** The worker a schedule's run starts on, as its owner, who must be able to act on GitHub. */
+  private scheduledWorker(project: Project, schedule: Schedule): number {
+    const workerId = this.workerFor(project, null, schedule.owner);
+    this.preflight(schedule.owner, project, workerId, (r) => (r.code === 'github_not_connected'
+      ? `Schedule '${schedule.name}' runs as ${r.user}, who has not connected GitHub.`
+      : r.code === 'github_token_unreadable' ? `Schedule '${schedule.name}' runs as ${r.user}, whose GitHub connection cannot be used. Connect again in Settings → Your GitHub.`
+      : `Schedule '${schedule.name}': ${r.message}`));
+    return workerId;
+  }
+
+  /**
+   * A run of a run kind (DISP-296): a scheduled planner that carries out the kind's brief on `repos`
+   * of `project`, unwatched. One open run per schedule and project.
+   */
+  startRun(project: Project, schedule: Schedule, kind: RunKind, repos: Repo[]): Session {
+    assertWritable(this.store, project.id);
+    const open = this.store.sessions({ project_id: project.id, kind: 'planner' }).find((s) => s.schedule_id === schedule.id && !FINAL_STATUSES.includes(s.status));
+    if (open) throw new SessionError(`The last run of "${schedule.name}" (#${open.id}) has not finished yet.`, 409);
+    const workerId = this.scheduledWorker(project, schedule);
+    const session = this.store.createSession({
+      project_id: project.id, kind: 'planner', title: `${kind.title}: ${schedule.name}`, status: 'queued', force_plan: false, branch: null,
+      initial_prompt: `It is time for the run "${schedule.name}" (${kind.title}). Carry out your brief on the repos of this run.`,
+      source_id: null, item_ids: [], claude_account: this.claudeAccountFor(project, schedule.options.claude_account, undefined, workerId),
+      worker_id: workerId, schedule_id: schedule.id, started_by: schedule.owner, run_kind: kind.id, run_repo_ids: repos.map((r) => r.id), auto_handled: true,
+    });
+    this.emitSession(session);
+    this.dispatch();
+    return this.store.session(session.id)!;
+  }
+
+  /** A run's repos (DISP-296): those of its project it was started on. */
+  private runRepoList(s: Session): Repo[] {
+    return (s.run_repo_ids ?? []).map((id) => this.store.repo(id)).filter((r): r is Repo => !!r && r.project_id === s.project_id);
   }
 
   /**
@@ -830,6 +881,12 @@ export class Sessions {
       }, s.started_by);
     } catch (e) {
       return refuse((e as Error).message);
+    }
+    // a run decided this itself (DISP-294): its batch and items are marked for the record
+    if (s.run_kind) {
+      this.store.markAutoHandled(session.item_ids);
+      for (const it of this.store.itemsByIds(session.item_ids)) this.bus.emit({ t: 'item', item: it });
+      this.emitSession(this.store.updateSession(session.id, { auto_handled: true }));
     }
     const more = max - started - 1;
     return [
@@ -1371,6 +1428,9 @@ export class Sessions {
         }
         // a scheduled run (DISP-13) sends no push: it ends with its turn, and its last message says what it did
         if (s.kind === 'planner' && s.schedule_id && msg.status !== 'running') {
+          // a run's report (DISP-295) waits for the owner to pick from it: that one push goes out
+          const report = this.proposalNotice.get(s.id);
+          if (report && msg.status === 'idle') this.notify(s, 'sessions.proposalReady', `${pushName(s)}: ${report} ready`, this.store.session(s.id)?.last_text ?? s.title, `proposal-${s.id}`);
           this.proposalNotice.delete(s.id);
           this.closeWhenIdle.delete(s.id);
           if (msg.status === 'idle') this.finish(s.id, 'completed');
@@ -1583,8 +1643,22 @@ export class Sessions {
       case 'update_item':
         return this.agentItemUpdate(s, project, byKey(p.key), p);
       case 'github_findings':
-        if (!s.github_check || !this.githubFindings) throw new Error('Only a GitHub check reads GitHub findings.');
-        return this.githubFindings(s, project);
+        if (!(s.github_check || s.run_kind) || !this.githubFindings) throw new Error('Only a GitHub check or a run reads GitHub findings.');
+        return this.githubFindings(s, s.run_kind ? this.runRepoList(s) : this.store.repos(project.id));
+      case 'merge_pr':
+        return this.runMerge(s, project, p);
+      case 'report_findings': {
+        if (!s.run_kind) throw new Error('Only a run writes a report.');
+        const r = reportInput.parse(p);
+        return this.propose(s, {
+          type: 'items', source_id: null,
+          items: r.findings.map((f) => ({
+            type: f.type, title: f.title, importance: f.importance, effort: f.effort, labels: [], modules: [],
+            body_md: `Severity: **${f.severity}** · ${f.repo}\n\n## Evidence\n\n${f.evidence_md.trim()}\n\n## Suggested action\n\n${f.action_md.trim()}\n\nFrom the report "${r.title}" of session #${s.id}.`,
+          })),
+          report: { title: r.title, summary_md: r.summary_md, findings: r.findings.map((f) => ({ repo: f.repo, severity: f.severity, evidence_md: f.evidence_md, action_md: f.action_md })) },
+        });
+      }
       case 'propose':
         return this.propose(s, p);
       default:
@@ -1791,9 +1865,10 @@ export class Sessions {
     if (proposal.type === 'items' && !proposal.source_id) proposal.source_id = s.source_id;
     const seq = this.addEvent(s.id, { kind: 'proposal', proposal })?.seq;
     if (seq) this.closeOlderProposals(s.id, seq, 'Replaced by a newer proposal below');
-    const what = proposal.type === 'items' ? `${proposal.items.length} items` : proposal.type === 'planner' ? `planning chat for ${proposal.project_key}` : proposal.title;
+    const what = proposal.type === 'items' ? (proposal.report ? `report "${proposal.report.title}"` : `${proposal.items.length} items`) : proposal.type === 'planner' ? `planning chat for ${proposal.project_key}` : proposal.title;
     // the push goes out when the turn ends, with the explanation (one notice, not two)
     this.proposalNotice.set(s.id, what);
+    if (s.schedule_id) return 'The report is shown to the owner as a card in this session, where they tick what becomes work. End with your summary.';
     return 'The proposal will be shown to the owner as a card below your reply, once your turn ends. Now explain it briefly: what is in it and why. Then stop and wait for their reply.';
   }
 
@@ -2226,11 +2301,47 @@ export class Sessions {
         : {}),
       ...(project?.agents_edit_items || orchestration?.spec.projects.some((p) => p.agents_edit_items) ? { agents_edit_items: true } : {}),
       ...(schedule ? { schedule: { name: schedule.name, scope_md: schedule.scope_md, max_batches: schedule.max_batches } } : {}),
+      ...(schedule && s.run_kind ? { run: this.runSpec(s, schedule) } : {}),
       ...(s.release ? { release: s.release } : {}),
       ...(s.github_check ? { github_check: true } : {}),
       ...(this.signedRepos(s)?.length ? { signed_repos: this.signedRepos(s) } : {}),
       ...(orchestration ? { orchestration: orchestration.spec } : {}),
     };
+  }
+
+  /** A run's part of the spec (DISP-296): its kind's brief, as the file says now, and its repos. */
+  private runSpec(s: Session, schedule: Schedule): NonNullable<StartSpec['run']> {
+    const kind = runKind(s.run_kind!);
+    return { kind: kind.id, title: kind.title, brief: kind.brief, repos: this.runRepoList(s).map((r) => `${r.github_owner}/${r.github_name}`), auto_merge: schedule.options.auto_merge !== 'off' };
+  }
+
+  /**
+   * A run merges a dependency bot's PR (DISP-294), within its schedule's safety settings: only with
+   * auto-merge on, in a repo of the run. The merge is filed as an item, done and auto-handled, so the owner sees it.
+   */
+  private async runMerge(s: Session, project: Project, p: Record<string, unknown>) {
+    if (!s.run_kind || !this.mergeBotPr) throw new Error('Only a run merges pull requests.');
+    const schedule = s.schedule_id ? this.store.schedule(s.schedule_id) : undefined;
+    if (!schedule || schedule.options.auto_merge === 'off') throw new Error("This run's schedule has auto-merge off: it merges nothing. File the pull request for the owner instead.");
+    const name = String(p.repo ?? '').toLowerCase();
+    const repo = this.runRepoList(s).find((r) => `${r.github_owner}/${r.github_name}`.toLowerCase() === name || r.github_name.toLowerCase() === name);
+    if (!repo) throw new Error(`${String(p.repo)} is not a repo of this run: ${this.runRepoList(s).map((r) => `${r.github_owner}/${r.github_name}`).join(', ')}.`);
+    const number = Number(p.number);
+    if (!Number.isInteger(number) || number <= 0) throw new Error('Give the pull request number.');
+    const reason = String(p.reason ?? '').trim();
+    if (!reason) throw new Error('Give the reason: why this is safe to merge.');
+    const pr = await this.mergeBotPr(s, repo, number);
+    const [item] = this.store.db.tx(() => {
+      const made = this.store.createItem(project.id, {
+        type: 'backlog', title: `Merged ${pr.repo_full_name}#${pr.number}: ${pr.title}`.slice(0, 200), status: 'done', importance: 1, effort: null,
+        body_md: `${reason}\n\n${pr.url}\n\nMerged by the run "${schedule.name}" (session #${s.id}).`, source_id: this.agentSource(s).id, labels: [], modules: [],
+      });
+      this.store.markAutoHandled([made.id]);
+      return [this.store.item(made.id)!];
+    });
+    this.bus.emit({ t: 'item', item });
+    this.addEvent(s.id, { kind: 'system', text: `Merged ${pr.repo_full_name}#${pr.number} (${item.key})` });
+    return { merged: true, item: item.key };
   }
 
   /** The GitHub repos ("owner/name") a work or release session commits to whose default branch requires signed commits (DISP-282). */
