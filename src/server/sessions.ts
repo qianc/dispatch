@@ -2524,7 +2524,7 @@ export class Sessions {
    * stop the turn, turn auto-merge off (nothing merges or deploys unseen) and tell the owner, once.
    */
   private chatNotSaved(sessionId: number, err: Error) {
-    console.error(`session ${sessionId}: chat not saved:`, err.message);
+    console.error('session %s: chat not saved: %s', sessionId, err.message);
     if (this.unsaved.has(sessionId)) return;
     this.unsaved.add(sessionId);
     const s = this.store.session(sessionId);
