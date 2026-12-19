@@ -49,6 +49,8 @@ interface ChatMode {
   intro?: ReactNode;
   /** @ tags these projects in a message (the Assistant, DISP-82) */
   projects?: MentionProject[];
+  /** more in the header, before New chat (the Assistant's model, DISP-298) */
+  actions?: ReactNode;
 }
 
 export { EVENT_PAGE };
@@ -313,6 +315,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
       actions={
         <>
           {!isAssistant && <SessionStatusChip status={s.status} busy={orchBusy ?? statusBusy} />}
+          {chat?.actions}
           {chat && <Button small variant="ghost" onClick={chat.onNew}>New chat</Button>}
           {chat?.onClose && <CloseButton onClick={chat.onClose} label="Close chat" />}
           {/* one tap to the plan: up to it on the orchestrator's own page, to the orchestrator's from one of its batches */}

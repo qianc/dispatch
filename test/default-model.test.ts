@@ -60,6 +60,21 @@ describe('the server default model', () => {
     expect((await s.call('GET', `/sessions/${b.id}`)).data.session.run_model).toBe('fake-opus');
   });
 
+  it('the Assistant chat answers on the model its owner picks, kept for the next message and chat (DISP-298)', async () => {
+    expect((await s.call('GET', '/assistant/model')).data).toEqual({ model: 'default' });
+    const chat = (await s.call('POST', '/assistant/messages', { text: 'hi' })).data as { id: number };
+    // 'default': the worker's own chat model, so the spec names none
+    expect(specOf(chat.id).chat_model).toBeUndefined();
+    expect((await s.call('PUT', '/assistant/model', { model: 'haiku' })).status).toBe(400);
+    expect((await s.call('PUT', '/assistant/model', { model: 'fable' })).data).toEqual({ model: 'fable' });
+    expect((await s.call('GET', '/assistant/model')).data).toEqual({ model: 'fable' });
+    expect(specOf(chat.id).chat_model).toBe('fable');
+    await s.call('POST', '/assistant/new');
+    const next = (await s.call('POST', '/assistant/messages', { text: 'again' })).data as { id: number };
+    expect(specOf(next.id).chat_model).toBe('fable');
+    await s.call('POST', '/assistant/new');
+  });
+
   it("Fable runs as Fable (DISP-297); a Haiku saved before Fable took its place starts on the server's model", async () => {
     expect(specOf((await batch({ model: 'fable' })).id).options).toMatchObject({ model: 'fable' });
     expect(specOf((await batch({ model: 'haiku' } as unknown as Partial<RunOptions>)).id).options).toMatchObject({ model: 'opus' });

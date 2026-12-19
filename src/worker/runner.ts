@@ -33,6 +33,8 @@ export interface AgentRunner {
   readonly sessionId: number;
   start(text: string): void;
   push(text: string): void;
+  /** The Assistant chat's model as the server sends it with a message (DISP-298): the next turn answers on it. */
+  setChatModel?(model: string | undefined): void;
   answer(localId: string, answer: InputAnswer): void;
   interrupt(): Promise<void>;
   close(): void;
@@ -452,7 +454,7 @@ export class ClaudeRunner implements AgentRunner {
       options: {
         cwd: this.deps.cwd,
         resume: this.spec.resume ?? undefined,
-        model: assistant ? this.opts.assistantModel : discuss ? this.opts.discussModel
+        model: assistant ? this.chatModel() : discuss ? this.opts.discussModel
           // the server names it (DISP-117); a spec without one never gets here (`ServerLink.refusal`)
           : this.spec.options.model,
         ...(this.spec.options.effort !== 'default' && !chat ? { effort: this.spec.options.effort } : {}),
@@ -503,6 +505,18 @@ export class ClaudeRunner implements AgentRunner {
       throw new Error(`Reading ${path} is not allowed. Allowed folders: ${this.readDirs().join(', ') || 'none'}.`);
     }
     return resolve(this.deps.cwd, path.replace(/^~(?=$|\/)/, homedir()));
+  }
+
+  /** What the Assistant chat answers on: its owner's pick, or the worker's own chat model. */
+  private chatModel() {
+    return this.spec.chat_model ?? this.opts.assistantModel;
+  }
+
+  setChatModel(model: string | undefined) {
+    if (this.spec.kind !== 'assistant' || model === this.spec.chat_model) return;
+    this.spec = { ...this.spec, chat_model: model };
+    // sent before the message that comes with it: that one is answered on the new model
+    void this.q?.setModel(this.chatModel()).catch(() => undefined);
   }
 
   push(text: string) {

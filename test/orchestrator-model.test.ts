@@ -124,7 +124,9 @@ describe('orchestrator model: the app', () => {
     const sheet = renderPage(createElement(ui.NewOrchestrationForm, { onDone: () => {} }), { qc });
     expect(offered(sheet)).toEqual(['Default', 'Fable', 'Opus', 'Sonnet']);
     expect(picked(sheet)[0]).toBe('Fable');
-    // the batches it starts keep their own choices
-    expect(sheet).toContain('Haiku');
+    // the batches it starts keep their own choices: Fable in Haiku's place (DISP-297)
+    const groups = [...sheet.matchAll(/role="radiogroup">(.*?)<\/div>/g)].map((g) => [...g[1].matchAll(/<button[^>]*>(.*?)<\/button>/g)].map((m) => m[1].replace(/<[^>]+>/g, '').trim()));
+    expect(groups).toContainEqual(['Default', 'Opus', 'Sonnet', 'Fable']);
+    expect(sheet).not.toContain('Haiku');
   });
 });

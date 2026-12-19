@@ -52,7 +52,7 @@ import type { WorkerEvent, WorkerHub } from './workerHub.ts';
 import type { Workers } from './workers.ts';
 import type { Users } from './users.ts';
 import type { Config } from './config.ts';
-import { getModelDefaults, withModelDefaults } from './modelDefaults.ts';
+import { getChatModel, getModelDefaults, withModelDefaults } from './modelDefaults.ts';
 import { isRefusal, needsGithub, removedStarter, type GithubIdentity, type IdentityRefusal } from './identity.ts';
 
 /** Resolves as whom a session started by `startedBy` acts on GitHub (identity.ts; set by app.ts). */
@@ -2264,6 +2264,8 @@ export class Sessions {
     const project = s.project_id ? this.store.project(s.project_id) : undefined;
     const schedule = s.kind === 'planner' && s.schedule_id ? this.store.schedule(s.schedule_id) : undefined;
     const orchestration = s.kind === 'orchestrator' ? this.orchestrationOf?.(s) ?? null : null;
+    // the Assistant chat's model, as its owner picks it now (DISP-298): each message goes with the latest choice
+    const chatModel = s.kind === 'assistant' ? getChatModel(this.store.db, s.started_by) : 'default';
     if (isRefusal(identity)) throw refusalError(identity);
     const user = identity?.source === 'user' ? identity : null;
     // the PR views say whose account it acted as (Phase 6)
@@ -2303,6 +2305,7 @@ export class Sessions {
       ...(schedule ? { schedule: { name: schedule.name, scope_md: schedule.scope_md, max_batches: schedule.max_batches } } : {}),
       ...(schedule && s.run_kind ? { run: this.runSpec(s, schedule) } : {}),
       ...(s.release ? { release: s.release } : {}),
+      ...(chatModel !== 'default' ? { chat_model: chatModel } : {}),
       ...(s.github_check ? { github_check: true } : {}),
       ...(this.signedRepos(s)?.length ? { signed_repos: this.signedRepos(s) } : {}),
       ...(orchestration ? { orchestration: orchestration.spec } : {}),
