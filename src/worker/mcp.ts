@@ -153,7 +153,10 @@ const scheduleFields = () => ({
   days: z.array(z.number().int().min(0).max(6)).optional().describe('Weekdays it runs on, 0 = Sunday … 6 = Saturday; default every day'),
   scope_md: z.string().optional().describe('What the planner may pick, in prose: types, efforts, tags, modules, e.g. "Bugs of effort XS to M, and backlog items of effort XS to S. Start them without a plan."'),
   max_batches: z.number().int().min(1).max(10).optional().describe('The most batches one run may start (default 1)'),
-  run_kind: z.string().nullable().optional().describe('A run kind instead of the batch planner: "github-review" (daily GitHub review: merges safe bot PRs, starts fixes, files the rest) or "audit" (a report to pick work from); null = the batch planner. The scope then says what the run covers.'),
+  run_kind: z.string().nullable().optional().describe('A run kind instead of the batch planner: "github-review" (daily GitHub review: merges safe bot PRs, starts fixes, files the rest), "audit" (a report to pick work from), or "prompt" (an orchestration of `prompt` over `project_keys`, finished as `finish` says); null = the batch planner. For github-review and audit the scope says what the run covers.'),
+  prompt: z.string().nullable().optional().describe('run_kind "prompt": the whole goal, in the owner\'s words (markdown). Each run files items for the work it finds, plans and starts the batches without a plan approval, and stops and notifies the owner if the goal is unclear'),
+  project_keys: z.array(z.string()).nullable().optional().describe('run_kind "prompt": the projects it works in: this project and its neighbour projects'),
+  finish: z.enum(['review', 'merge', 'deploy']).nullable().optional().describe('run_kind "prompt": how its batches finish: review (PR left for the owner, the default), merge (merged by itself; options.auto_merge "local" for a local merge, else on GitHub), deploy (merged, then the repo\'s deploy command)'),
   repos: z.array(z.string()).optional().describe('A run kind\'s repos, "owner/name", also of other projects (one run per project); empty = this project\'s repos'),
   options: z.object({
     model: z.string().optional(),
@@ -484,7 +487,10 @@ function orchestratorTools(rpc: Rpc, editItems: boolean): SdkMcpToolDefinition<a
       minutes: z.number().describe('From 5 to 10080 (7 days)'),
       reason: z.string().describe('What to look at when the timer wakes you'),
     }, call(rpc, 'wake_me_in')),
-    tool('finish', 'End the orchestration when every step is done, failed or skipped. Write your full summary in the chat first. The owner then marks it complete, or writes to you to re-plan.', {
+    tool('cannot_run', 'Only in a scheduled run nobody watches, before any plan: stop because the goal is unclear or needs work outside your projects. The owner is told; they may reply to you.', {
+      reason: z.string().describe('What is unclear or out of scope, and what you would need'),
+    }, call(rpc, 'cannot_run')),
+    tool('finish', 'End the orchestration when every step is done, failed or skipped (in a scheduled run, also when there is nothing to do). Write your full summary in the chat first. The owner then marks it complete, or writes to you to re-plan; a scheduled run that changed nothing closes by itself.', {
       result: z.string().describe('Short form of your summary: what was done, what failed or was left out and why, and whether the goal is met (a few lines)'),
     }, call(rpc, 'finish')),
   ];

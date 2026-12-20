@@ -1191,6 +1191,11 @@ export class GitHub {
     const s = this.sessionOf(pr);
     if (!repo?.deploy_command || !s) return;
     const name = pr.repo_full_name.split('/').pop();
+    // its schedule merges without deploying (DISP-307)
+    if (s.options.deploy === false) {
+      this.store.addEvent(s.id, { kind: 'system', text: `Merged ${name}; not deployed: this run merges without deploying.` });
+      return;
+    }
     // as the starter (their credential: the worker forgets it when the session closes)
     if (this.hub.send(s.worker_id, { t: 'deploy', session_id: s.id, repo, github: this.credOf(s) })) {
       this.store.addEvent(s.id, { kind: 'system', text: `Deploying ${name}: ${repo.deploy_command}` });

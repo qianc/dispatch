@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Item, Session } from '../src/shared/types.ts';
-import { runKinds } from '../src/server/scheduler.ts';
+import { PROMPT_KIND, runKinds } from '../src/server/scheduler.ts';
 import { dispatchMcp } from '../src/worker/mcp.ts';
 import { plannerPrompt } from '../src/worker/prompts.ts';
 import { prServer } from './project-prs-helpers.ts';
@@ -26,7 +26,8 @@ describe('run kinds', () => {
     expect(runKinds().map((k) => k.id)).toEqual(expect.arrayContaining(['audit', 'github-review']));
     const dir = mkdtempSync(join(tmpdir(), 'kinds-'));
     writeFileSync(join(dir, 'refactor.md'), '# Refactoring\n\nFind code to merge.\n');
-    expect(runKinds(dir)).toEqual([{ id: 'refactor', title: 'Refactoring', brief: 'Find code to merge.' }]);
+    // the prompt kind (DISP-307) is built in, before the files
+    expect(runKinds(dir)).toEqual([PROMPT_KIND, { id: 'refactor', title: 'Refactoring', brief: 'Find code to merge.' }]);
   });
 
   it('refuses an unknown kind and a local repo', async () => {

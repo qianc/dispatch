@@ -111,6 +111,17 @@ describe('assistant tools (server side)', () => {
     await expect(rpc('delete_schedule', { id: made.id })).rejects.toThrow(/No schedule/);
   });
 
+  it('creates and changes a prompt schedule: a goal over projects, finished as chosen (DISP-307)', async () => {
+    await s.call('POST', '/projects', { key: 'SITE', name: 'Support site' });
+    await s.call('PATCH', '/projects/DECKS', { neighbours: ['SITE'] });
+    const made = (await rpc('create_schedule', { project_key: 'DECKS', name: 'Docs', at_time: '04:00', run_kind: 'prompt', prompt: 'Review DECKS and update the docs on SITE.', project_keys: ['DECKS', 'site'], finish: 'deploy' })) as { id: number };
+    expect(made).toMatchObject({ run_kind: 'prompt', prompt: 'Review DECKS and update the docs on SITE.', project_keys: ['DECKS', 'SITE'], finish: 'deploy' });
+    expect(await rpc('update_schedule', { id: made.id, finish: 'merge', project_keys: ['DECKS'] })).toMatchObject({ finish: 'merge', project_keys: ['DECKS'] });
+    await expect(rpc('update_schedule', { id: made.id, prompt: '' })).rejects.toThrow(/needs its prompt/);
+    await expect(rpc('create_schedule', { project_key: 'DECKS', name: 'x', at_time: '04:00', run_kind: 'prompt', prompt: 'x', project_keys: ['NOPE'] })).rejects.toThrow(/No project NOPE/);
+    await rpc('delete_schedule', { id: made.id });
+  });
+
   it('proposes sessions instead of starting them, and the card can be used once', async () => {
     await rpc('propose_session', { type: 'batch', project_key: 'DECKS', item_keys: ['DECKS-1'], prompt: 'go' });
     await rpc('propose_session', { type: 'planner', project_key: 'DECKS' });

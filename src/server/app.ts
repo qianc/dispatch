@@ -215,7 +215,6 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   };
   const devices = new Devices(db);
   const access = new Access(cfg, db, auth, devices, users);
-  const scheduler = new Scheduler(store, sessions, bus);
   const orchestrator = new Orchestrator({
     store, bus, sessions, notifier, merging: () => github.mergingNow,
     // only a worker can ask Claude: the orchestrator's own, on its account. Short: a title is not worth a long wait (DISP-110)
@@ -227,6 +226,7 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
     },
     prFiles: async (id) => (await github.detail(id)).files,
   });
+  const scheduler = new Scheduler(store, sessions, bus, orchestrator);
   sessions.onOrchestratorIdle = (s) => orchestrator.onIdle(s);
   sessions.delegateInput = (s, input) => orchestrator.delegate(s, input);
   // a step's batch tells its orchestration, and the owner hears only what needs them (DISP-122)

@@ -3,7 +3,7 @@
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { detectScales, type MdSection } from '../shared/markdownSections.ts';
-import { DEFAULT_EFFORT_SCALE, DEFAULT_IMPORTANCE_SCALE, ITEM_STATUSES, OPEN_ITEM_STATUSES, scheduleInput, schedulePatch, SOURCE_KINDS, tagList, type Project, type Repo, type Schedule, type Session } from '../shared/types.ts';
+import { DEFAULT_EFFORT_SCALE, DEFAULT_IMPORTANCE_SCALE, ITEM_STATUSES, OPEN_ITEM_STATUSES, PROMPT_RUN_KIND, scheduleInput, schedulePatch, SOURCE_KINDS, tagList, type Project, type Repo, type Schedule, type Session } from '../shared/types.ts';
 import type { Bus } from './bus.ts';
 import type { GitHub } from './github.ts';
 import type { Sessions } from './sessions.ts';
@@ -144,7 +144,9 @@ export class AssistantTools {
 
   /** A run's repos by name ("owner/name", any project) as the ids a schedule keeps (DISP-296). */
   private withRepoIds(p: Record<string, unknown>) {
-    const { repos, ...rest } = p;
+    // a prompt run's goal is `prompt` in the tool, prompt_md in the schedule (DISP-307)
+    const { repos, prompt, ...rest } = p;
+    if (prompt !== undefined) rest.prompt_md = prompt;
     if (!Array.isArray(repos)) return rest;
     const all = this.store.projects().flatMap((pr) => this.store.repos(pr.id));
     return {
@@ -162,7 +164,9 @@ export class AssistantTools {
     const key = this.store.project(sc.project_id)!.key;
     return {
       id: v.id, project: key, name: v.name, at_time: v.at_time, time_zone: v.time_zone, days: v.days, scope_md: v.scope_md, max_batches: v.max_batches,
-      options: v.options, run_kind: v.run_kind ?? undefined, repos: v.repo_ids?.map((id) => this.store.repo(id)).filter((r) => !!r).map((r) => repoName(r!)), enabled: v.enabled, paused_by_disable: v.paused_by_disable || undefined, owner: v.owner, next_run: v.next_run,
+      options: v.options, run_kind: v.run_kind ?? undefined,
+      ...(v.run_kind === PROMPT_RUN_KIND ? { prompt: v.prompt_md ?? '', project_keys: v.project_keys, finish: v.finish } : {}),
+      repos: v.repo_ids?.map((id) => this.store.repo(id)).filter((r) => !!r).map((r) => repoName(r!)), enabled: v.enabled, paused_by_disable: v.paused_by_disable || undefined, owner: v.owner, next_run: v.next_run,
       last_run: v.last_session ? { session: v.last_session.id, status: v.last_session.status, link: `/s/${v.last_session.id}` } : null, last_error: v.last_error ?? undefined,
       link: `/p/${key}`,
     };

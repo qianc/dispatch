@@ -3,7 +3,7 @@
 // its scope, the owner's approval of the plan, the order of the steps and the number at once.
 import type { StartSpec } from '../shared/protocol.ts';
 import { autoMergePending, failureReason, finishGaps, finishedAttention } from '../shared/attention.ts';
-import { FINAL_STATUSES, type BranchFile, type CheckLevel, minorChangeInput, orchestratorDefaults, orchestratorModel, planInput, proposedItemSchema, sessionStatusWords, type OrchestratorDefaults, type Attention, type DeployState, type Item, type LiveEvent, type NotifyOwner, type Orchestration, type OrchestrationPatch, type OrchestrationStep, type PendingInput, type PlanProposal, type Project, type StepOffer, type Repo, type RunOptions, type Session, type StepState } from '../shared/types.ts';
+import { FINAL_STATUSES, type BranchFile, type CheckLevel, minorChangeInput, orchestratorDefaults, orchestratorModel, planInput, proposedItemSchema, sessionStatusWords, type OrchestratorDefaults, type Attention, type DeployState, type Item, type LiveEvent, type NotifyOwner, type Orchestration, type OrchestrationPatch, type OrchestrationStep, type PendingInput, type PlanProposal, type Project, type StepOffer, type Repo, type RunOptions, type Schedule, type Session, type StepState } from '../shared/types.ts';
 import type { z } from 'zod';
 import type { orchestrationInput } from '../shared/types.ts';
 import { cleanTitle, firstWordsTitle } from '../shared/orchestrationTitle.ts';
@@ -58,6 +58,12 @@ const MERGE_SETTING: Record<RunOptions['auto_merge'], string> = {
   github: 'it is merged by itself on GitHub when its checks pass',
   local: 'it is merged by itself with a local merge when its checks pass',
 };
+
+/** A prompt schedule's finish option as its batches' run options (DISP-307): review leaves the PR to the owner; merge and deploy merge it (on GitHub unless the schedule merges locally), and only deploy runs the repo's deploy command. */
+export function finishOptions(options: RunOptions, finish: NonNullable<Schedule['finish']>): RunOptions {
+  if (finish === 'review') return { ...options, auto_merge: 'off' };
+  return { ...options, auto_merge: options.auto_merge === 'local' ? 'local' : 'github', deploy: finish === 'deploy' };
+}
 
 export class Orchestrator {
   private store: Store;
@@ -263,6 +269,7 @@ export class Orchestrator {
         max_children: o.max_children,
         answer_children: o.answer_children,
         status_md: this.statusText(o),
+        ...(o.unattended ? { unattended: true } : {}),
       },
     };
   }
@@ -351,7 +358,7 @@ export class Orchestrator {
 
   // ---------- starting ----------
 
-  start(input: Omit<z.infer<typeof orchestrationInput>, 'notify_owner'> & { notify_owner?: NotifyOwner }, startedBy: string | null): Orchestration {
+  start(input: Omit<z.infer<typeof orchestrationInput>, 'notify_owner'> & { notify_owner?: NotifyOwner }, startedBy: string | null, scheduled?: Schedule): Orchestration {
     const keys = [...new Set(input.project_keys.map((k) => k.trim().toUpperCase()))];
     const projects = keys.map((k) => {
       const p = this.store.projectByKey(k);
@@ -360,15 +367,32 @@ export class Orchestrator {
       return p;
     });
     const title = input.title?.trim() || firstWordsTitle(input.goal);
-    const prompt = `${input.goal}\n\nRead the trackers and the code of the projects in your instructions, ask me what is unclear, and then propose the plan with set_plan.`;
+    const prompt = scheduled
+      ? `It is time for the scheduled run "${scheduled.name}". Its goal:\n\n${input.goal}\n\nNobody is watching this run. Read the trackers and the code of the projects in your instructions. File an item (create_item) for each piece of work you find, unless an open item already covers it. Then plan it with set_plan: the plan approves itself, and you start its steps. If the goal is unclear or outside these projects, call cannot_run with the reason. If there is nothing to do, call finish with a short report.`
+      : `${input.goal}\n\nRead the trackers and the code of the projects in your instructions, ask me what is unclear, and then propose the plan with set_plan.`;
     // its own model and effort: what was picked, else the starter's default
     const mine = this.defaults(startedBy);
-    const session = this.sessions.startOrchestrator({ title, prompt, first: projects[0], model: input.model ?? mine.model, effort: input.effort ?? mine.effort }, startedBy, (s) =>
-      this.store.createOrchestration({ session_id: s.id, goal: input.goal, project_ids: projects.map((p) => p.id), max_children: input.max_children, options: input.options, answer_children: input.answer_children, notify_owner: input.notify_owner, cost_limit_usd: input.cost_limit_usd }));
+    const session = this.sessions.startOrchestrator({ title, prompt, first: projects[0], model: input.model ?? mine.model, effort: input.effort ?? mine.effort, schedule_id: scheduled?.id }, startedBy, (s) =>
+      this.store.createOrchestration({ session_id: s.id, goal: input.goal, project_ids: projects.map((p) => p.id), max_children: input.max_children, options: input.options, answer_children: input.answer_children, notify_owner: input.notify_owner, cost_limit_usd: input.cost_limit_usd, unattended: !!scheduled }));
     this.emit(session.id);
     // a model names it, once, and nothing waits for that: no title given means the owner wrote none
     if (!input.title?.trim()) void this.nameIt(session, title, input.goal, projects.map((p) => `${p.key} (${p.name})`));
     return this.view(session.id);
+  }
+
+  /**
+   * A prompt schedule's slot (DISP-307): an unattended orchestration of its prompt over its projects,
+   * as its owner. Its batches finish as the schedule says. One open run per schedule.
+   */
+  startScheduled(schedule: Schedule): Orchestration {
+    const open = this.store.liveOrchestrations().find((o) => this.store.session(o.session_id)?.schedule_id === schedule.id && !FINAL_STATUSES.includes(o.status));
+    if (open) throw new SessionError(`The last run of "${schedule.name}" (#${open.session_id}) has not finished yet.`, 409);
+    const keys = (schedule.project_ids ?? []).flatMap((id) => this.store.project(id)?.key ?? []);
+    if (!keys.length) throw new SessionError('This prompt run has no project.');
+    return this.start({
+      goal: schedule.prompt_md ?? '', title: `Scheduled: ${schedule.name}`, project_keys: keys, max_children: 2, answer_children: true, cost_limit_usd: null,
+      options: finishOptions(schedule.options, schedule.finish ?? 'review'),
+    }, schedule.owner, schedule);
   }
 
   /**
@@ -470,6 +494,8 @@ export class Orchestrator {
         return this.childView(o, Number(p.session_id), p.diff === true);
       case 'finish':
         return this.finish(s, o, String(p.result ?? '').trim());
+      case 'cannot_run':
+        return this.cannotRun(s, o, String(p.reason ?? '').trim());
       case 'answer_session':
         return this.answerSession(s, o, p);
       case 'hand_to_owner': {
@@ -606,9 +632,18 @@ export class Orchestrator {
       this.store.replaceSteps(o.session_id, plan.steps);
       this.store.updateOrchestration(o.session_id, { plan_md: plan.plan_md, plan_approved: false, phase: 'plan', plan_version: o.plan_version + 1 });
     });
+    const steps = `${plan.steps.length} step${plan.steps.length === 1 ? '' : 's'}`;
+    // a scheduled run nobody watches (DISP-307): its first plan is the schedule's, approved as it is set
+    if (o.unattended && !o.plan_approved) {
+      this.store.updateOrchestration(o.session_id, { plan_approved: true, phase: 'run', plan_notified_version: o.plan_version + 1 });
+      this.sessions.systemNote(s.id, `Plan set: ${steps}, approved by the schedule (nobody approves a scheduled run's first plan).`);
+      this.emit(o.session_id);
+      const after = this.must(o.session_id);
+      return `The plan is approved: this is a scheduled run, its first plan needs nobody. Start the ready steps now (${this.readySteps(after).map((x) => x.id).join(', ') || 'none is ready'}) with start_step, then end your turn.`;
+    }
     // it takes its batches' questions only while an approved plan runs
     this.handOverAll(o.session_id, 'The orchestrator changed its plan and waits for your approval: this is yours.');
-    this.sessions.systemNote(s.id, `Plan proposed: ${plan.steps.length} step${plan.steps.length === 1 ? '' : 's'}`);
+    this.sessions.systemNote(s.id, `Plan proposed: ${steps}`);
     this.emit(o.session_id);
     return 'The plan is shown to the owner with an Approve button. Nothing starts before they approve. Explain the plan briefly, then stop and wait.';
   }
@@ -813,25 +848,63 @@ export class Orchestrator {
    * who reads the summary and marks it complete, or writes to it to re-plan (DISP-121).
    */
   private finish(s: Session, o: Orchestration, result: string): string {
-    if (o.phase !== 'run') throw new Error(`The orchestration is ${o.phase === 'plan' ? 'not approved yet' : o.phase}.`);
+    // a scheduled run that found nothing to do finishes before any plan (DISP-307)
+    const nothingToDo = o.unattended && o.phase === 'plan' && !o.steps.length;
+    if (o.phase !== 'run' && !nothingToDo) throw new Error(`The orchestration is ${o.phase === 'plan' ? 'not approved yet' : o.phase}.`);
     const busy = o.steps.find((x) => x.state === 'running' || x.state === 'review');
     if (busy) throw new Error(`Step ${busy.position} is still ${busy.state === 'review' ? 'in review' : 'running'}: finish when every step is done, failed or skipped.`);
     this.store.updateOrchestration(o.session_id, { phase: 'done' });
     this.store.dropTimers(o.session_id);
     if (result) this.store.updateSession(s.id, { last_text: result.slice(0, 300) });
+    if (o.unattended) this.keepReport(s, o, result);
     // in the chat, whatever the summary says: whether the goal is met, from the steps themselves
     const gaps = finishGaps(o);
     this.sessions.systemNote(s.id, gaps ? `Finished, but the goal is not fully met: ${gaps}.` : 'Finished: every step is done.');
     // else the turn's end tells the owner: finish_notified is still false (DISP-165)
     if (this.store.session(s.id)!.status === 'idle') this.finished(s.id);
     this.emit(o.session_id);
+    if (o.unattended && !this.changedAnything(o)) return 'Finished. End your turn now: this run changed nothing, so it closes by itself with your report.';
     return 'Finished. End your turn now: the owner reads your summary and marks the orchestration complete, or writes to you to re-plan.';
+  }
+
+  /** A scheduled run's report (DISP-307) goes into the sources of the items it filed; with none, into a source of its first project. */
+  private keepReport(s: Session, o: Orchestration, result: string) {
+    const body = result || 'The run finished with no report.';
+    const own: number[] = o.project_ids.flatMap((id) => this.store.sources(id).filter((src) => src.kind === 'agent_session' && src.session_id === s.id).map((src) => src.id));
+    if (!own.length && o.project_ids.length) own.push(this.sessions.agentSource(s, o.project_ids[0]).id);
+    for (const id of own) this.store.updateSource(id, { body_md: body });
+  }
+
+  /** Whether any of its batches opened a pull request: a run without one changed nothing. */
+  private changedAnything(o: Orchestration): boolean {
+    return o.steps.some((x) => !!x.child_session_id && this.store.prs({ session_id: x.child_session_id }).length > 0);
+  }
+
+  /**
+   * A scheduled run cannot go on (DISP-307): its goal is unclear or outside its projects. It stops
+   * before any plan and waits for the owner, who is told when the turn ends. Their reply makes it a
+   * watched orchestration again (ownerWrote).
+   */
+  private cannotRun(s: Session, o: Orchestration, reason: string): string {
+    if (!o.unattended) throw new Error('Only a scheduled run that nobody watches stops this way: ask the owner in your reply instead.');
+    if (o.phase !== 'plan') throw new Error('The plan is already running: hand what you cannot do to the owner, or finish.');
+    if (!reason) throw new Error('Give the reason: what is unclear, or what is outside the projects.');
+    this.store.updateSession(s.id, { last_text: `Stopped: ${reason}`.slice(0, 300) });
+    this.sessions.systemNote(s.id, `The scheduled run stopped before planning: ${reason}`);
+    this.emit(o.session_id);
+    return 'Stopped. End your turn now with the reason and what you would need: the owner is told, and may reply to you.';
   }
 
   /** A finished orchestration waits for its owner: one push with the result. */
   private finished(sessionId: number) {
     this.store.updateOrchestration(sessionId, { finish_notified: true });
     const s = this.store.session(sessionId)!;
+    // a scheduled run that changed nothing closes by itself, with no push: its report is the schedule's last result (DISP-307)
+    const o = this.store.orchestration(sessionId)!;
+    if (o.unattended && !this.changedAnything(o)) {
+      this.sessions.finish(sessionId, 'completed');
+      return this.emit(sessionId);
+    }
     this.flushOwner(sessionId);
     // the batches it completed without a push are counted here, the one push at the end (DISP-122)
     const quiet = this.store.quietLog(sessionId, 1000).filter((e) => e.text.includes('session completed')).length;
@@ -849,6 +922,11 @@ export class Orchestrator {
     // the owner answered what it waits for: its timers may go on (DISP-217)
     this.store.setTimerStreak(sessionId, 0);
     const o = this.store.orchestration(sessionId);
+    // the owner is here now: from this message on, a new plan waits for their approval (DISP-307)
+    if (o?.unattended) {
+      this.store.updateOrchestration(sessionId, { unattended: false });
+      this.sessions.systemNote(sessionId, 'The owner wrote: this run is watched now, and its plans wait for their approval.');
+    }
     if (o?.phase !== 'done') return;
     this.store.updateOrchestration(sessionId, { phase: 'run', finish_notified: false });
     this.sessions.systemNote(sessionId, 'Opened again by the owner\'s message.');
@@ -1881,7 +1959,8 @@ export class Orchestrator {
     const merged = prs.some((p) => p.state === 'merged');
     const deploys = Object.values(step.deploys);
     const merging = this.merging();
-    const deployComing = prs.some((p) => p.state === 'merged' && merging.has(p.id) && !!this.store.repo(p.repo_id)?.deploy_command);
+    // a batch told not to deploy (a prompt schedule that only merges, DISP-307) has no deploy coming
+    const deployComing = child.options.deploy !== false && prs.some((p) => p.state === 'merged' && merging.has(p.id) && !!this.store.repo(p.repo_id)?.deploy_command);
     let state: StepState = 'running';
     let note: string | null = null;
     let stoppedMerge = false;

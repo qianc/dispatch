@@ -783,6 +783,9 @@ export class Store {
       owner: (r.owner as string | null) ?? null,
       run_kind: (r.run_kind as string | null) ?? null,
       repo_ids: json<number[] | null>(r.repo_ids, null),
+      prompt_md: (r.prompt_md as string | null) ?? null,
+      project_ids: json<number[] | null>(r.project_ids, null),
+      finish: (r.finish as Schedule['finish']) ?? null,
       created_at: String(r.created_at),
       updated_at: String(r.updated_at),
     };
@@ -793,22 +796,23 @@ export class Store {
       ? this.db.all('SELECT * FROM schedules ORDER BY id')
       : this.db.all('SELECT * FROM schedules WHERE project_id = ? ORDER BY at_time, id', projectId)).map((r) => this.toSchedule(r));
   }
-  /** A project's schedules, and those of other projects whose run covers one of its repos (DISP-296). */
+  /** A project's schedules, and those of other projects whose run covers one of its repos (DISP-296) or names it (a prompt run, DISP-307). */
   schedulesCovering(projectId: number): Schedule[] {
     return this.db.all(
-      `SELECT * FROM schedules s WHERE s.project_id = ? OR EXISTS (SELECT 1 FROM json_each(s.repo_ids) j JOIN repos r ON r.id = j.value WHERE r.project_id = ?) ORDER BY s.at_time, s.id`,
-      projectId, projectId,
+      `SELECT * FROM schedules s WHERE s.project_id = ? OR EXISTS (SELECT 1 FROM json_each(s.repo_ids) j JOIN repos r ON r.id = j.value WHERE r.project_id = ?)
+         OR EXISTS (SELECT 1 FROM json_each(s.project_ids) j WHERE j.value = ?) ORDER BY s.at_time, s.id`,
+      projectId, projectId, projectId,
     ).map((r) => this.toSchedule(r));
   }
   schedule(id: number): Schedule | undefined {
     const r = this.db.get('SELECT * FROM schedules WHERE id = ?', id);
     return r && this.toSchedule(r);
   }
-  createSchedule(projectId: number, s: Pick<Schedule, 'name' | 'at_time' | 'days' | 'scope_md' | 'max_batches' | 'options' | 'enabled' | 'last_slot'> & Partial<Pick<Schedule, 'run_kind' | 'repo_ids'>> & { owner: string }): Schedule {
+  createSchedule(projectId: number, s: Pick<Schedule, 'name' | 'at_time' | 'days' | 'scope_md' | 'max_batches' | 'options' | 'enabled' | 'last_slot'> & Partial<Pick<Schedule, 'run_kind' | 'repo_ids' | 'prompt_md' | 'project_ids' | 'finish'>> & { owner: string }): Schedule {
     const { lastId } = this.db.run(
-      'INSERT INTO schedules (project_id, name, at_time, days, scope_md, max_batches, options, enabled, last_slot, owner, run_kind, repo_ids) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO schedules (project_id, name, at_time, days, scope_md, max_batches, options, enabled, last_slot, owner, run_kind, repo_ids, prompt_md, project_ids, finish) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       projectId, s.name, s.at_time, JSON.stringify(s.days), s.scope_md, s.max_batches, JSON.stringify(s.options), s.enabled ? 1 : 0, s.last_slot, s.owner,
-      s.run_kind ?? null, s.repo_ids ? JSON.stringify(s.repo_ids) : null,
+      s.run_kind ?? null, s.repo_ids ? JSON.stringify(s.repo_ids) : null, s.prompt_md ?? null, s.project_ids ? JSON.stringify(s.project_ids) : null, s.finish ?? null,
     );
     return this.schedule(lastId)!;
   }
@@ -818,7 +822,7 @@ export class Store {
     for (const [k, v] of Object.entries(patch)) {
       if (v === undefined) continue;
       sets.push(`${k} = ?`);
-      params.push(k === 'days' || k === 'options' || (k === 'repo_ids' && v) ? JSON.stringify(v) : typeof v === 'boolean' ? (v ? 1 : 0) : (v as string | number | null));
+      params.push(k === 'days' || k === 'options' || ((k === 'repo_ids' || k === 'project_ids') && v) ? JSON.stringify(v) : typeof v === 'boolean' ? (v ? 1 : 0) : (v as string | number | null));
     }
     this.db.run(`UPDATE schedules SET ${sets.join(', ')} WHERE id = ?`, ...params, id);
     return this.schedule(id)!;
@@ -886,6 +890,7 @@ export class Store {
       notify_owner: r.notify_owner === 'all' ? 'all' : 'needs_you',
       quiet_log: this.quietLog(id),
       options: { ...DEFAULT_RUN_OPTIONS, ...json<Partial<RunOptions>>(r.options, {}) },
+      unattended: bool(r.unattended),
       steps: this.db.all(`${STEP_SELECT} WHERE st.orchestration_id = ? ORDER BY st.position`, id).map((x) => this.toStep(x)),
       proposal: json<PlanProposal | null>(r.proposal, null),
       changes: this.planChanges(id),
@@ -900,9 +905,9 @@ export class Store {
       updated_at: String(r.updated_at),
     };
   }
-  createOrchestration(o: { session_id: number; goal: string; project_ids: number[]; max_children: number; options: RunOptions; answer_children?: boolean; notify_owner?: NotifyOwner; cost_limit_usd?: number | null }) {
-    this.db.run('INSERT INTO orchestrations (session_id, goal, project_ids, max_children, options, answer_children, notify_owner, cost_limit_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      o.session_id, o.goal, JSON.stringify(o.project_ids), o.max_children, JSON.stringify(o.options), o.answer_children === false ? 0 : 1, o.notify_owner ?? 'needs_you', o.cost_limit_usd ?? null);
+  createOrchestration(o: { session_id: number; goal: string; project_ids: number[]; max_children: number; options: RunOptions; answer_children?: boolean; notify_owner?: NotifyOwner; cost_limit_usd?: number | null; unattended?: boolean }) {
+    this.db.run('INSERT INTO orchestrations (session_id, goal, project_ids, max_children, options, answer_children, notify_owner, cost_limit_usd, unattended) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      o.session_id, o.goal, JSON.stringify(o.project_ids), o.max_children, JSON.stringify(o.options), o.answer_children === false ? 0 : 1, o.notify_owner ?? 'needs_you', o.cost_limit_usd ?? null, o.unattended ? 1 : 0);
   }
   /** The orchestration an orchestrator session holds, with its steps in plan order. */
   orchestration(sessionId: number): Orchestration | undefined {
@@ -917,7 +922,7 @@ export class Store {
   liveOrchestrations(): Orchestration[] {
     return this.db.all(`${ORCH_SELECT} WHERE o.phase NOT IN ('done', 'stopped') ORDER BY o.session_id DESC`).map((r) => this.toOrchestration(r));
   }
-  updateOrchestration(sessionId: number, patch: Partial<Pick<Orchestration, 'phase' | 'paused_from' | 'plan_md' | 'plan_approved' | 'plan_version' | 'plan_notified_version' | 'finish_notified' | 'max_children' | 'project_ids' | 'answer_children' | 'notify_owner' | 'cost_limit_usd' | 'paused_reason' | 'options' | 'proposal'>>) {
+  updateOrchestration(sessionId: number, patch: Partial<Pick<Orchestration, 'phase' | 'paused_from' | 'plan_md' | 'plan_approved' | 'plan_version' | 'plan_notified_version' | 'finish_notified' | 'max_children' | 'project_ids' | 'answer_children' | 'notify_owner' | 'cost_limit_usd' | 'paused_reason' | 'options' | 'proposal' | 'unattended'>>) {
     const sets: string[] = ['updated_at = ?'];
     const params: (string | number | null)[] = [now()];
     for (const [k, v] of Object.entries(patch)) {
