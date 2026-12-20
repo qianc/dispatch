@@ -1,3 +1,4 @@
+import { QueryClient } from '@tanstack/react-query';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_RUN_OPTIONS, type Project, type Session, type SessionEvent } from '../src/shared/types.ts';
@@ -8,11 +9,13 @@ vi.mock('../web/src/wide.ts', () => ({ useWide: () => true, useVeryWide: () => t
 // DISP-294: what a run handled by itself shows with its own icon; DISP-295: a report card to tick findings in.
 let SessionRow: typeof import('../web/src/components/items.tsx').SessionRow;
 let Transcript: typeof import('../web/src/components/transcript.tsx').Transcript;
+let ScheduleForm: typeof import('../web/src/components/schedules.tsx').ScheduleForm;
 beforeEach(async () => {
   vi.resetModules();
   stubBrowser();
   ({ SessionRow } = await import('../web/src/components/items.tsx'));
   ({ Transcript } = await import('../web/src/components/transcript.tsx'));
+  ({ ScheduleForm } = await import('../web/src/components/schedules.tsx'));
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -41,5 +44,30 @@ describe('runs in the UI', () => {
     expect(text).toMatch(/Report · Security audit.*One finding\..*SQL injection.*me\/app.*high.*Bind the parameter.*Evidence.*src\/db\.ts:9/);
     expect(text).toContain('Create 1 items');
     expect(text).toContain('Start a batch (1)');
+  });
+
+  it('a prompt schedule (DISP-307) shows its prompt, its projects (this one and its neighbours) and how it finishes, not repos or a scope', () => {
+    const qc = new QueryClient();
+    const aa = { id: 1, key: 'AA', name: 'Alpha', neighbours: ['BB'], repos: [] };
+    const bb = { id: 2, key: 'BB', name: 'Beta', neighbours: [], repos: [] };
+    const cc = { id: 3, key: 'CC', name: 'Gamma', neighbours: [], repos: [] };
+    qc.setQueryData(['projects'], [aa, bb, cc]);
+    qc.setQueryData(['me'], { user: 'local', is_owner: true, time_zone: 'UTC' });
+    qc.setQueryData(['run-kinds'], [{ id: 'prompt', title: 'Prompt', brief: 'x' }]);
+    const schedule = {
+      id: 4, project_id: 1, project_key: 'AA', name: 'Docs', at_time: '03:00', days: [1], scope_md: '', max_batches: 1, options: { ...DEFAULT_RUN_OPTIONS, auto_merge: 'github' }, enabled: true,
+      paused_by_disable: false, last_slot: null, last_session_id: null, last_error: null, owner: 'local', run_kind: 'prompt', repo_ids: null, prompt_md: 'Update the docs.', project_ids: [1, 2],
+      project_keys: ['AA', 'BB'], finish: 'deploy', time_zone: 'UTC', next_run: null, last_session: null, last_runs: [], created_at: '', updated_at: '',
+    };
+    const html = renderPage(createElement(ScheduleForm, { project: aa as never, schedule: schedule as never, onDone: () => {} }), { qc });
+    const text = textOf(html);
+    expect(html).toContain('aria-label="Prompt"');
+    expect(text).toContain('Update the docs.');
+    expect(html).toContain('aria-label="Project AA"');
+    expect(html).toContain('aria-label="Project BB"');
+    expect(html).not.toContain('aria-label="Project CC"');
+    expect(text).toMatch(/Merged by itself when the checks pass \(on GitHub.*then the repo's deploy command runs/);
+    expect(html).not.toContain('aria-label="Scope"');
+    expect(html).not.toContain('aria-label="Most batches per run"');
   });
 });

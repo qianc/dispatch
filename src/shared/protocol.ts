@@ -58,6 +58,8 @@ export interface StartSpec {
     answer_children?: boolean;
     /** the plan with each step's state, and which steps can start now */
     status_md: string;
+    /** a scheduled run nobody watches (DISP-307): its first plan approves itself */
+    unattended?: boolean;
   };
 }
 
@@ -224,7 +226,7 @@ export type RpcMethod = 'list_items' | 'get_item' | 'get_image' | 'add_to_batch'
   /** a run merges a dependency bot's PR, or writes its report (DISP-294, DISP-295) */
   | 'merge_pr' | 'report_findings'
   /** an orchestrator's plan and its steps */
-  | 'set_plan' | 'start_step' | 'update_step' | 'get_session' | 'finish'
+  | 'set_plan' | 'start_step' | 'update_step' | 'get_session' | 'finish' | 'cannot_run'
   /** an orchestrator changes its approved plan by itself when the change is minor, or retries a failed step once (DISP-119) */
   | 'amend_plan' | 'retry_step'
   /** an orchestrator and its batches: answer a batch's question, hand it to the owner, write to a batch */

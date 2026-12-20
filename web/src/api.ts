@@ -205,6 +205,8 @@ export type ScheduleView = Schedule & {
   time_zone: string;
   next_run: string | null;
   last_session: Pick<Session, 'id' | 'status' | 'title' | 'last_text' | 'created_at'> | null;
+  /** a prompt run's projects (DISP-307) */
+  project_keys: string[];
   /** a run kind's last run: its session in each project it reached (DISP-296) */
   last_runs: Pick<Session, 'id' | 'project_key' | 'status' | 'last_text'>[];
 };

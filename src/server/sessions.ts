@@ -779,7 +779,7 @@ export class Sessions {
    * spans) and runs on the worker of `first`, as the planner of that project would. `init` runs
    * before the session can start, so the orchestration exists when the worker gets its spec.
    */
-  startOrchestrator(input: { title: string; prompt: string; first: Project; model?: OrchestratorModel; effort?: RunOptions['effort'] }, startedBy: string | null, init: (s: Session) => void): Session {
+  startOrchestrator(input: { title: string; prompt: string; first: Project; model?: OrchestratorModel; effort?: RunOptions['effort']; schedule_id?: number }, startedBy: string | null, init: (s: Session) => void): Session {
     const workerId = this.workerFor(input.first, null, startedBy);
     this.preflight(startedBy, input.first, workerId);
     // one transaction: an orchestration that cannot be made leaves no orchestrator session behind
@@ -789,7 +789,7 @@ export class Sessions {
         initial_prompt: input.prompt, source_id: null, item_ids: [], claude_account: this.claudeAccountFor(input.first, null, undefined, workerId),
         // its own model and effort; the run options of its batches are kept with the orchestration
         options: { ...DEFAULT_RUN_OPTIONS, model: input.model ?? 'default', effort: input.effort ?? 'default', worker_id: workerId },
-        worker_id: workerId, started_by: startedBy,
+        worker_id: workerId, started_by: startedBy, schedule_id: input.schedule_id ?? null,
       });
       init(created);
       return created;

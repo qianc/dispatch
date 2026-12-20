@@ -279,6 +279,8 @@ export const runOptions = z.object({
   worker_id: z.number().int().nullable().default(null),
   /** the worker's optional plugins (AGENT_OPTIONAL_PLUGINS) this batch turns on, by short name, e.g. 'ponytail' (DISP-222) */
   plugins: z.array(z.string()).default([]),
+  /** after a merge: run the repo's deploy command, if it has one (DISP-307: a prompt schedule may merge without deploying) */
+  deploy: z.boolean().default(true),
 });
 export type RunOptions = z.infer<typeof runOptions>;
 export const DEFAULT_RUN_OPTIONS: RunOptions = runOptions.parse({});
@@ -391,9 +393,21 @@ export interface Schedule {
   run_kind: string | null;
   /** a run kind's repos, also of other projects; null: this project's repos */
   repo_ids: number[] | null;
+  /** run kind 'prompt' (DISP-307): the goal an unattended orchestration runs, in the owner's words */
+  prompt_md: string | null;
+  /** run kind 'prompt': the projects it may work in, this one and its neighbours */
+  project_ids: number[] | null;
+  /** run kind 'prompt': how its batches finish */
+  finish: ScheduleFinish | null;
   created_at: string;
   updated_at: string;
 }
+
+/** The run kind that starts an orchestration of the schedule's prompt (DISP-307), not a brief file. */
+export const PROMPT_RUN_KIND = 'prompt';
+/** How a prompt run's batches finish: left for review (PR open), merged, or merged and deployed. */
+export const SCHEDULE_FINISH = ['review', 'merge', 'deploy'] as const;
+export type ScheduleFinish = (typeof SCHEDULE_FINISH)[number];
 
 /** A kind of run (DISP-296): a brief in src/server/runKinds/<id>.md. */
 export interface RunKind { id: string; title: string; brief: string }
@@ -817,6 +831,9 @@ export const scheduleInput = z.object({
   enabled: z.boolean().default(true),
   run_kind: z.string().nullable().default(null),
   repo_ids: z.array(z.number().int()).min(1).max(100).nullable().default(null),
+  prompt_md: z.string().max(20_000).nullable().default(null),
+  project_keys: z.array(z.string()).min(1).max(50).nullable().default(null),
+  finish: z.enum(SCHEDULE_FINISH).nullable().default(null),
 });
 export const schedulePatch = z.object({
   name: z.string().trim().min(1).max(100).optional(),
@@ -828,6 +845,9 @@ export const schedulePatch = z.object({
   enabled: z.boolean().optional(),
   run_kind: z.string().nullable().optional(),
   repo_ids: z.array(z.number().int()).min(1).max(100).nullable().optional(),
+  prompt_md: z.string().max(20_000).nullable().optional(),
+  project_keys: z.array(z.string()).min(1).max(50).nullable().optional(),
+  finish: z.enum(SCHEDULE_FINISH).nullable().optional(),
 });
 
 export const repoInput = z.object({
@@ -1051,6 +1071,8 @@ export interface Orchestration {
   quiet_log: QuietLogEntry[];
   /** run options of the batches it starts */
   options: RunOptions;
+  /** started by a schedule, with nobody to approve its first plan (DISP-307); cleared when the owner writes to it */
+  unattended?: boolean;
   steps: OrchestrationStep[];
   /** a change of the running plan that waits for the owner's approval; the rest of the plan runs on (DISP-119) */
   proposal: PlanProposal | null;

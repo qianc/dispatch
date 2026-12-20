@@ -2,11 +2,14 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { DEFAULT_RUN_OPTIONS, type RunKind, type RunOptions } from '../../../src/shared/types.ts';
+import { DEFAULT_RUN_OPTIONS, PROMPT_RUN_KIND, type RunKind, type RunOptions, type ScheduleFinish } from '../../../src/shared/types.ts';
 import { api, type Me, type ProjectSummary, type ScheduleView, type Session } from '../api.ts';
 import { scheduleRights } from '../access.ts';
 import { RunOptionsFields, runOptionsSummary } from './batch.tsx';
 import { Button, Card, ErrorText, Field, Md, Section, SessionStatusChip, Sheet, cx, inputCls } from './ui.tsx';
+
+/** How a prompt run's batches finish (DISP-307), as the form names it */
+const FINISH_LABELS: Record<ScheduleFinish, string> = { review: 'Leave for review', merge: 'Merge', deploy: 'Merge and deploy' };
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 /** Monday first, as the owner reads a week */
@@ -58,7 +61,7 @@ export function Schedules({ project }: { project: ProjectSummary }) {
               </div>
               <div className="text-[13px] text-muted mt-0.5 truncate">
                 {s.project_id !== project.id && <>from {s.project_key} · </>}
-                {s.run_kind && <>{s.run_kind} · </>}
+                {s.run_kind === PROMPT_RUN_KIND ? <>prompt on {s.project_keys.join(', ')} · {FINISH_LABELS[s.finish ?? 'review'].toLowerCase()} · </> : s.run_kind && <>{s.run_kind} · </>}
                 {s.owner && <>{s.owner} · </>}
                 {s.enabled ? (s.next_run ? nextRun(s.next_run, s.time_zone) : '') : s.paused_by_disable ? 'Paused: project disabled' : 'Off'}
                 {s.last_error ? <span className="text-bad"> · Last run failed: {s.last_error}</span>
@@ -81,7 +84,7 @@ export function Schedules({ project }: { project: ProjectSummary }) {
 /** "Most batches per run" as saved: a whole number from 1 to 10; empty or nonsense is 1. */
 export const batchesPerRun = (typed: string) => Math.max(1, Math.min(10, Math.round(Number(typed)) || 1));
 
-function ScheduleForm({ project, schedule, onDone }: { project: ProjectSummary; schedule: ScheduleView | null; onDone: () => void }) {
+export function ScheduleForm({ project, schedule, onDone }: { project: ProjectSummary; schedule: ScheduleView | null; onDone: () => void }) {
   const qc = useQueryClient();
   const { data: me } = useQuery({ queryKey: ['me'], queryFn: () => api.get<Me>('/me') });
   // from /api/me, so a project's first schedule names it too (DISP-190)
@@ -106,12 +109,31 @@ function ScheduleForm({ project, schedule, onDone }: { project: ProjectSummary; 
   const ownRepos = home.repos.filter((r) => !r.local_path).map((r) => r.id);
   const [repoIds, setRepoIds] = useState<number[]>(schedule?.repo_ids ?? ownRepos);
   const toggleRepo = (id: number) => setRepoIds(repoIds.includes(id) ? repoIds.filter((x) => x !== id) : [...repoIds, id]);
+  // a prompt run (DISP-307): its goal, its projects (this one and its neighbours) and how its batches finish
+  const isPrompt = runKind === PROMPT_RUN_KIND;
+  const [prompt, setPrompt] = useState(schedule?.prompt_md ?? '');
+  const reachable = [home, ...projects.filter((p) => home.neighbours.includes(p.key))];
+  const [projectKeys, setProjectKeys] = useState<string[]>(schedule?.project_keys.length ? schedule.project_keys : [home.key]);
+  const toggleProject = (key: string) => setProjectKeys(projectKeys.includes(key) ? projectKeys.filter((x) => x !== key) : [...projectKeys, key]);
+  const [finish, setFinishRaw] = useState<ScheduleFinish>(schedule?.finish ?? 'review');
+  // the finish option and "When done" say the same: review is no auto-merge, a merge is on GitHub unless set to local
+  const setFinish = (to: ScheduleFinish) => {
+    setFinishRaw(to);
+    setOptions({ ...options, auto_merge: to === 'review' ? 'off' : options.auto_merge === 'off' ? 'github' : options.auto_merge });
+  };
+  const setRunOptions = (p: Partial<RunOptions>) => {
+    setOptions({ ...options, ...p });
+    if (isPrompt && p.auto_merge === 'off') setFinishRaw('review');
+    else if (isPrompt && p.auto_merge && finish === 'review') setFinishRaw('merge');
+  };
   const refresh = () => qc.invalidateQueries({ queryKey: ['schedules', project.key] });
   const save = useMutation({
     mutationFn: () => {
       // this project's own repos are kept as "this project's", so a repo added later is in too
       const own = repoIds.length === ownRepos.length && ownRepos.every((id) => repoIds.includes(id));
-      const body = { ...f, max_batches: batchesPerRun(f.max_batches), options, run_kind: runKind, repo_ids: runKind && !own ? repoIds : null };
+      const body = isPrompt
+        ? { ...f, max_batches: batchesPerRun(f.max_batches), options, run_kind: runKind, repo_ids: null, prompt_md: prompt, project_keys: projectKeys, finish }
+        : { ...f, max_batches: batchesPerRun(f.max_batches), options, run_kind: runKind, repo_ids: runKind && !own ? repoIds : null, ...(schedule?.run_kind === PROMPT_RUN_KIND ? { prompt_md: null, project_keys: null, finish: null } : {}) };
       return schedule ? api.patch(`/schedules/${schedule.id}`, body) : api.post(`/projects/${project.key}/schedules`, body);
     },
     onSuccess: () => { refresh(); onDone(); },
@@ -125,7 +147,9 @@ function ScheduleForm({ project, schedule, onDone }: { project: ProjectSummary; 
     <form onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
       {schedule && !rights.edit && <p className="text-[13px] mb-3 rounded-lg border border-wait/40 bg-wait/5 px-3 py-2">{schedule.owner ?? 'Nobody'}'s schedule. It runs as them. Only they can change it.</p>}
       <fieldset disabled={!rights.edit} className="min-w-0">
-      <p className="text-[13px] text-muted mb-3">{runKind
+      <p className="text-[13px] text-muted mb-3">{isPrompt
+        ? 'At this time an orchestrator takes your prompt as its goal, in the projects you tick. It files items for the work it finds, plans and starts the batches without waiting for your approval, and finishes them as you choose. If the goal is unclear, it stops and tells you. A run that changes nothing closes by itself with its report.'
+        : runKind
         ? 'At this time an agent carries out this kind of run on the repos below, one run per project. What it handles itself shows with a robot icon; what needs you becomes a normal item or a report to pick from. Switched off, it still runs with Run now.'
         : 'At this time a planner looks at the backlog within the scope and starts the batches it picks, with the options below. It asks nothing; starting nothing is fine. It never starts items on hold.'}</p>
       <Field label="Kind">
@@ -134,14 +158,37 @@ function ScheduleForm({ project, schedule, onDone }: { project: ProjectSummary; 
           {kinds.map((k) => <option key={k.id} value={k.id}>{k.title}</option>)}
         </select>
       </Field>
-      {runKind && kinds.find((k) => k.id === runKind) && (
+      {isPrompt && (
+        <>
+          <Field label="Prompt" hint="The whole goal, in your words (markdown): what to look at, what to change, where.">
+            <textarea className={cx(inputCls, 'min-h-32')} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="e.g. Review the code of BRICK and EXP and update the documentation in the support site repo." aria-label="Prompt" />
+          </Field>
+          <Field label="Projects" group hint={`${home.key} and its neighbour projects (project settings) can be ticked.`}>
+            <div className="max-h-48 overflow-y-auto rounded-lg border border-line">
+              {reachable.map((p) => (
+                <label key={p.key} className="flex items-center gap-2 px-3 py-1.5 text-[14px] border-b border-line last:border-b-0">
+                  <input type="checkbox" checked={projectKeys.includes(p.key)} onChange={() => toggleProject(p.key)} className="size-4 accent-[var(--color-accent-strong)]" aria-label={`Project ${p.key}`} />
+                  <span className="text-[12px] text-muted w-12 shrink-0">{p.key}</span>
+                  <span className="min-w-0 truncate">{p.name}</span>
+                </label>
+              ))}
+            </div>
+          </Field>
+          <Field label="When its batches are done" hint={finish === 'review' ? 'Each batch opens its pull request and waits for your review.' : `Merged by itself when the checks pass (${options.auto_merge === 'local' ? 'a local merge' : 'on GitHub'}; change it under Run options)${finish === 'deploy' ? ", then the repo's deploy command runs" : ', with no deploy'}.`}>
+            <select className={inputCls} value={finish} onChange={(e) => setFinish(e.target.value as ScheduleFinish)} aria-label="Finish">
+              {(Object.keys(FINISH_LABELS) as ScheduleFinish[]).map((k) => <option key={k} value={k}>{FINISH_LABELS[k]}</option>)}
+            </select>
+          </Field>
+        </>
+      )}
+      {runKind && !isPrompt && kinds.find((k) => k.id === runKind) && (
         <details className="mb-3 rounded-lg border border-line px-3 py-2">
           <summary className="text-[14px] cursor-pointer">What this run does (its brief)</summary>
           <div className="mt-2 text-[13px]"><Md>{kinds.find((k) => k.id === runKind)!.brief}</Md></div>
           <p className="mt-2 text-[13px] text-muted">Your scope below is added to this brief, and wins where they differ: use it to narrow or widen what the run does.</p>
         </details>
       )}
-      {runKind && (
+      {runKind && !isPrompt && (
         <Field label="Repos" group>
           <div className="max-h-48 overflow-y-auto rounded-lg border border-line">
             {projects.flatMap((p) => p.repos.filter((r) => !r.local_path).map((r) => (
@@ -169,15 +216,15 @@ function ScheduleForm({ project, schedule, onDone }: { project: ProjectSummary; 
           ))}
         </div>
       </Field>
-      <Field label="Scope" hint={runKind ? 'Added to the brief above, and it wins where they differ, e.g. "Only security alerts", or "Also start a batch for a failing check on main".' : 'What the planner may pick, in your words: modules, tags, kinds of work, or a task such as triaging new bugs.'}>
+      {!isPrompt && <Field label="Scope" hint={runKind ? 'Added to the brief above, and it wins where they differ, e.g. "Only security alerts", or "Also start a batch for a failing check on main".' : 'What the planner may pick, in your words: modules, tags, kinds of work, or a task such as triaging new bugs.'}>
         <textarea className={cx(inputCls, 'min-h-24')} value={f.scope_md} onChange={(e) => setF({ ...f, scope_md: e.target.value })} placeholder="e.g. Bugs in the ui module, small effort only. Triage new bugs first." aria-label="Scope" />
-      </Field>
-      <Field label="Most batches per run">
+      </Field>}
+      {!isPrompt && <Field label="Most batches per run">
         <input type="number" min={1} max={10} className={inputCls} value={f.max_batches} onChange={(e) => setF({ ...f, max_batches: e.target.value })} aria-label="Most batches per run" />
-      </Field>
+      </Field>}
       <details className="mb-3">
         <summary className="text-[14px] py-2 cursor-pointer">Run options for its batches{summary.length ? <span className="text-muted"> · {summary.join(', ')}</span> : ''}</summary>
-        <div className="pt-2"><RunOptionsFields value={options} set={(p) => setOptions({ ...options, ...p })} project={home} /></div>
+        <div className="pt-2"><RunOptionsFields value={options} set={setRunOptions} project={home} /></div>
       </details>
       <label className="flex items-center justify-between text-[14px] py-2 border-t border-line mb-3">
         On
@@ -185,7 +232,7 @@ function ScheduleForm({ project, schedule, onDone }: { project: ProjectSummary; 
       </label>
       </fieldset>
       <ErrorText error={save.error ?? run.error ?? remove.error ?? switchOff.error} />
-      {rights.edit && <Button variant="primary" className="w-full" disabled={!f.name.trim() || !f.days.length || (!!runKind && !repoIds.length) || save.isPending}>{schedule ? 'Save' : 'Add schedule'}</Button>}
+      {rights.edit && <Button variant="primary" className="w-full" disabled={!f.name.trim() || !f.days.length || (isPrompt ? !prompt.trim() || !projectKeys.length : !!runKind && !repoIds.length) || save.isPending}>{schedule ? 'Save' : 'Add schedule'}</Button>}
       {!rights.edit && rights.toggle && <Button type="button" className="w-full" disabled={switchOff.isPending} onClick={() => switchOff.mutate()}>Switch off</Button>}
       {schedule && (
         <>
