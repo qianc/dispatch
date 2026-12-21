@@ -5,7 +5,7 @@ import { CHAT_KINDS, FINAL_STATUSES, type Repo, type Session } from '../shared/t
 import type { Bus } from './bus.ts';
 import type { GitHub } from './github.ts';
 import { expireOAuthClients } from './oauth.ts';
-import { orchestratorCheckouts } from './repos.ts';
+import { orchestratorCheckouts, workerName } from './repos.ts';
 import type { Store } from './store.ts';
 import type { WorkerHub } from './workerHub.ts';
 import type { Leftover, TidyResult } from '../worker/workspace.ts';
@@ -13,7 +13,7 @@ import type { Leftover, TidyResult } from '../worker/workspace.ts';
 const DAY = 24 * 3600_000;
 
 export interface CleanupOffer {
-  sessions: { id: number; title: string; project_key: string | null; worktrees: number; branches: number; checked_out?: { repo: string; path: string }[] }[];
+  sessions: { id: number; title: string; project_key: string | null; worker: string; worktrees: number; branches: number; checked_out?: { repo: string; path: string }[] }[];
   worktrees: number;
   branches: number;
   /** merged branches checked out in a worktree outside their session folder: reported, not deleted (DISP-62) */
@@ -154,7 +154,7 @@ export class Janitor {
       const branches = left.filter((l) => l.branch && l.merged && !l.checked_out).length;
       const checked_out = left.filter((l) => l.branch && l.merged && l.checked_out).map((l) => ({ repo: l.repo, path: l.checked_out! }));
       if (worktrees || branches || checked_out.length) {
-        offer.sessions.push({ id: s.id, title: s.title, project_key: s.project_key, worktrees, branches, ...(checked_out.length ? { checked_out } : {}) });
+        offer.sessions.push({ id: s.id, title: s.title, project_key: s.project_key, worker: workerName(this.store, s.worker_id ?? this.store.defaultWorkerId()), worktrees, branches, ...(checked_out.length ? { checked_out } : {}) });
         offer.worktrees += worktrees;
         offer.branches += branches;
         offer.checked_out! += checked_out.length;

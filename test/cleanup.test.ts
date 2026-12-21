@@ -178,7 +178,7 @@ describe('the janitor on the server', () => {
       const b = await make('b');
       s.ctx.store.updateSession(b.sess.id, { status: 'completed' });
       const offer = (await s.call('POST', '/cleanup/check')).data;
-      expect(offer).toMatchObject({ worktrees: 1, branches: 1, sessions: [expect.objectContaining({ id: b.sess.id, title: 'b' })] });
+      expect(offer).toMatchObject({ worktrees: 1, branches: 1, sessions: [expect.objectContaining({ id: b.sess.id, title: 'b', worker: 'default' })] }); // DISP-310: names the worker
       expect((await s.call('GET', '/inbox')).data.cleanup).toMatchObject({ branches: 1 });
       const res = (await s.call('POST', '/cleanup')).data;
       expect(res.left).toBeNull();
@@ -217,7 +217,7 @@ describe('the janitor on the server', () => {
       const report = cleanupReport(kept, before)!;
       expect(report.title).toBe('1 branch could not be removed:');
       expect(report.removed).toBe('Removed 1 worktree.');
-      expect(report.kept).toEqual([expect.objectContaining({ session_id: d.sess.id, session: `JAN #${d.sess.id} d`, repo: 'tpl', what: 'branch' })]);
+      expect(report.kept).toEqual([expect.objectContaining({ session_id: d.sess.id, session: `JAN #${d.sess.id} d`, repo: 'tpl', worker: 'default', what: 'branch' })]);
       expect(report.kept[0]!.reason).toMatch(/^checked out in .*other$/);
     } finally {
       await stopWorker(worker);
@@ -227,7 +227,7 @@ describe('the janitor on the server', () => {
 });
 
 describe('what the Tidy up card says after Clean up (DISP-61)', () => {
-  const offer = { sessions: [{ id: 3, title: 'Fix it', project_key: 'ACME', worktrees: 2, branches: 2 }, { id: 4, title: 'Other', project_key: null, worktrees: 0, branches: 1 }], worktrees: 2, branches: 3, checked_at: '' };
+  const offer = { sessions: [{ id: 3, title: 'Fix it', project_key: 'ACME', worker: 'main-dev', worktrees: 2, branches: 2 }, { id: 4, title: 'Other', project_key: null, worktrees: 0, branches: 1 }], worktrees: 2, branches: 3, checked_at: '' };
   it('nothing left: no message', () => {
     expect(cleanupReport({ results: [{ session_id: 3, results: [{ repo: 'a', worktree: 'removed', branch: 'deleted' }] }], left: null }, offer)).toBeNull();
   });
@@ -247,8 +247,8 @@ describe('what the Tidy up card says after Clean up (DISP-61)', () => {
     expect(report.removed).toBe('Removed 1 worktree and 1 branch.');
     expect(report.title).toBe('2 branches and 1 worktree could not be removed:');
     expect(report.kept).toEqual([
-      { session_id: 3, session: 'ACME #3 Fix it', repo: 'b', what: 'worktree', reason: 'uncommitted changes' },
-      { session_id: 3, session: 'ACME #3 Fix it', repo: 'b', what: 'branch', reason: 'its worktree stays' },
+      { session_id: 3, session: 'ACME #3 Fix it', repo: 'b', worker: 'main-dev', what: 'worktree', reason: 'uncommitted changes' },
+      { session_id: 3, session: 'ACME #3 Fix it', repo: 'b', worker: 'main-dev', what: 'branch', reason: 'its worktree stays' },
       // still offered, but its worker did not answer
       { session_id: 4, session: '#4 Other', repo: '', what: 'branch', reason: 'its worker did not tidy it; is it online?' },
     ]);

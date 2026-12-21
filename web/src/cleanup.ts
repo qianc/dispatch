@@ -9,7 +9,7 @@ export interface CleanupAnswer { results: { session_id: number; results: TidyRes
 export interface CleanupReport {
   /** "2 branches could not be removed:" */
   title: string;
-  kept: { session_id: number; session: string; repo: string; what: 'branch' | 'worktree'; reason: string }[];
+  kept: { session_id: number; session: string; repo: string; worker?: string; what: 'branch' | 'worktree'; reason: string }[];
   /** "Removed 3 worktrees and 1 branch." or '', and how many of those worktrees were stale snapshots */
   removed: string;
 }
@@ -41,6 +41,8 @@ export function cleanupReport(answer: CleanupAnswer, before: Offer): CleanupRepo
     const s = sessions.find((o) => o.id === id);
     return s ? `${s.project_key ? `${s.project_key} ` : ''}#${id} ${s.title}` : `#${id}`;
   };
+  // the machine that holds it, so the owner knows where to look (DISP-310)
+  const worker = (id: number) => sessions.find((o) => o.id === id)?.worker;
   const kept: CleanupReport['kept'] = [];
   let worktrees = 0;
   let branches = 0;
@@ -51,14 +53,14 @@ export function cleanupReport(answer: CleanupAnswer, before: Offer): CleanupRepo
       // its changes were an old snapshot of commits it already had (DISP-276)
       if (r.worktree === 'removed (stale snapshot)') stale++;
       if (r.branch === 'deleted') branches++;
-      if (r.worktree.startsWith('kept')) kept.push({ session_id, session: label(session_id), repo: r.repo, what: 'worktree', reason: reason(r.worktree, 'worktree') });
-      if (r.branch.startsWith('kept')) kept.push({ session_id, session: label(session_id), repo: r.repo, what: 'branch', reason: reason(r.branch, 'branch') });
+      if (r.worktree.startsWith('kept')) kept.push({ session_id, session: label(session_id), repo: r.repo, worker: worker(session_id), what: 'worktree', reason: reason(r.worktree, 'worktree') });
+      if (r.branch.startsWith('kept')) kept.push({ session_id, session: label(session_id), repo: r.repo, worker: worker(session_id), what: 'branch', reason: reason(r.branch, 'branch') });
     }
   }
   // still offered, but the worker did not tidy it (offline, or the session was resumed)
   for (const o of answer.left.sessions) {
     if (!answer.results.some((r) => r.session_id === o.id && r.results.length)) {
-      kept.push({ session_id: o.id, session: label(o.id), repo: '', what: o.branches ? 'branch' : 'worktree', reason: 'its worker did not tidy it; is it online?' });
+      kept.push({ session_id: o.id, session: label(o.id), repo: '', worker: o.worker, what: o.branches ? 'branch' : 'worktree', reason: 'its worker did not tidy it; is it online?' });
     }
   }
   const count = (what: 'branch' | 'worktree') => kept.filter((k) => k.what === what).length;
