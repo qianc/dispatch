@@ -102,5 +102,10 @@ describe('worker config', () => {
     // a channel's pre-release name goes into a pattern: words only
     expect(() => loadWorkerConfig({ WORKER_TOKEN: 't', RELEASES: '[{"repo":"app","channels":[{"name":"edge","pre":"e.*"}]}]' })).toThrow();
     expect(() => loadWorkerConfig({ WORKER_TOKEN: 't', RELEASES: '[{"repo":"app","label_prefix":""}]' })).toThrow();
+    // a release line's tag prefix and version file (DISP-309); the version file stays inside the repo
+    const line = loadWorkerConfig({ WORKER_TOKEN: 't', RELEASES: '[{"repo":"me/server","label_prefix":"skill-rel:","tag_prefix":"skill-v","version_file":"skill/VERSION"}]' });
+    expect(line.servers[0].releases[0]).toMatchObject({ tag_prefix: 'skill-v', version_file: 'skill/VERSION' });
+    expect(() => loadWorkerConfig({ WORKER_TOKEN: 't', RELEASES: '[{"repo":"app","version_file":"../VERSION"}]' })).toThrow();
+    expect(() => loadWorkerConfig({ WORKER_TOKEN: 't', RELEASES: '[{"repo":"app","tag_prefix":"a*"}]' })).toThrow();
   });
 });

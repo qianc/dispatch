@@ -502,19 +502,24 @@ export class Workspaces {
    * The newest version tag on a repo's default branch and its VERSION file (null when there is
    * none), each with its date, after fetching the tags: a copy that nobody fetched has old ones.
    * Also every version tag with its commit, and the branch's commit, for channels (DISP-278, DISP-279).
+   * A release line with a tag prefix (skill-v, DISP-309) reads only its own tags, named without the prefix.
    */
-  releaseVersion(repo: Repo): Promise<{ tag: string | null; tag_date: string | null; file: string | null; file_date: string | null; file_tagged: boolean; fetch_error: string | null; tags: { name: string; commit: string; date: string }[]; head: string }> {
+  releaseVersion(repo: Repo, line: { tag_prefix?: string; version_file?: string } = {}): Promise<{ tag: string | null; tag_date: string | null; file: string | null; file_date: string | null; file_tagged: boolean; fetch_error: string | null; tags: { name: string; commit: string; date: string }[]; head: string }> {
     return this.withRepo(repo, async () => {
       const { dir, base } = await this.releaseRef(repo);
       // a local repo can have no remote: then its own tags are all there is
       const hasRemote = (await run('git', ['remote', 'get-url', 'origin'], dir)).code === 0;
       const fetched = hasRemote ? await run('git', ['fetch', '--tags', 'origin'], dir, 30_000) : null;
       // name, the commit it points at (an annotated tag's, peeled) and its date
-      const refs = await run('git', ['for-each-ref', `--merged=${base}`, '--format=%(refname:strip=2)%09%(*objectname)%09%(objectname)%09%(creatordate:iso-strict)', 'refs/tags/v[0-9]*', 'refs/tags/[0-9]*'], dir);
+      // the default v also takes bare X.Y.Z tags, as VERSION_RE does
+      const prefix = !line.tag_prefix || line.tag_prefix === 'v' ? '' : line.tag_prefix;
+      const versionFile = line.version_file || 'VERSION';
+      const patterns = prefix ? [`refs/tags/${prefix}*`] : ['refs/tags/v[0-9]*', 'refs/tags/[0-9]*'];
+      const refs = await run('git', ['for-each-ref', `--merged=${base}`, '--format=%(refname:strip=2)%09%(*objectname)%09%(objectname)%09%(creatordate:iso-strict)', ...patterns], dir);
       const tags = refs.code === 0
-        ? refs.out.split('\n').map((l) => l.split('\t')).filter((f) => f.length === 4 && VERSION_RE.test(f[0])).map(([name, peeled, sha, date]) => ({ name, commit: peeled || sha, date }))
+        ? refs.out.split('\n').map((l) => l.split('\t')).filter((f) => f.length === 4 && f[0].startsWith(prefix) && VERSION_RE.test(f[0].slice(prefix.length))).map(([name, peeled, sha, date]) => ({ name: name.slice(prefix.length), commit: peeled || sha, date }))
         : [];
-      const file = await run('git', ['show', `${base}:VERSION`], dir);
+      const file = await run('git', ['show', `${base}:${versionFile}`], dir);
       const v = file.out.trim();
       const tag = maxVersion(tags.map((t) => t.name));
       const version = file.code === 0 && VERSION_RE.test(v) ? v : null;
@@ -527,8 +532,8 @@ export class Workspaces {
         tag,
         tag_date: tags.find((t) => t.name === tag)?.date ?? null,
         file: version,
-        file_date: version && (await output(['log', '-1', '--format=%cI', base, '--', 'VERSION'])),
-        file_tagged: !!bare && !!(await output(['tag', '--list', `v${bare}`, bare])),
+        file_date: version && (await output(['log', '-1', '--format=%cI', base, '--', versionFile])),
+        file_tagged: !!bare && !!(await output(['tag', '--list', `${prefix}v${bare}`, `${prefix}${bare}`])),
         fetch_error: fetched?.code ? fetched.out.slice(-300) : null,
         tags,
         head: (await output(['rev-parse', base])) ?? '',

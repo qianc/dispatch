@@ -220,6 +220,8 @@ export interface ReleaseOption {
   label_prefix: string;
   command: string | null;
   notes: string | null;
+  tag_prefix: string | null;
+  version_file: string | null;
   channels: ReleaseChannel[];
 }
 

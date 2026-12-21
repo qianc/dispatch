@@ -385,7 +385,7 @@ file: `NAME_FILE=/run/secrets/name` (swarm and Kubernetes secrets).
 | `DISPATCH_VERSION` | | The commit a worker from an image runs (a build argument of `Dockerfile.worker`). A checkout always says its own `HEAD`. |
 | `SERVER_UPDATE_COMMAND` | | The command that updates a server that runs as an image. With `WORKER_CONFIG`: a `server_update_command` key per server. |
 | `UPDATE_TIMEOUT_MIN`, `UPDATE_HEALTH_MIN` | `20`, `5` | How long that command may run, and how long the server may then take to come back on the new commit. Both can count twice (the update, then the way back), and the server waits 60 minutes for the result: keep twice their sum under that. With a health time of 5 minutes, that is a command time of at most 24 minutes. |
-| `RELEASES` | | JSON list of releases this worker may run: `[{"repo", "label_prefix"?, "command"?, "notes"?, "channels"?}]`. `label_prefix` defaults to `rel:`; `{version}` in `command` is replaced. Without `WORKER_CONFIG` only; with it, use a `releases` key per server. See [Releases](#releases). |
+| `RELEASES` | | JSON list of releases this worker may run: `[{"repo", "label_prefix"?, "command"?, "notes"?, "tag_prefix"?, "version_file"?, "channels"?}]`. `label_prefix` defaults to `rel:`; `{version}` in `command` is replaced. Without `WORKER_CONFIG` only; with it, use a `releases` key per server. See [Releases](#releases). |
 
 ## Architecture
 
@@ -518,6 +518,12 @@ credential on one machine is offered only there. Add `releases` to a server entr
   repo on this worker. Repos hosted by Dispatch cannot be released yet.
 - **`label_prefix`** defaults to `rel:`. Use different prefixes for separate release lines in one
   project.
+- **`tag_prefix`** and **`version_file`** (optional) say which tags and which version file belong to
+  this release line, for a repo that releases a part of itself. With
+  `{ "repo": "me/server", "label_prefix": "skill-rel:", "tag_prefix": "skill-v", "version_file": "skill/VERSION" }`
+  the line reads only `skill-vX.Y.Z` tags and `skill/VERSION`, and proposes `0.3.1` after
+  `skill-v0.3.0`. The defaults are `vX.Y.Z` or `X.Y.Z` tags and `VERSION` at the repo root. One repo
+  can have several release lines, each with its own `label_prefix`.
 - **`command`** is optional, and `{version}` in it is replaced with the version. Without a command,
   Claude follows the repo's documented steps, or tags and pushes. The worker always uses its own
   `command` and `notes`, never ones sent by the server.

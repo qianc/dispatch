@@ -420,6 +420,10 @@ export interface ReleaseCapability {
   /** the repo's release step; {version}, {channel} and {commit} are replaced. null: the agent follows the repo's own docs */
   command: string | null;
   notes: string | null;
+  /** this line's tags are <tag_prefix>X.Y.Z, e.g. skill-v (DISP-309); missing: vX.Y.Z or X.Y.Z */
+  tag_prefix?: string;
+  /** its version file, from the repo root; missing: VERSION */
+  version_file?: string;
   /** release channels on the one history of the default branch (DISP-279); none: one release line, as before. Missing from older workers */
   channels?: ReleaseChannel[];
 }
@@ -449,6 +453,9 @@ export interface ReleaseInfo {
   command: string | null;
   notes: string | null;
   last_version: string | null;
+  /** the release line's tag prefix and version file (DISP-309); none: vX.Y.Z tags and VERSION */
+  tag_prefix?: string | null;
+  version_file?: string | null;
   /** a release on a channel (DISP-279): its name, the commit it packages, whether it labels items, its changelog */
   channel?: string | null;
   commit?: string | null;
