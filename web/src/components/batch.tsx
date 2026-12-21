@@ -172,7 +172,7 @@ export function WorkerField({ value, onChange, project, proposed }: {
   return (
     <Field label="Worker" group hint={hint}>
       <select className={inputCls} value={chosen?.id ?? ''} disabled={!!able && choices.length <= 1} onChange={(e) => onChange(Number(e.target.value))} aria-label="Worker">
-        {choices.map((w) => <option key={w.id} value={w.id}>{w.name}{w.connected ? '' : ' (offline)'}</option>)}
+        {choices.map((w) => <option key={w.id} value={w.id}>{w.name}{w.id === defaultId ? ' (used by default)' : ''}{w.connected ? '' : ' (offline)'}</option>)}
       </select>
       {chosen && !chosen.connected && <p className="text-[12px] text-wait mt-1">{chosen.name} is offline: the session waits until it connects.</p>}
     </Field>

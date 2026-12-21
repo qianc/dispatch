@@ -6,6 +6,7 @@ import type { Me, Repo } from '../web/src/api.ts';
 import { renderPage, stubBrowser, textOf } from './web-render.ts';
 
 beforeAll(stubBrowser);
+const { defaultFirst } = await import('../web/src/workers.ts');
 const { chosenWorker, localWorkers, ownWorkers, pickWorker, useChosenWorker, WorkerField } = await import('../web/src/components/batch.tsx');
 
 const w = (id: number, name: string, owner: string, connected = true) => ({ id, name, owner, connected });
@@ -14,6 +15,15 @@ const OWNERS = [w(1, 'nas', 'owner'), w(2, 'laptop', 'owner', false), w(3, 'bobp
 const me = (user: string | null, install_owner: string | null = 'owner') => ({ user, install_owner }) as Pick<Me, 'user' | 'install_owner'>;
 const local = (placements: { worker_id: number; status: string }[]) => ({ kind: 'local', placements }) as unknown as Repo;
 const remote = { kind: 'github' } as unknown as Repo;
+
+describe('defaultFirst (DISP-311)', () => {
+  it('puts the default first and keeps the rest in order', () => {
+    const list = [w(1, 'devbox', 'o'), w(2, 'laptop', 'o'), w(3, 'main-dev', 'o'), w(4, 'pi', 'o')];
+    expect(defaultFirst(list, 3).map((x) => x.name)).toEqual(['main-dev', 'devbox', 'laptop', 'pi']);
+    expect(defaultFirst(list, null).map((x) => x.name)).toEqual(['devbox', 'laptop', 'main-dev', 'pi']);
+    expect(defaultFirst(list, 9)).toEqual(list);
+  });
+});
 
 describe('ownWorkers', () => {
   it('keeps only the caller’s workers', () => {
@@ -81,9 +91,9 @@ describe('chosenWorker', () => {
 });
 
 /** Renders a form's worker hook and field with this /api/workers and /api/me. */
-function render(user: string, project: { worker_id: number | null; repos?: Repo[] }, proposed?: { name?: string }) {
+function render(user: string, project: { worker_id: number | null; repos?: Repo[] }, proposed?: { name?: string }, defaultId = user === 'bob' ? 3 : 1) {
   const qc = new QueryClient();
-  qc.setQueryData(['workers'], { workers: OWNERS, default_worker_id: user === 'bob' ? 3 : 1 });
+  qc.setQueryData(['workers'], { workers: OWNERS, default_worker_id: defaultId });
   qc.setQueryData(['me'], { authed: true, user, install_owner: 'owner' });
   function Form() {
     const [id] = useChosenWorker(project, proposed?.name);
@@ -100,9 +110,15 @@ describe('useChosenWorker and WorkerField', () => {
   it('the owner’s field lists only their own workers, and shows the one the server picks', () => {
     const html = render('owner', { worker_id: 2 });
     expect(textOf(html)).toContain('sends none');
-    expect(html).toContain('>nas</option>');
+    expect(html).toContain('>nas (used by default)</option>');
     expect(html).toContain('>laptop (offline)</option>');
     expect(html).not.toContain('bobpc');
+    expect(html).toContain('<option value="2" selected="">');
+  });
+  // DISP-311: the owner's default is their last worker: listed first, marked, and preselected
+  it('lists the default worker first, marked, and preselects it when nothing else is chosen', () => {
+    const html = render('owner', { worker_id: null }, undefined, 2);
+    expect(html.indexOf('>laptop (used by default) (offline)</option>')).toBeLessThan(html.indexOf('>nas</option>'));
     expect(html).toContain('<option value="2" selected="">');
   });
   it('an offline worker the planner proposed is sent and shown as waiting', () => {
