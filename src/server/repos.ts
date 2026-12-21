@@ -13,7 +13,7 @@ export const looksLikePath = (s: string) => /^(\/|~\/|~$|\.\.?\/)/.test(s.trim()
 
 export interface LocalRepoInfo { path: string; name: string; default_branch: string; receive_deny_current_branch: string; root_sha?: string | null }
 
-const workerName = (store: Store, id: number) => store.db.get<{ name: string }>('SELECT name FROM workers WHERE id = ?', id)?.name ?? `#${id}`;
+export const workerName = (store: Store, id: number) => store.db.get<{ name: string }>('SELECT name FROM workers WHERE id = ?', id)?.name ?? `#${id}`;
 
 async function inspect(hub: WorkerHub, workerId: number, path: string): Promise<LocalRepoInfo> {
   try {

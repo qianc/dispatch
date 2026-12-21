@@ -132,7 +132,7 @@ export interface Inbox {
   prs: PullRequest[];
   sessions: Session[];
   /** leftovers of finished sessions on disk, if any */
-  cleanup: { sessions: { id: number; title: string; project_key: string | null; worktrees: number; branches: number; checked_out?: { repo: string; path: string }[] }[]; worktrees: number; branches: number; checked_out?: number; checked_at: string } | null;
+  cleanup: { sessions: { id: number; title: string; project_key: string | null; /** the worker that holds them (DISP-310; missing from older servers) */ worker?: string; worktrees: number; branches: number; checked_out?: { repo: string; path: string }[] }[]; worktrees: number; branches: number; checked_out?: number; checked_at: string } | null;
 }
 
 export interface PrDetail {

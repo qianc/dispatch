@@ -168,12 +168,14 @@ function CleanupCard({ offer }: { offer: NonNullable<InboxData['cleanup']> }) {
       return qc.invalidateQueries({ queryKey: ['inbox'] });
     },
   });
+  // which machines hold them (DISP-310)
+  const workers = [...new Set(offer.sessions.map((s) => s.worker).filter(Boolean))];
   const parts = [offer.branches ? `${offer.branches} merged branch${offer.branches === 1 ? '' : 'es'}` : '', offer.worktrees ? `${offer.worktrees} worktree${offer.worktrees === 1 ? '' : 's'}` : ''].filter(Boolean);
   return (
     <Section title="Tidy up">
       <div className="mx-3 rounded-xl bg-panel border border-line px-3 py-2.5">
         <p className="text-[14px]">
-          {parts.length > 0 && <>{offer.sessions.length} finished session{offer.sessions.length === 1 ? '' : 's'} left {parts.join(' and ')} on disk.</>}
+          {parts.length > 0 && <>{offer.sessions.length} finished session{offer.sessions.length === 1 ? '' : 's'} left {parts.join(' and ')} on disk{workers.length ? `, on ${workers.join(', ')}` : ''}.</>}
           {parts.length > 0 && !!offer.checked_out && ' '}
           {!!offer.checked_out && <>{offer.checked_out} merged branch{offer.checked_out === 1 ? ' is' : 'es are'} checked out in a worktree outside {offer.checked_out === 1 ? 'its' : 'their'} session folder; remove that worktree first.</>}
         </p>
@@ -186,7 +188,7 @@ function CleanupCard({ offer }: { offer: NonNullable<InboxData['cleanup']> }) {
               {report.kept.map((k, i) => (
                 <li key={i} className="break-words">
                   <Link to={`/s/${k.session_id}`} className="text-fg">{k.session}</Link>
-                  {' · '}{k.repo ? `${k.repo} ` : ''}{k.what}: {k.reason}
+                  {' · '}{k.repo && `${k.repo} `}{k.worker && `@ ${k.worker} `}{k.what}: {k.reason}
                 </li>
               ))}
             </ul>
@@ -197,6 +199,7 @@ function CleanupCard({ offer }: { offer: NonNullable<InboxData['cleanup']> }) {
             {offer.sessions.map((s) => (
               <li key={s.id} className="truncate">
                 <Link to={`/s/${s.id}`} className="text-fg">{s.project_key ? `${s.project_key} ` : ''}#{s.id} {s.title}</Link>
+                {s.worker && ` @ ${s.worker}`}
                 {' · '}{[s.branches ? `${s.branches} branch${s.branches === 1 ? '' : 'es'}` : '', s.worktrees ? `${s.worktrees} worktree${s.worktrees === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ')}
                 {s.checked_out?.map((c) => <span key={c.repo} className="block truncate">{c.repo}: branch checked out in {c.path}</span>)}
               </li>
