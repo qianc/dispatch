@@ -9,6 +9,7 @@ import { useVeryWide, useWide } from '../wide.ts';
 import { Icon, icons } from './icons.tsx';
 import { cx } from './ui.tsx';
 import { Notices } from './Notices.tsx';
+import type { Orchestration } from '../../../src/shared/types.ts';
 import { liveGroups, OPEN_STATUSES, waitingCount } from '../activity.ts';
 import { byName } from '../projectOrder.ts';
 import { clampSidebar, saveSidebarWidth, savedSidebarWidth, SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, sidebarKeyWidth } from '../sidebarWidth.ts';
@@ -128,9 +129,11 @@ function Sidebar({ inbox, live, tabs }: { inbox?: Inbox; live: Session[]; tabs: 
   const loc = useLocation();
   const wide = useWide();
   const { data: projects = [] } = useQuery({ queryKey: ['projects'], queryFn: () => api.get<ProjectSummary[]>('/projects'), enabled: wide });
+  // same query as the Activity page: tells a paused orchestrator from one that waits for its steps
+  const { data: orchestrations = [] } = useQuery({ queryKey: ['orchestrations'], queryFn: () => api.get<Orchestration[]>('/orchestrations'), enabled: wide });
   const [width, setWidth] = useState(savedSidebarWidth);
   if (!wide) return null;
-  const { needs, running: runningNow, queued: queuedNow } = liveGroups(live, inbox);
+  const { needs, running: runningNow, waiting: waitingNow, queued: queuedNow } = liveGroups(live, inbox, orchestrations);
   // every project, in the projects page's order; the open one is marked, not moved (DISP-79)
   const projectList = byName(projects);
   const here = loc.pathname;
@@ -157,11 +160,22 @@ function Sidebar({ inbox, live, tabs }: { inbox?: Inbox; live: Session[]; tabs: 
         )}
         {runningNow.length > 0 && (
           <SideGroup title="Running">
-            {runningNow.slice(0, 10).map(({ session: s, attention }) => row(`/s/${s.id}`, <>
+            {runningNow.slice(0, 10).map(({ session: s }) => row(`/s/${s.id}`, <>
               <span className="size-1.5 rounded-full shrink-0 bg-run animate-pulse" />
               <ProjectKey k={s.project_key} className="text-[11px]" />
-              <span className="truncate" title={attention?.text}>{s.title}</span>
+              <span className="truncate">{s.title}</span>
             </>, `r-${s.id}`))}
+          </SideGroup>
+        )}
+        {waitingNow.length > 0 && (
+          // in progress, but needs nothing from you and runs no turn: says what it waits for (DISP-312)
+          <SideGroup title="Waiting">
+            {waitingNow.slice(0, 10).map(({ session: s, reason, text }) => row(`/s/${s.id}`, <>
+              <span className="size-1.5 rounded-full shrink-0 border border-faint" />
+              <ProjectKey k={s.project_key} className="text-[11px]" />
+              <span className="truncate flex-1" title={text}>{s.title}</span>
+              <span className="shrink-0 text-[11px] text-faint" title={text}>{reason}</span>
+            </>, `w-${s.id}`))}
           </SideGroup>
         )}
         {queuedNow.length > 0 && (

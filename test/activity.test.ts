@@ -38,10 +38,11 @@ describe('Activity grouping (DISP-31)', () => {
   const live = [session(1, 'running'), checking, merging, review, session(5, 'queued')];
   const data = inbox([checking, merging, review]);
 
-  it('sessions Dispatch checks or merges are not in "needs you": they run', () => {
+  it('sessions Dispatch checks or merges are not in "needs you": they wait (DISP-312)', () => {
     const g = liveGroups(live, data);
     expect(g.needs.map((n) => n.id)).toEqual([4]);
-    expect(g.running.map((r) => [r.session.id, r.attention?.kind])).toEqual([[1, undefined], [2, 'checking'], [3, 'merging']]);
+    expect(g.running.map((r) => r.session.id)).toEqual([1]);
+    expect(g.waiting.map((w) => [w.session.id, w.reason, w.text])).toEqual([[2, 'checks', 'Checking PR #7, then auto-merge.'], [3, 'merge', 'Merging PR #8.']]);
     expect(g.queued.map((s) => s.id)).toEqual([5]);
     expect(waitingCount(data)).toBe(1);
   });
@@ -59,11 +60,12 @@ describe('a batch whose question is with its orchestrator (DISP-164)', () => {
   const delegated = asking('Asked the orchestrator: which port?');
   const handedOver = asking('Waiting for your answer: which port?');
 
-  it('is at work: "With orchestrator" in its chip and in the menu\'s Running group', () => {
+  it('is not yours: "With orchestrator" in its chip, and in the menu\'s Waiting group (DISP-312)', () => {
     expect(asksOrchestrator(delegated)).toBe(true);
     expect(busyStatus(delegated)).toEqual({ label: 'With orchestrator', text: 'Asked the orchestrator: which port?' });
     const g = liveGroups([session(1, 'running'), delegated], inbox([]));
-    expect(g.running.map((r) => r.session.id)).toEqual([1, 6]);
+    expect(g.running.map((r) => r.session.id)).toEqual([1]);
+    expect(g.waiting.map((w) => [w.session.id, w.reason])).toEqual([[6, 'orchestrator']]);
     expect(g.needs).toEqual([]);
   });
 
@@ -72,7 +74,33 @@ describe('a batch whose question is with its orchestrator (DISP-164)', () => {
     expect(busyStatus(handedOver)).toBeNull();
     const g = liveGroups([handedOver], { ...inbox([]), inputs: [{ session_id: 6 }] as Inbox['inputs'] });
     expect(g.running).toEqual([]);
+    expect(g.waiting).toEqual([]);
     expect(g.needs.map((n) => n.id)).toEqual([6]);
+  });
+});
+
+describe('the menu\'s Waiting group (DISP-312)', () => {
+  const orchestrator = (id: number) => ({ ...session(id, 'idle'), kind: 'orchestrator' }) as Session;
+
+  it('holds idle orchestrators that wait for their steps, or are paused, and sessions on the usage limit', () => {
+    const limited = { ...session(9, 'running'), limit_wait: { resets_at: null } } as Session;
+    const g = liveGroups([session(1, 'running'), orchestrator(7), orchestrator(8), limited], inbox([]), [
+      { session_id: 7, phase: 'run', waiting: 'Waiting for #12 (running) in DISP' },
+      { session_id: 8, phase: 'paused', waiting: 'Paused' },
+    ]);
+    expect(g.running.map((r) => r.session.id)).toEqual([1]);
+    expect(g.waiting.map((w) => [w.session.id, w.reason, w.text])).toEqual([
+      [7, 'sub-agents', 'Waiting for #12 (running) in DISP'],
+      [8, 'paused', 'Paused'],
+      [9, 'usage limit', 'Waiting for the usage limit to reset. It tries again every 15 minutes.'],
+    ]);
+  });
+
+  it('leaves out an orchestrator that needs you, and idle sessions that are not orchestrators', () => {
+    const asking = orchestrator(7);
+    const g = liveGroups([asking, session(3, 'idle')], inbox([{ ...asking, attention: { kind: 'plan', text: 'The plan is ready: read it and approve it.' } }]));
+    expect(g.waiting).toEqual([]);
+    expect(g.needs.map((n) => n.id)).toEqual([7]);
   });
 
   it('is not in its project\'s waiting count until it is handed over', async () => {
