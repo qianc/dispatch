@@ -1,15 +1,20 @@
 import { LIMIT_WAIT_LABEL, asksOrchestrator, limitWaitText, waitsOnOwner } from '../../src/shared/attention.ts';
+import type { Orchestration } from '../../src/shared/types.ts';
 import type { Attention, Inbox, Session } from './api.ts';
 
 interface NeedsEntry { id: number; key: string | null; title: string; tone: 'wait' | 'bad' | 'ok'; /** a failed session: why (DISP-81) */ reason?: string }
-interface RunningEntry { session: Session; attention?: Attention }
+interface RunningEntry { session: Session }
+/** `reason`: what it waits for, in a word or two; `text`: the longer why (DISP-312) */
+interface WaitingEntry { session: Session; reason: string; text: string }
 
 /**
  * The live sessions in groups, as the menu shows them: what needs you (open questions, idle
- * sessions that wait on you, failed sessions not yet ignored or retried, DISP-81), what runs (including idle sessions that Dispatch checks or merges,
- * DISP-31, and batches whose question is with their orchestrator, DISP-164), and what is queued.
+ * sessions that wait on you, failed sessions not yet ignored or retried, DISP-81), what runs a
+ * turn now, what waits on something other than you (DISP-312: an orchestrator's steps, checks
+ * before auto-merge, a merge, the usage limit, a question with its orchestrator, DISP-31, DISP-164),
+ * and what is queued. `orchestrations`: to tell a paused orchestrator from one that waits for its steps.
  */
-export function liveGroups(live: Session[], inbox?: Inbox): { needs: NeedsEntry[]; running: RunningEntry[]; queued: Session[] } {
+export function liveGroups(live: Session[], inbox?: Inbox, orchestrations: Pick<Orchestration, 'session_id' | 'phase' | 'waiting'>[] = []): { needs: NeedsEntry[]; running: RunningEntry[]; waiting: WaitingEntry[]; queued: Session[] } {
   const sessions = new Map((inbox?.sessions ?? []).map((s) => [s.id, s]));
   const idle = inbox?.idle ?? [];
   const needs: NeedsEntry[] = [
@@ -17,12 +22,20 @@ export function liveGroups(live: Session[], inbox?: Inbox): { needs: NeedsEntry[
     ...idle.filter((s) => waitsOnOwner(s.attention)).map((s) => ({ id: s.id, key: s.project_key, title: s.title, tone: s.attention.kind === 'merge_blocked' || s.attention.kind === 'login' || s.attention.kind === 'step_failed' ? 'bad' as const : s.attention.kind === 'merged' || (s.attention.kind === 'finished' && s.attention.met) ? 'ok' as const : 'wait' as const })),
     ...(inbox?.failed ?? []).map((s) => ({ id: s.id, key: s.project_key, title: s.title, tone: 'bad' as const, reason: s.reason })),
   ];
-  const running: RunningEntry[] = [
-    // a batch whose question is with its orchestrator is at work, not yours yet (DISP-164)
-    ...live.filter((s) => s.status === 'running' || asksOrchestrator(s)).map((session) => ({ session })),
-    ...idle.filter((s) => !waitsOnOwner(s.attention)).map((s) => ({ session: s as Session, attention: s.attention })),
+  const orch = new Map(orchestrations.map((o) => [o.session_id, o]));
+  const inInbox = new Set(idle.map((s) => s.id));
+  const waiting: WaitingEntry[] = [
+    ...live.flatMap((s) => {
+      if (s.status === 'running' && s.limit_wait) return [{ session: s, reason: 'usage limit', text: limitWaitText(s.limit_wait) }];
+      if (asksOrchestrator(s)) return [{ session: s, reason: 'orchestrator', text: s.waiting_reason! }];
+      // an idle orchestrator the inbox leaves out needs nothing from you: it waits for its steps (or is paused)
+      if (s.status !== 'idle' || s.kind !== 'orchestrator' || inInbox.has(s.id)) return [];
+      const o = orch.get(s.id);
+      return [{ session: s, reason: o?.phase === 'paused' ? 'paused' : 'sub-agents', text: o?.waiting ?? 'Waiting for its steps' }];
+    }),
+    ...idle.filter((s) => !waitsOnOwner(s.attention)).map((s) => ({ session: s as Session, reason: s.attention.kind === 'merging' ? 'merge' : 'checks', text: s.attention.text })),
   ];
-  return { needs, running, queued: live.filter((s) => s.status === 'queued') };
+  return { needs, running: live.filter((s) => s.status === 'running' && !s.limit_wait).map((session) => ({ session })), waiting, queued: live.filter((s) => s.status === 'queued') };
 }
 
 /** How many things wait on you (the Inbox tab's badge). */
