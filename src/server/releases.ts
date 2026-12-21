@@ -16,6 +16,9 @@ export interface ReleaseOption {
   label_prefix: string;
   command: string | null;
   notes: string | null;
+  /** the release line's tags and version file (DISP-309); null: vX.Y.Z tags and VERSION */
+  tag_prefix: string | null;
+  version_file: string | null;
   /** release channels (DISP-279); empty: one release line */
   channels: ReleaseChannel[];
 }
@@ -48,11 +51,13 @@ export function releaseOptions(deps: { store: Store; hub: WorkerHub; workers: Wo
     for (const cap of deps.hub.facts(workerId)?.releases ?? []) {
       for (const repo of repos) {
         if (!matchesRepo(cap, repo, workerId, repos)) continue;
-        if (out.some((o) => o.worker_id === workerId && o.repo_id === repo.id)) continue;
+        // one repo can have several release lines (server and skill), told apart by their label prefix
+        if (out.some((o) => o.worker_id === workerId && o.repo_id === repo.id && o.label_prefix === cap.label_prefix)) continue;
         out.push({
           worker_id: workerId, worker: worker.name, repo_id: repo.id,
           repo: repo.kind === 'local' ? repo.github_name : `${repo.github_owner}/${repo.github_name}`,
-          cap_repo: cap.repo, label_prefix: cap.label_prefix, command: cap.command, notes: cap.notes, channels: cap.channels ?? [],
+          cap_repo: cap.repo, label_prefix: cap.label_prefix, command: cap.command, notes: cap.notes,
+          tag_prefix: cap.tag_prefix ?? null, version_file: cap.version_file ?? null, channels: cap.channels ?? [],
         });
       }
     }
@@ -150,7 +155,9 @@ export async function releaseProposal(deps: { store: Store; hub: WorkerHub }, pr
   let found: FoundVersion = { tag: null, file: null };
   const warnings: string[] = [];
   try {
-    const res = await deps.hub.cmd<Partial<FoundVersion>>(opt.worker_id, { c: 'release_version', repo }, 60_000);
+    const res = await deps.hub.cmd<Partial<FoundVersion>>(opt.worker_id, {
+      c: 'release_version', repo, ...(opt.tag_prefix ? { tag_prefix: opt.tag_prefix } : {}), ...(opt.version_file ? { version_file: opt.version_file } : {}),
+    }, 60_000);
     found = { ...res, tag: res?.tag ?? null, file: res?.file ?? null };
   } catch (e) {
     if (channel) throw new Error(`Could not read the version tags of ${opt.repo} on ${opt.worker}: ${(e as Error).message}`);
@@ -168,7 +175,7 @@ export async function releaseProposal(deps: { store: Store; hub: WorkerHub }, pr
   const last = newest(seen);
   // a pre-release tag or VERSION (a Bleeding edge build) labelled no items: they start at the newest release that did (DISP-278)
   const since = newest(seen.filter((r) => r.from === 'label' || plain(r.version)));
-  if (isBest(found.file, last) && found.file_tagged === false) warnings.push(`The VERSION file says ${found.file}, but ${opt.worker} has no tag for it.`);
+  if (isBest(found.file, last) && found.file_tagged === false) warnings.push(`The ${opt.version_file ?? 'VERSION'} file says ${found.file}, but ${opt.worker} has no tag for it.`);
   const unlabelled = releasable(deps.store, project.id, all, opt);
   let items: Item[];
   let commit: string | null = null;

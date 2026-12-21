@@ -1,5 +1,5 @@
 import { execFileSync, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
@@ -70,6 +70,17 @@ describe('matching a worker release to a repo', () => {
     expect(text).toContain('Changelog rules');
   });
 
+  it('tells a release line its tag and version file (DISP-309)', () => {
+    const text = releasePrompt({
+      session_id: 1, kind: 'release', project_key: 'HC', project_name: 'Home', importance_scale: [], effort_scale: [], title: 't', branch: null,
+      repos: [gh(1, 'me', 'server')], items: [], source: null, prompt: '', force_plan: false,
+      options: DEFAULT_RUN_OPTIONS, claude_account: null, github_account: null, resume: null, resume_note: null,
+      release: { repo_id: 1, cap_repo: 'me/server', version: '0.3.1', label_prefix: 'skill-rel:', command: null, notes: null, last_version: '0.3.0', tag_prefix: 'skill-v', version_file: 'skill/VERSION' },
+    });
+    expect(text).toContain('its tags are `skill-vX.Y.Z` (this one: `skill-v0.3.1`) and its version file is `skill/VERSION`');
+    expect(text).toContain('tag the changelog commit `skill-v0.3.1`');
+  });
+
   it('tells an edge release its channel and commit, and to label nothing (DISP-279)', () => {
     const text = releasePrompt({
       session_id: 1, kind: 'release', project_key: 'HC', project_name: 'Home', importance_scale: [], effort_scale: [], title: 't', branch: null,
@@ -107,7 +118,7 @@ describe('releases from the interface', () => {
     const wb = await rawWorker(s.port, b.secret, [cap('me/app'), cap('me/other')]);
     await waitFor(() => s.ctx.hub.connectedIds().length === 2, 'worker b');
     expect((await s.call('GET', '/projects/REL/releases')).data).toEqual([
-      { worker_id: b.id, worker: 'b', repo_id: expect.any(Number), repo: 'me/app', cap_repo: 'me/app', label_prefix: 'rel:', command: './release.sh {version} --yes', notes: null, channels: [] },
+      { worker_id: b.id, worker: 'b', repo_id: expect.any(Number), repo: 'me/app', cap_repo: 'me/app', label_prefix: 'rel:', command: './release.sh {version} --yes', notes: null, tag_prefix: null, version_file: null, channels: [] },
     ]);
     wb.ws.close();
     await waitFor(() => s.ctx.hub.connectedIds().length === 1, 'b gone');
@@ -137,6 +148,23 @@ describe('releases from the interface', () => {
     expect(res.warning).toMatch(/no network/);
     expect((await s.call('GET', `/projects/REL/releases/proposal?worker_id=${b.id}&repo_id=999`)).status).toBe(400);
     wc.ws.close();
+  });
+
+  it('offers each release line of a repo, and reads a line by its tag prefix and version file (DISP-309)', async () => {
+    const skill = cap('me/app', { label_prefix: 'skill-rel:', tag_prefix: 'skill-v', version_file: 'skill/VERSION' });
+    const since = new Date(Date.now() - 5 * 86_400_000).toISOString();
+    const wb = await rawWorker(s.port, b.secret, [cap('me/app'), skill], { tag: '0.3.0', tag_date: since, file: '0.3.0', file_date: since, file_tagged: true });
+    await waitFor(() => s.ctx.hub.isConnected(b.id), 'b');
+    const opts = (await s.call('GET', '/projects/REL/releases')).data;
+    expect(opts.map((o: { label_prefix: string }) => o.label_prefix)).toEqual(['rel:', 'skill-rel:']);
+    expect(opts[1]).toMatchObject({ tag_prefix: 'skill-v', version_file: 'skill/VERSION' });
+    const old = done('Before the skill release');
+    s.ctx.store.db.run('UPDATE items SET done_at = ? WHERE id = ?', new Date(Date.now() - 9 * 86_400_000).toISOString(), old.id);
+    done('Skill fix', 'bug');
+    const q = `/projects/REL/releases/proposal?worker_id=${b.id}&repo_id=${opts[1].repo_id}&label_prefix=skill-rel:`;
+    expect((await s.call('GET', q)).data).toMatchObject({ last: { version: '0.3.0', from: 'tag' }, proposed: '0.3.1', items: [{ title: 'Skill fix' }], older: 1, label_prefix: 'skill-rel:' });
+    expect(wb.got.find((m) => m.cmd?.c === 'release_version')!.cmd).toMatchObject({ tag_prefix: 'skill-v', version_file: 'skill/VERSION' });
+    wb.ws.close();
   });
 
   describe('the items of a release', () => {
@@ -594,6 +622,29 @@ describe('the release checkout of a GitHub repo', () => {
     const head = git(wt, 'rev-parse', 'HEAD');
     await ws.prepareRelease(spec);
     expect(git(wt, 'rev-parse', 'HEAD')).toBe(head); // a reopened release keeps its commit
+  });
+
+  it('reads a release line by its tag prefix and version file; the default line ignores its tags (DISP-309)', async () => {
+    const { Workspaces } = await import('../src/worker/workspace.ts');
+    const dir = mkdtempSync(join(tmpdir(), 'dsp-line-'));
+    execFileSync('git', ['init', '-b', 'main', dir]);
+    mkdirSync(join(dir, 'skill'));
+    writeFileSync(join(dir, 'VERSION'), 'v2.0.0\n');
+    writeFileSync(join(dir, 'skill', 'VERSION'), '0.3.0\n');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-m', 'init');
+    git(dir, 'tag', 'v2.0.0');
+    git(dir, 'tag', 'skill-v0.2.0');
+    git(dir, 'tag', 'skill-v0.3.0');
+    git(dir, 'tag', 'skill-vnope');
+    const ws = new Workspaces(mkdtempSync(join(tmpdir(), 'dsp-ws-')), 'file:///none');
+    const repo: Repo = { id: 1, project_id: 1, github_owner: 'local', github_name: 'server', default_branch: 'main', check_command: null, local_path: dir, worktree_from: null, setup_command: null, kind: 'local' };
+    const line = await ws.releaseVersion(repo, { tag_prefix: 'skill-v', version_file: 'skill/VERSION' });
+    expect(line).toMatchObject({ tag: '0.3.0', file: '0.3.0', file_date: expect.any(String), file_tagged: true });
+    expect(line.tags.map((t) => t.name).sort()).toEqual(['0.2.0', '0.3.0']);
+    const main = await ws.releaseVersion(repo);
+    expect(main).toMatchObject({ tag: 'v2.0.0', file: 'v2.0.0', file_tagged: true });
+    expect(main.tags.map((t) => t.name)).toEqual(['v2.0.0']);
   });
 
   it('fetches the tags of a local repo first, and says when it cannot', async () => {

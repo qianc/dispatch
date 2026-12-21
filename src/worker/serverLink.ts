@@ -691,7 +691,7 @@ export class ServerLink {
         if (!this.shared.makeTitle) throw new Error('This worker cannot write titles');
         return { title: await this.shared.makeTitle(cmd.goal, cmd.projects, cmd.account) };
       case 'release_version':
-        return ws.releaseVersion(cmd.repo);
+        return ws.releaseVersion(cmd.repo, cmd);
       case 'release_range':
         return ws.releaseRange(cmd.repo, cmd);
       case 'leftovers':

@@ -81,6 +81,8 @@ const releasesSchema = z.array(z.object({
   label_prefix: z.string().min(1).max(20).default('rel:'),
   command: z.string().min(1).optional(),
   notes: z.string().max(2000).optional(),
+  tag_prefix: z.string().regex(/^[\w./-]{1,40}$/).optional(),
+  version_file: z.string().regex(/^[\w.-]+(\/[\w.-]+)*$/).refine((p) => !p.split('/').includes('..')).optional(),
   channels: z.array(z.object({
     name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,19}$/),
     default: z.boolean().default(false),
@@ -99,6 +101,8 @@ function releases(list: z.infer<typeof releasesSchema>, home: string | undefined
     label_prefix: r.label_prefix,
     command: r.command ?? null,
     notes: r.notes ?? null,
+    ...(r.tag_prefix ? { tag_prefix: r.tag_prefix } : {}),
+    ...(r.version_file ? { version_file: r.version_file } : {}),
     channels: r.channels.map((c) => ({ name: c.name, default: c.default, pre: c.pre ?? null, labels: c.labels, command: c.command ?? null, changelog: c.changelog ?? null })),
   }));
 }

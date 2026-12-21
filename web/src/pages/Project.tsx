@@ -418,21 +418,21 @@ function ReleaseForm({ project, options, onStarted }: { project: ProjectSummary;
   const channels = [...(opt?.channels ?? [])].sort((a, b) => Number(b.default) - Number(a.default));
   const [channel, setChannel] = useState('');
   const [commit, setCommit] = useState('');
-  useEffect(() => { setChannel(''); setCommit(''); }, [opt?.worker_id, opt?.repo_id]);
+  useEffect(() => { setChannel(''); setCommit(''); }, [opt?.worker_id, opt?.repo_id, opt?.label_prefix]);
   useEffect(() => setCommit(''), [channel]);
-  const query = `worker_id=${opt?.worker_id}&repo_id=${opt?.repo_id}${channel ? `&channel=${channel}` : ''}${commit ? `&commit=${commit}` : ''}`;
+  const query = `worker_id=${opt?.worker_id}&repo_id=${opt?.repo_id}&label_prefix=${encodeURIComponent(opt?.label_prefix ?? '')}${channel ? `&channel=${channel}` : ''}${commit ? `&commit=${commit}` : ''}`;
   const { data: proposal, error, isFetching } = useQuery({
-    queryKey: ['release-proposal', project.key, opt?.worker_id, opt?.repo_id, channel, commit],
+    queryKey: ['release-proposal', project.key, opt?.worker_id, opt?.repo_id, opt?.label_prefix, channel, commit],
     queryFn: () => api.get<ReleaseProposal>(`/projects/${project.key}/releases/proposal?${query}`),
     enabled: !!opt,
   });
   const [version, setVersion] = useState('');
-  useEffect(() => setVersion(proposal?.proposed ?? ''), [proposal?.proposed, opt?.worker_id, opt?.repo_id]);
+  useEffect(() => setVersion(proposal?.proposed ?? ''), [proposal?.proposed, opt?.worker_id, opt?.repo_id, opt?.label_prefix]);
   const [confirmMany, setConfirmMany] = useState(false);
-  useEffect(() => setConfirmMany(false), [opt?.worker_id, opt?.repo_id]);
+  useEffect(() => setConfirmMany(false), [opt?.worker_id, opt?.repo_id, opt?.label_prefix]);
   const start = useMutation({
     mutationFn: () => api.post<Session>(`/projects/${project.key}/releases`, {
-      worker_id: opt.worker_id, repo_id: opt.repo_id, version, confirm_many: confirmMany,
+      worker_id: opt.worker_id, repo_id: opt.repo_id, label_prefix: opt.label_prefix, version, confirm_many: confirmMany,
       ...(proposal?.channel ? { channel: proposal.channel.name, ...(proposal.commits.length ? { commit: proposal.commit } : {}) } : {}),
     }),
     onSuccess: onStarted,
@@ -449,7 +449,7 @@ function ReleaseForm({ project, options, onStarted }: { project: ProjectSummary;
       {options.length > 1 ? (
         <Field label="Release">
           <select className={inputCls} value={pick} onChange={(e) => setPick(Number(e.target.value))}>
-            {options.map((o, i) => <option key={`${o.worker_id}-${o.repo_id}`} value={i}>{o.repo} · {o.worker} ({o.label_prefix})</option>)}
+            {options.map((o, i) => <option key={`${o.worker_id}-${o.repo_id}-${o.label_prefix}`} value={i}>{o.repo} · {o.worker} ({o.label_prefix})</option>)}
           </select>
         </Field>
       ) : (

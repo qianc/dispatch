@@ -474,6 +474,7 @@ export function releasePrompt(spec: StartSpec, context: { label: string; text: s
     : `${repo?.github_owner}/${repo?.github_name}: a checkout of the default branch \`${repo?.default_branch}\`, tracking origin`;
   const shown = spec.items.slice(0, MAX_RELEASE_ITEMS);
   const labels = r.labels !== false;
+  const tag = `${r.tag_prefix ?? ''}${r.version}`;
   const lines = [
     '# Dispatch release',
     "You are running inside Dispatch, the owner's tracker. The owner asked for this release in the Dispatch app and follows it here, on mobile or desktop. Every question you ask with AskUserQuestion sends them a push notification, so ask when you need a decision, and keep messages short and clear.",
@@ -481,11 +482,12 @@ export function releasePrompt(spec: StartSpec, context: { label: string; text: s
     `Project: ${spec.project_name} (${spec.project_key})`,
     `Repository: ${where}. There is no feature branch: the release is committed to \`${repo?.default_branch}\` and pushed.`,
     `Version: \`${r.version}\`${r.last_version ? ` (last release: \`${r.last_version}\`)` : ' (the first release Dispatch knows of)'}`,
+    ...(r.tag_prefix || r.version_file ? [`Release line: its tags are \`${r.tag_prefix ?? 'v'}X.Y.Z\` (this one: \`${tag}\`) and its version file is \`${r.version_file ?? 'VERSION'}\`. Other tags and version files in the repo belong to other release lines: leave them alone.`] : []),
     ...(r.channel ? [`Channel: \`${r.channel}\`. It packages commit \`${r.commit}\` of \`${repo?.default_branch}\`: the tag goes on that commit${r.changelog ? `, and its changelog is \`${r.changelog}\`` : ''}. Follow the repo's own release rules for this channel.`] : []),
     labels ? `Label for the released items: \`${label}\`` : `This ${r.channel} release labels no items: never call \`release_items\`. Its items are released with the release that ships them.`,
     command
       ? `Release command (from this worker's configuration): \`${command}\``
-      : `No release command is configured: follow the repo's documented release steps. If it documents none, tag the changelog commit \`${r.version}\` (annotated) and push the commit and the tag.`,
+      : `No release command is configured: follow the repo's documented release steps. If it documents none, tag the changelog commit \`${tag}\` (annotated) and push the commit and the tag.`,
     ...(r.notes ? [`Notes from the worker's configuration: ${r.notes}`] : []),
     '',
     r.channel ? `## Items in this package (their work is in it, and not in the last plain release)` : `## Done items not yet released with prefix \`${r.label_prefix}\``,

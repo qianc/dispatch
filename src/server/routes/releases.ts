@@ -4,7 +4,8 @@ import { compareVersions, isChannelVersion, MANY_RELEASE_ITEMS, normalizeVersion
 import { releaseOptions, releaseProposal } from '../releases.ts';
 import { HttpError, notFound, type Ctx } from './ctx.ts';
 
-const pick = z.object({ worker_id: z.coerce.number().int(), repo_id: z.coerce.number().int() });
+/** label_prefix picks one of a repo's release lines (DISP-309); none: its first */
+const pick = z.object({ worker_id: z.coerce.number().int(), repo_id: z.coerce.number().int(), label_prefix: z.string().max(20).optional() });
 /** a release channel and, for a plain one, the commit it packages (DISP-279) */
 const channel = { channel: z.string().max(20).optional(), commit: z.string().regex(/^[0-9a-f]{7,40}$/).optional() };
 const proposalQuery = pick.extend(channel);
@@ -20,7 +21,7 @@ export function releaseRoutes(app: FastifyInstance, ctx: Ctx) {
   /** releases run on the caller's own workers (a token without a user: the install owner's) */
   const mine = (req: FastifyRequest) => req.principal!.user ?? ctx.users.installOwner;
   const option = (req: FastifyRequest, p: ReturnType<typeof project>, q: z.infer<typeof pick>) => {
-    const o = releaseOptions(ctx, p, mine(req)).find((x) => x.worker_id === q.worker_id && x.repo_id === q.repo_id);
+    const o = releaseOptions(ctx, p, mine(req)).find((x) => x.worker_id === q.worker_id && x.repo_id === q.repo_id && (q.label_prefix === undefined || x.label_prefix === q.label_prefix));
     if (!o) {
       const worker = ctx.workers.get(q.worker_id)?.name ?? q.worker_id;
       const repo = store.repo(q.repo_id)?.github_name ?? q.repo_id;
@@ -62,6 +63,7 @@ export function releaseRoutes(app: FastifyInstance, ctx: Ctx) {
       workerId: opt.worker_id, repo: store.repo(opt.repo_id)!, items,
       release: {
         repo_id: opt.repo_id, cap_repo: opt.cap_repo, version, label_prefix: opt.label_prefix, command: proposal.command, notes: opt.notes, last_version: proposal.last?.version ?? null,
+        tag_prefix: opt.tag_prefix, version_file: opt.version_file,
         ...(ch ? { channel: ch.name, commit: proposal.commit, labels, changelog: ch.changelog } : {}),
       },
     }, req.principal!.user);
