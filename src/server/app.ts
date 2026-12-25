@@ -56,6 +56,8 @@ import { costRoutes } from './routes/costs.ts';
 import { Scheduler } from './scheduler.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { Plans } from './plans.ts';
+import { PlanRecords } from './planRecord.ts';
+import { planRecordRoutes } from './routes/planRecords.ts';
 import { disabledMessage, refusedWrite } from './projectLock.ts';
 import { readOnlyMessage, refusedSession } from './sessionGuard.ts';
 import { runningVersion } from '../update/version.ts';
@@ -245,10 +247,11 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   sessions.orchestratorRpc = (s, method, params) => orchestrator.rpc(s, method, params);
   sessions.orchestrationOf = (s) => orchestrator.spans(s);
   janitor.orchestrationOf = (s) => orchestrator.spans(s);
-  const plans = new Plans({ store, sessions, bus, attachments, orchestrator: () => ctx.orchestrator });
+  const records = new PlanRecords({ store, bus, users });
+  const plans = new Plans({ store, sessions, records, bus, attachments, orchestrator: () => ctx.orchestrator });
   sessions.plans = plans;
   janitor.planRepos = (s) => plans.repos(s);
-  const ctx: Ctx = { cfg, store, auth, access, devices, users, identities, secretKeyFile: secretKey.generatedFile, bus, hub, workers, hosted, sessions, github, notifier, attachments, janitor, scheduler, orchestrator, plans, version, updates };
+  const ctx: Ctx = { cfg, store, auth, access, devices, users, identities, secretKeyFile: secretKey.generatedFile, bus, hub, workers, hosted, sessions, github, notifier, attachments, janitor, scheduler, orchestrator, plans, records, version, updates };
   if (!opts.dbFile || opts.dbFile !== ':memory:') {
     janitor.start();
     scheduler.start();
@@ -398,6 +401,7 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   scheduleRoutes(app, ctx);
   orchestrationRoutes(app, ctx);
   planRoutes(app, ctx);
+  planRecordRoutes(app, ctx);
   manualTestRoutes(app, ctx);
   costRoutes(app, ctx);
   githubRoutes(app, ctx);

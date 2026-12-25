@@ -133,6 +133,13 @@ export const PROJECT_WRITES: Record<string, ((store: Store, params: Params) => n
   'PATCH /api/page-comments/:id': null,
   'DELETE /api/page-comments/:id': null,
   'POST /api/sessions/:id/page-comments/send': null,
+  // the plan is Dispatch's own record: nothing in a project changes
+  'PATCH /api/plan-records/:id': null,
+  'POST /api/plan-records/:id/phases': null,
+  'PATCH /api/plan-records/:id/phases/:phaseId': null,
+  'POST /api/plan-records/:id/phases/:phaseId/notes': null,
+  'POST /api/plan-records/:id/phases/:phaseId/status': null,
+  'PATCH /api/phase-notes/:id': null,
   'POST /api/chat-images': null,
   'POST /api/cleanup': null,
   'POST /api/cleanup/check': null,

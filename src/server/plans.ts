@@ -8,6 +8,7 @@ import type { PageComment, PlanPage, Project, Repo, Session, planSessionInput } 
 import type { Attachments } from './attachments.ts';
 import type { Bus } from './bus.ts';
 import type { Orchestrator } from './orchestrator.ts';
+import type { PlanRecords } from './planRecord.ts';
 import { orchestratorCheckouts, withFolders } from './repos.ts';
 import { SessionError, type Sessions } from './sessions.ts';
 import type { Store } from './store.ts';
@@ -26,14 +27,16 @@ const ITEM_KEY = /^([A-Z][A-Z0-9]*)-\d+$/;
 export class Plans {
   private store: Store;
   private sessions: Sessions;
+  private records: PlanRecords;
   private bus: Bus;
   private attachments: Attachments;
   /** whose defaults for model and effort a new session starts with */
   private orchestrator: () => Orchestrator;
 
-  constructor(deps: { store: Store; sessions: Sessions; bus: Bus; attachments: Attachments; orchestrator: () => Orchestrator }) {
+  constructor(deps: { store: Store; sessions: Sessions; records: PlanRecords; bus: Bus; attachments: Attachments; orchestrator: () => Orchestrator }) {
     this.store = deps.store;
     this.sessions = deps.sessions;
+    this.records = deps.records;
     this.bus = deps.bus;
     this.attachments = deps.attachments;
     this.orchestrator = deps.orchestrator;
@@ -51,7 +54,10 @@ export class Plans {
     return this.sessions.startPlan({
       title: input.topic.split('\n')[0].trim().slice(0, TITLE_MAX).trim(), prompt: input.topic, projects,
       model: input.model ?? mine.model, effort: input.effort ?? mine.effort,
-    }, starter, (s) => this.store.createPlanSession(s.id, projects.map((p) => p.id)));
+    }, starter, (s) => {
+      this.store.createPlanSession(s.id, projects.map((p) => p.id));
+      this.records.create(s.id, s.title);
+    });
   }
 
   /**

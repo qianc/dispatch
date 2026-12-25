@@ -1311,6 +1311,48 @@ export interface PageComment {
   reply: string | null; handled_version_id: number | null; created_at: string;
 }
 
+// ---------- plans and their phases (DISP-317) ----------
+
+export const PHASE_STATUSES = ['outline', 'ready', 'running', 'done', 'dropped'] as const;
+export type PhaseStatus = (typeof PHASE_STATUSES)[number];
+export interface PhaseNote { id: number; text: string; author: 'agent' | 'owner'; done: boolean; created_at: string }
+export interface PlanPhase {
+  id: number; plan_id: number; position: number; title: string; goal: string; outline_md: string; done_when: string;
+  status: PhaseStatus; dropped_reason: string | null; notes: PhaseNote[]; item_ids: number[];
+  items: { key: string; title: string; status: ItemStatus }[];
+  orchestration_id: number | null;
+  /** "Create and start": it starts by itself once the documents are merged */
+  start_when_merged: boolean;
+}
+/** The plan of a planning session: the record that Dispatch keeps; the documents in the repos are its copy. */
+export interface Plan {
+  id: number; session_id: number; title: string; summary_md: string;
+  project_keys: string[]; main_repo_id: number | null;
+  /** draft: not finished yet; open: finished at least once; closed: every phase done or dropped */
+  state: 'draft' | 'open' | 'closed';
+  /** goes up with every change; the owner's actions name the one they saw */
+  version: number;
+  phases: PlanPhase[];
+  documents: PlanDocuments[];
+  removal: PhaseRemoval | null;
+  can_edit: boolean;
+}
+/** A phase the agent asks the owner to drop, or to merge into another one. */
+export interface PhaseRemoval { id: number; phase_id: number; into_phase_id: number | null; reason: string }
+/** The batch that holds a project's documents, and their reviews. */
+export interface PlanDocuments { project_key: string; session_id: number; prs: { id: number; repo: string; state: PullRequest['state']; blocked: string | null }[] }
+
+const planText = (max: number) => z.string().trim().max(max);
+const phaseTitle = z.string().trim().min(1, 'Give the phase a title.').max(200);
+/** A new phase, and with `partial()` a change of one. */
+export const phaseInput = z.object({ title: phaseTitle, goal: planText(4000).default(''), outline_md: planText(20_000).default(''), done_when: planText(4000).default('') });
+export const phasePatch = z.object({ title: phaseTitle.optional(), goal: planText(4000).optional(), outline_md: planText(20_000).optional(), done_when: planText(4000).optional() });
+export const planPatch = z.object({ title: z.string().trim().min(1, 'Give the plan a title.').max(200).optional(), summary_md: planText(20_000).optional(), main_repo_id: z.number().int().nullable().optional() });
+export const phaseNoteText = z.string().trim().min(1, 'Write a note first.').max(4000);
+export type PhaseInput = z.input<typeof phaseInput>;
+export type PhasePatch = z.infer<typeof phasePatch>;
+export type PlanPatch = z.infer<typeof planPatch>;
+
 export type LiveEvent =
   | { t: 'hello' }
   | { t: 'session'; session: Session }
@@ -1335,6 +1377,8 @@ export type LiveEvent =
   | { t: 'manual_tests'; session_id: number }
   /** a planning session's pages, or the comments on them, changed (DISP-317); only the id, as drafts are the starter's */
   | { t: 'pages'; session_id: number }
+  /** a plan, its phases or its documents changed (DISP-317); only the id, as what one may do with it differs by person */
+  | { t: 'plan'; plan_id: number }
   /** Dispatch's own updates changed (DISP-112): the Updates section reads again */
   | { t: 'update' };
 

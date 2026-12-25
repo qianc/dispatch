@@ -1,0 +1,68 @@
+// The plans of planning sessions: read them, and change their phases and notes. Everyone reads;
+// only who started the session writes (SESSION_ROUTES), naming the version they saw.
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { PHASE_STATUSES, phaseInput, phaseNoteText, phasePatch, planPatch } from '../../shared/types.ts';
+import { intParam, notFound, type Ctx } from './ctx.ts';
+
+const seen = z.object({ version: z.number().int() });
+
+export function planRecordRoutes(app: FastifyInstance, { records }: Ctx) {
+  const params = (req: FastifyRequest) => req.params as { id: string; phaseId: string };
+  /** the plan of a write, by somebody who saw it as it is now */
+  const mine = (req: FastifyRequest, planId = intParam(params(req).id)) => {
+    records.check(planId, seen.parse(req.body).version);
+    return planId;
+  };
+  /** a phase of the plan in the path: the plan is what says who may */
+  const phaseOf = (req: FastifyRequest) => {
+    const planId = mine(req);
+    const phase = records.get(planId).phases.find((p) => p.id === intParam(params(req).phaseId));
+    if (!phase) throw notFound('Phase');
+    return phase;
+  };
+  const view = (req: FastifyRequest, planId: number) => records.view(planId, req.principal!);
+
+  app.get('/api/plan-records', async (req) => records.list(req.principal!));
+  app.get('/api/plan-records/:id', async (req) => view(req, intParam(params(req).id)));
+
+  app.patch('/api/plan-records/:id', async (req) => {
+    const id = mine(req);
+    records.edit(id, planPatch.parse(req.body), 'owner');
+    return view(req, id);
+  });
+
+  app.post('/api/plan-records/:id/phases', async (req) => {
+    const id = mine(req);
+    records.addPhase(id, phaseInput.parse(req.body), 'owner');
+    return view(req, id);
+  });
+
+  app.patch('/api/plan-records/:id/phases/:phaseId', async (req) => {
+    const p = phaseOf(req);
+    records.setPhase(p.id, phasePatch.parse(req.body), 'owner');
+    return view(req, p.plan_id);
+  });
+
+  app.post('/api/plan-records/:id/phases/:phaseId/notes', async (req) => {
+    const p = phaseOf(req);
+    records.note(p.id, z.object({ text: phaseNoteText }).parse(req.body).text, 'owner');
+    return view(req, p.plan_id);
+  });
+
+  app.post('/api/plan-records/:id/phases/:phaseId/status', async (req) => {
+    const p = phaseOf(req);
+    const { to, reason } = z.object({ to: z.enum(PHASE_STATUSES), reason: z.string().max(2000).optional() }).parse(req.body);
+    records.setStatus(p.id, to, { reason });
+    return view(req, p.plan_id);
+  });
+
+  app.patch('/api/phase-notes/:id', async (req) => {
+    const noteId = intParam(params(req).id);
+    const at = records.notePlace(noteId);
+    if (!at) throw notFound('Note');
+    mine(req, at.plan_id);
+    records.noteDone(noteId, z.object({ done: z.boolean() }).parse(req.body).done, 'owner');
+    return view(req, at.plan_id);
+  });
+}
