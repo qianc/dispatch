@@ -198,8 +198,8 @@ function Phase({ plan, phase: p, onOpen }: { plan: Plan; phase: PlanPhase; onOpe
               <Button small className="max-lg:h-11" onClick={() => onOpen({ what: 'note', phase: p })}>Add a note</Button>
               {open && <Button small className="max-lg:h-11" onClick={() => onOpen({ what: 'edit', phase: p })}>Edit</Button>}
               {p.status === 'outline' && plan.state === 'open' && !activePhase(plan) && <Button small className="max-lg:h-11" disabled={act.isPending} onClick={() => status('ready')}>Make it ready</Button>}
-              {/* one that was built without items; with items it is offered when they are done */}
-              {p.status === 'ready' && !items && plan.state === 'open' && <Button small className="max-lg:h-11" disabled={act.isPending} onClick={() => confirm(`Mark phase ${p.position} done? This cannot be undone.`) && status('done')}>Mark phase done</Button>}
+              {/* at any time; once its work ended, it is offered above */}
+              {p.status === 'ready' && !p.ended && plan.state === 'open' && <Button small className="max-lg:h-11" disabled={act.isPending} onClick={() => confirm(`Mark phase ${p.position} done? This cannot be undone.`) && status('done')}>Mark phase done</Button>}
               {open && <Button small variant="ghost" className="max-lg:h-11" onClick={() => onOpen({ what: 'drop', phase: p })}>Drop phase</Button>}
               {p.status === 'dropped' && <Button small className="max-lg:h-11" disabled={act.isPending} onClick={() => status('outline')}>Bring it back</Button>}
             </div>

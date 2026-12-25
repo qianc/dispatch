@@ -188,6 +188,8 @@ describe('a phase at work, on the page of a plan', () => {
     const text = textOf(await first('ready'));
     expect(text).toContain('Start phase 1');
     expect(text).not.toContain('Start phase 2');
+    // the owner may say so at any time, also with items left
+    expect(textOf(await first('ready', { item_ids: [4], items: [{ key: 'AA-4', title: 'Tokens', status: 'todo' }] }))).toContain('Mark phase done');
     for (const p of [{ can_edit: false }, { state: 'draft' as const }]) expect(textOf(await first('ready', {}, p))).not.toContain('Start phase 1');
   });
 
