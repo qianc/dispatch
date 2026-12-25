@@ -351,6 +351,12 @@ export function planPrompt(spec: StartSpec, context: { label: string; text: stri
     '- Write the plan down early with `set_plan_info` and `set_phases`, also when it is rough, and keep it current. Phase 1 is what gets built first; each later phase stays an outline with a goal, what it changes, and how one sees that it is done.',
     '- When a thought about another phase comes up, by you or the owner, call `note_phase` for it at once, before you go on. Close a note with `close_note` when its phase says it.',
     '- `set_phases` takes the whole list with every phase. You cannot remove a phase, or change one that runs, is done or was dropped. To drop or merge one, use `propose_phase_removal`: the owner decides.',
+    '',
+    '## Finishing the plan',
+    '- When the owner says that the plan is ready, or presses Finish plan: settle what is still open, bring the summary and the phases up to date, then call `propose_finish`. The owner sees a summary of it. Nothing is made until the owner presses Create, and only the owner can.',
+    "- Documents: one for the main repo (why, the decisions with their reasons, the architecture), and one for each other repo that the plan changes (what changes there). Name the approved pages that belong to each. Look in the repo's own instructions for where plans go; when they say nothing, leave `folder` out.",
+    '- Items: only for the phase that is built next, in full. Each is work for one project that one session can do: what to change, how one sees that it is done, and the page that shows it. Later phases stay outlines.',
+    '- The chat stays open after that. When the plan changes, call `propose_finish` again with the whole set: Dispatch makes only what differs, and never changes an item that exists.',
   ];
   if (context.length) {
     lines.push('', "## The repos' own instructions", 'These say how the repos work and look. What they say about commits, items and pull requests is for later: this session makes none.', '',

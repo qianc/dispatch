@@ -15,6 +15,7 @@ const AS = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMIT
 const BRANCH = 'dispatch/aa-9-shared-sign-in';
 const FOLDER = 'docs/plans/2026-03-14-shared-sign-in';
 const file = (path: string, text: string) => ({ path, data: Buffer.from(text).toString('base64') });
+const MINE = ['README.md', 'pages/sign-in.html'];
 const FILES = [file('README.md', '# Shared sign-in\n'), file('pages/sign-in.html', '<p>one</p>\n')];
 
 /** One repo of a kind, a worker's workspaces for it, and where the reviewer reads its branch. */
@@ -47,6 +48,7 @@ async function hosted(): Promise<Place> {
 }
 
 type Extra = Partial<Parameters<Workspaces['commitDocs']>[0]>;
+/** `replaces`: what these tests have written before is what Dispatch says it wrote */
 const write = (p: Place, extra: Extra = {}) =>
   p.ws.commitDocs({ spec: { session_id: 9, branch: BRANCH, project_key: 'AA' }, repo: p.repo, folder: FOLDER, files: FILES, message: 'Plan: Shared sign-in', ...extra });
 const paths = (p: Place, ref = BRANCH) => p.git('ls-tree', '-r', '--name-only', ref).split('\n');
@@ -74,27 +76,27 @@ describe.each([['GitHub', () => github()], ['local', () => local()], ['local, in
   it('a changed plan adds one commit, and drops the file that is gone', async () => {
     const p = (open = await make());
     await write(p);
-    const { sha } = await write(p, { files: [file('README.md', '# Two\n')] });
+    const { sha } = await write(p, { files: [file('README.md', '# Two\n')], replaces: MINE });
     expect(sha).toBe(p.git('rev-parse', BRANCH));
     expect(commits(p)).toBe(3);
     expect(paths(p)).toEqual(['a.txt', `${FOLDER}/README.md`]);
   });
 
-  it('what another call of the same set wrote stays when it is named', async () => {
+  it('several calls make one set', async () => {
     const p = (open = await make());
-    await write(p, { keep: ['pages/big.html'] });
-    await write(p, { files: [file('pages/big.html', 'big')], keep: ['README.md', 'pages/sign-in.html'] });
-    expect(paths(p)).toEqual(['a.txt', `${FOLDER}/README.md`, `${FOLDER}/pages/big.html`, `${FOLDER}/pages/sign-in.html`]);
-    expect(await write(p, { keep: ['pages/big.html'] })).toEqual({ sha: null });
+    const calls: Extra[] = [{ files: [FILES[0]], replaces: ['README.md'] }, { files: [FILES[1]], replaces: ['pages/sign-in.html'] }];
+    for (const c of calls) expect((await write(p, c)).sha).toBeTruthy();
+    expect(paths(p)).toEqual(['a.txt', `${FOLDER}/README.md`, `${FOLDER}/pages/sign-in.html`]);
+    for (const c of calls) expect(await write(p, c)).toEqual({ sha: null });
   });
 });
 
 describe('what a document may not do', () => {
-  it.each(['../x', '/x', '.git/x', 'a/../../x', 'a/.git/hooks/x', '.GIT/config', 'a//b', '.', '', 'a\\b', 'a\nb', ' a'])('refuses the path %j, in a file, the folder and the kept', async (path) => {
+  it.each(['../x', '/x', '.git/x', 'a/../../x', 'a/.git/hooks/x', '.GIT/config', 'a//b', '.', '', 'a\\b', 'a\nb', ' a'])('refuses the path %j, in a file, the folder and what it replaces', async (path) => {
     const p = local();
     await expect(write(p, { files: [file(path, 'x')] })).rejects.toThrow(/path/);
     await expect(write(p, { folder: path })).rejects.toThrow(/path/);
-    await expect(write(p, { keep: [path] })).rejects.toThrow(/path/);
+    await expect(write(p, { replaces: [path] })).rejects.toThrow(/path/);
     expect(p.git('branch', '--list', BRANCH)).toBe('');
   });
 
@@ -117,7 +119,7 @@ describe('what a document may not do', () => {
     expect(p.git('branch', '--list', BRANCH)).toBe('');
   });
 
-  it('never writes through a link inside the folder: the link goes', async () => {
+  it('never writes through a link inside the folder', async () => {
     const outside = mkdtempSync(join(tmpdir(), 'dsp-docs-out-'));
     const p = github((dir) => {
       mkdirSync(join(dir, FOLDER), { recursive: true });
@@ -125,9 +127,23 @@ describe('what a document may not do', () => {
       git(dir, 'add', '.');
       git(dir, 'commit', '-q', '-m', 'link');
     });
-    await write(p, { keep: ['pages/other.html'] });
+    await expect(write(p, { replaces: MINE })).rejects.toThrow(/pages in app is a link/);
     expect(existsSync(join(outside, 'sign-in.html'))).toBe(false);
-    expect(p.git('ls-tree', BRANCH, `${FOLDER}/pages/`)).toContain('100644 blob');
+  });
+
+  it('keeps what is in the folder and not from Dispatch, and never writes over it', async () => {
+    const p = github((dir) => {
+      mkdirSync(join(dir, 'docs'));
+      writeFileSync(join(dir, 'docs', 'README.md'), 'the docs of the repo\n');
+      writeFileSync(join(dir, 'docs', 'use.md'), 'how to use it\n');
+      git(dir, 'add', '.');
+      git(dir, 'commit', '-q', '-m', 'docs');
+    });
+    await expect(write(p, { folder: 'docs' })).rejects.toThrow(/docs\/README\.md in app is there already and is not from this plan/);
+    expect(p.git('branch', '--list', BRANCH)).toBe('');
+    await write(p, { folder: 'docs', files: [file('plan.md', '# Plan\n')] });
+    await write(p, { folder: 'docs', files: [file('plan-2.md', '# Plan\n')], replaces: ['plan.md'] });
+    expect(paths(p)).toEqual(['a.txt', 'docs/README.md', 'docs/plan-2.md', 'docs/use.md']);
   });
 
   it('refuses a commit with something else in it, and keeps that where it was', async () => {
@@ -136,7 +152,7 @@ describe('what a document may not do', () => {
     const wt = p.ws.repoDir(9, p.repo);
     writeFileSync(join(wt, 'a.txt'), 'an agent was here\n');
     git(wt, 'add', 'a.txt');
-    await expect(write(p, { files: [file('README.md', 'x')] })).rejects.toThrow(/a\.txt/);
+    await expect(write(p, { files: [file('README.md', 'x')], replaces: MINE })).rejects.toThrow(/a\.txt/);
     expect(commits(p)).toBe(2);
     expect(git(wt, 'diff', '--cached', '--name-only')).toBe('a.txt');
     expect(readFileSync(join(wt, FOLDER, 'README.md'), 'utf8')).toBe('# Shared sign-in\n');
@@ -146,7 +162,7 @@ describe('what a document may not do', () => {
     const p = local();
     await write(p);
     git(p.ws.repoDir(9, p.repo), 'checkout', '-q', '-b', 'other');
-    await expect(write(p, { files: [file('README.md', 'x')] })).rejects.toThrow(/not on/);
+    await expect(write(p, { files: [file('README.md', 'x')], replaces: MINE })).rejects.toThrow(/not on/);
     expect(commits(p)).toBe(2);
   });
 
@@ -156,6 +172,7 @@ describe('what a document may not do', () => {
     writeFileSync(join(p.repo.local_path!, hook), '#!/bin/sh\necho x > made.txt\ngit add made.txt\n', { mode: 0o755 });
     await expect(write(p)).rejects.toThrow(/made\.txt/);
     expect(commits(p)).toBe(1);
+    expect(existsSync(join(p.ws.repoDir(9, p.repo), FOLDER, 'README.md'))).toBe(false);
   });
 });
 
@@ -186,7 +203,7 @@ describe('the owner\'s things', () => {
     git(join(mine, 'app'), 'add', '.');
     git(join(mine, 'app'), 'commit', '-q', '-m', 'mine');
     git(join(mine, 'app'), 'push', '-q');
-    await write(p, { files: [file('README.md', '# Two\n')] });
+    await write(p, { files: [file('README.md', '# Two\n')], replaces: MINE });
     expect(paths(p)).toEqual(['a.txt', 'c.txt', `${FOLDER}/README.md`]);
   });
 

@@ -8,6 +8,7 @@ import { phaseNoteText, planPatch, type PageComment, type Plan, type PlanPage, t
 import type { Attachments } from './attachments.ts';
 import type { Bus } from './bus.ts';
 import type { Orchestrator } from './orchestrator.ts';
+import type { PlanFinishes } from './planFinish.ts';
 import { checked, type PlanRecords } from './planRecord.ts';
 import { orchestratorCheckouts, withFolders } from './repos.ts';
 import { SessionError, type Sessions } from './sessions.ts';
@@ -33,6 +34,8 @@ export class Plans {
   private attachments: Attachments;
   /** whose defaults for model and effort a new session starts with */
   private orchestrator: () => Orchestrator;
+  /** set by the app: what the agent proposes to make */
+  finishes: PlanFinishes | null = null;
 
   constructor(deps: { store: Store; sessions: Sessions; records: PlanRecords; bus: Bus; attachments: Attachments; orchestrator: () => Orchestrator }) {
     this.store = deps.store;
@@ -91,7 +94,7 @@ export class Plans {
     this.bus.emit({ t: 'pages', session_id: sessionId });
   }
 
-  private page(s: Session, name: unknown): PlanPage {
+  page(s: Session, name: unknown): PlanPage {
     const wanted = oneLine(name);
     const pages = this.store.planPages(s.id);
     const page = pages.find((p) => p.name === wanted);
@@ -180,7 +183,7 @@ export class Plans {
   }
 
   /** A repo of this plan, by its folder or its name. */
-  private repo(s: Session, name: unknown): Repo {
+  repo(s: Session, name: unknown): Repo {
     const wanted = oneLine(name).replace(/^\.\//, '');
     const repos = this.repos(s);
     const repo = repos.find((r) => (r.dir ?? r.github_name) === wanted) ?? repos.find((r) => r.github_name === wanted || `${r.github_owner}/${r.github_name}` === wanted);
@@ -222,7 +225,7 @@ export class Plans {
 
   // ---------- the session's tools ----------
 
-  private inScope(projects: Project[], key: unknown): Project {
+  inScope(projects: Project[], key: unknown): Project {
     const k = String(key ?? '').trim().toUpperCase();
     const p = projects.find((x) => x.key === k);
     if (!p) throw new Error(`Project ${k || '(none)'} is not in this planning session (${projects.map((x) => x.key).join(', ')}).`);
@@ -286,6 +289,7 @@ export class Plans {
         this.records.proposeRemoval(plan.id, phase.id, into?.id ?? null, String(p.reason ?? ''));
         return 'The owner sees a card and decides. The phase stays until then: go on with the plan as it is.';
       }
+      case 'propose_finish': return this.finishes!.propose(s, p);
       default:
         throw new Error(`A planning session cannot call ${method}.`);
     }

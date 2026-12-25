@@ -57,6 +57,7 @@ import { Scheduler } from './scheduler.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { Plans } from './plans.ts';
 import { PlanRecords } from './planRecord.ts';
+import { PlanFinishes } from './planFinish.ts';
 import { planRecordRoutes } from './routes/planRecords.ts';
 import { disabledMessage, refusedWrite } from './projectLock.ts';
 import { readOnlyMessage, refusedSession } from './sessionGuard.ts';
@@ -249,9 +250,11 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   janitor.orchestrationOf = (s) => orchestrator.spans(s);
   const records = new PlanRecords({ store, bus, users });
   const plans = new Plans({ store, sessions, records, bus, attachments, orchestrator: () => ctx.orchestrator });
+  const finishes = new PlanFinishes({ store, bus, sessions, github, hub, workers, records, plans, attachments });
+  plans.finishes = finishes;
   sessions.plans = plans;
   janitor.planRepos = (s) => plans.repos(s);
-  const ctx: Ctx = { cfg, store, auth, access, devices, users, identities, secretKeyFile: secretKey.generatedFile, bus, hub, workers, hosted, sessions, github, notifier, attachments, janitor, scheduler, orchestrator, plans, records, version, updates };
+  const ctx: Ctx = { cfg, store, auth, access, devices, users, identities, secretKeyFile: secretKey.generatedFile, bus, hub, workers, hosted, sessions, github, notifier, attachments, janitor, scheduler, orchestrator, plans, records, finishes, version, updates };
   if (!opts.dbFile || opts.dbFile !== ':memory:') {
     janitor.start();
     scheduler.start();

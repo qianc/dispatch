@@ -171,6 +171,8 @@ export function sessionRoutes(app: FastifyInstance, ctx: Ctx) {
     const page = q.limit ? store.eventsPage(s.id, q.limit, q.before, q.after) : { events: store.events(s.id, q.after), earlier: false };
     const prs = store.prs({ session_id: s.id });
     const plan = s.kind === 'plan' ? records.ofSession(s.id) : undefined;
+    const ofId = store.documentsPlan(s.id);
+    const of = ofId ? records.get(ofId) : undefined;
     return {
       session: s,
       events: page.events,
@@ -188,6 +190,7 @@ export function sessionRoutes(app: FastifyInstance, ctx: Ctx) {
       orchestration: s.kind === 'orchestrator' && store.orchestration(s.id) ? orchestrator.view(s.id) : null,
       part_of: orchestrator.partOf(s),
       plan: plan ? { id: plan.id, project_keys: plan.project_keys } : null,
+      documents_of: of ? { id: of.id, title: of.title } : null,
       // a failed session (DISP-81): why, the session that retries it, and the open discussion of it
       failure: s.status === 'failed' ? {
         reason: failureReason(s, store.lastError(s.id)),

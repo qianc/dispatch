@@ -23,7 +23,9 @@ import type { Quote } from '../quote.ts';
 import { CheckProgressCard } from '../components/checkProgress.tsx';
 import { SessionPrompt } from '../components/sessionPrompt.tsx';
 import { OrchestrationPanel } from '../components/orchestration.tsx';
-import { PlanOutline, PlanView, RemovalCard, usePlan } from '../components/planRecord.tsx';
+import { PlanOutline, PlanView, RemovalCard } from '../components/planRecord.tsx';
+import { FinishCard } from '../components/planFinish.tsx';
+import { usePlan } from '../planData.ts';
 import { PageList, TOUCH, UnsentBar, sureToEnd, useSessionPages } from '../components/planSession.tsx';
 import { NoticeCount } from '../components/noticeLog.tsx';
 import { orchBusyLabel, planLink } from '../orchestration.ts';
@@ -222,11 +224,11 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
     if (pinned.current) el.scrollTop = el.scrollHeight;
     else setUnseen(true); // something new arrived below while you read further up
   }, [data?.events.length, data?.inputs.length, pending.length]);
-  // the manual tests, and Claude's wish to drop a phase, come after the chat and stand under it: stay at the bottom if we were there
+  // the manual tests, Claude's wish to drop a phase and its proposal to finish come after the chat and stand under it: stay at the bottom if we were there
   useLayoutEffect(() => {
     const el = endRef.current?.closest('.scroll-area');
     if (el && placed.current && pinned.current && !awayNow.current) el.scrollTop = el.scrollHeight;
-  }, [manual?.tests.length, plan?.removal?.id]);
+  }, [manual?.tests.length, plan?.removal?.id, plan?.proposal?.id, plan?.proposal?.running]);
   // from another tab back to the chat: where it was, or at the newest message
   const chatTop = useRef<number | null>(null);
   const shownTab = useRef(tab);
@@ -323,6 +325,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
               {s.branch && <><dt className="text-muted">Branch</dt><dd className="font-mono text-[12px] break-all">{s.branch}</dd></>}
               {(s.kind === 'work' || s.kind === 'orchestrator') && runOptionsSummary(s.options).length > 0 && <><dt className="text-muted">Options</dt><dd>{runOptionsSummary(s.options).join(' · ')}</dd></>}
               {data.part_of && <><dt className="text-muted">Orchestration</dt><dd><Link className="text-accent" to={planLink(data.part_of.orchestrator_id)}>{partOfText(data.part_of)}</Link></dd></>}
+              {data.documents_of && <><dt className="text-muted">Documents of</dt><dd><Link className="text-accent" to={`/plans/${data.documents_of.id}`}>{data.documents_of.title}</Link></dd></>}
               {s.moved_from && <><dt className="text-muted">Moved from</dt><dd><Link className="text-accent" to={`/s/${s.moved_from}`}>#{s.moved_from}</Link></dd></>}
               {s.retry_of && <><dt className="text-muted">Retry of</dt><dd><Link className="text-accent" to={`/s/${s.retry_of}`}>#{s.retry_of}</Link></dd></>}
               {s.about_session && <><dt className="text-muted">About</dt><dd><Link className="text-accent" to={`/s/${s.about_session}`}>#{s.about_session}</Link> (failed)</dd></>}
@@ -422,6 +425,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
       {(chat || !sidePanel) && (<div>
       {data.orchestration && <div className="px-3 pt-3"><OrchestrationPanel o={data.orchestration} mine={drive} /></div>}
       {data.part_of && <Link to={planLink(data.part_of.orchestrator_id)} className="block px-4 pt-3 text-[13px] text-accent">{partOfText(data.part_of)}</Link>}
+      {data.documents_of && <Link to={`/plans/${data.documents_of.id}`} className="block px-4 pt-3 text-[13px] text-accent max-lg:min-h-11">Documents of the plan {data.documents_of.title}</Link>}
       {!chat?.intro && (data.items.length > 0 || data.source) && (
         <div className="px-4 pt-3 flex flex-wrap gap-1.5">
           {data.items.map((i) => (
@@ -455,6 +459,8 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
       <Transcript session={s} events={data.events} inputs={data.inputs} project={project} readOnly={!drive} partial={!!data.earlier} />
       <PendingMessages pending={pending} onEdit={editAgain} />
       {plan && <RemovalCard plan={plan} className="mx-4 my-2" />}
+      {/* with room it is in the side panel; here once Claude has something, or while the plan is not finished yet */}
+      {plan && !sidePanel && (plan.proposal || (plan.state === 'draft' && s.status === 'idle')) && <FinishCard plan={plan} className="mx-4 my-2" />}
       {s.status === 'queued' && (
         <div className="mx-4 my-2 rounded-xl border border-line bg-panel px-3 py-2.5 text-[14px]">
           <p>{s.waiting_reason ?? 'Waiting for a free worker slot…'}</p>

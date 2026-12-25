@@ -42,7 +42,9 @@ CREATE INDEX plan_phase_notes_phase ON plan_phase_notes(phase_id);
 -- the items made for a phase; an item belongs to one phase, and outlives the plan
 CREATE TABLE plan_phase_items (
   phase_id INTEGER NOT NULL REFERENCES plan_phases(id) ON DELETE CASCADE,
-  item_id INTEGER NOT NULL UNIQUE REFERENCES items(id) ON DELETE CASCADE
+  item_id INTEGER NOT NULL UNIQUE REFERENCES items(id) ON DELETE CASCADE,
+  -- its title as it was proposed: how a later proposal finds it when the owner renamed the item
+  title TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX plan_phase_items_phase ON plan_phase_items(phase_id);
 
@@ -53,6 +55,46 @@ CREATE TABLE plan_documents (
   session_id INTEGER NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE
 );
 CREATE INDEX plan_documents_plan ON plan_documents(plan_id);
+
+-- what Dispatch wrote in a repo for a plan. The paths are kept before they are written, the rest after
+CREATE TABLE plan_doc_repos (
+  plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+  repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+  folder TEXT NOT NULL,
+  paths TEXT NOT NULL DEFAULT '[]',
+  -- of the documents that are on the branch now; null: none were written to the end
+  digest TEXT,
+  pages TEXT NOT NULL DEFAULT '[]',
+  session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+  PRIMARY KEY (plan_id, repo_id)
+);
+
+-- what the agent proposes to make (documents and items, JSON), until the owner made it or put it away
+CREATE TABLE plan_finishes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+  -- the version of the plan it was made from
+  plan_version INTEGER NOT NULL,
+  phase_id INTEGER REFERENCES plan_phases(id) ON DELETE SET NULL,
+  documents TEXT NOT NULL,
+  items TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'done', 'dropped')),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE UNIQUE INDEX plan_finishes_open ON plan_finishes(plan_id) WHERE state = 'open';
+
+-- its steps, in the order they are made; ref: doc:<repo id>, item:<index> or start
+CREATE TABLE plan_finish_steps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  finish_id INTEGER NOT NULL REFERENCES plan_finishes(id) ON DELETE CASCADE,
+  ref TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('documents', 'item', 'start')),
+  label TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('left_out', 'waiting', 'made', 'failed')),
+  error TEXT,
+  url TEXT,
+  UNIQUE (finish_id, ref)
+);
 
 -- a phase the agent asks the owner to drop, or to merge into another; one open at a time
 CREATE TABLE phase_removals (

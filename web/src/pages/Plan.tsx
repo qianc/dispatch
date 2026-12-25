@@ -1,7 +1,8 @@
 // A plan (DISP-317): what the owner and Claude decided in a planning session, phase by phase.
 import { Link, useParams } from 'react-router';
 import { Page } from '../components/Layout.tsx';
-import { PlanView, usePlan } from '../components/planRecord.tsx';
+import { PlanView } from '../components/planRecord.tsx';
+import { usePlan } from '../planData.ts';
 import { PageList } from '../components/planSession.tsx';
 import { Empty, Section, loadingText } from '../components/ui.tsx';
 

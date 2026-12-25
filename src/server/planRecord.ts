@@ -1,6 +1,6 @@
 // The plan of a planning session and its phases (DISP-317): the record that Dispatch keeps. The
 // rules are here, not in a prompt: what may change, by whom, and which status follows which.
-import { itemKey, phaseInput, phasePatch, type PhaseInput, type PhaseNote, type PhasePatch, type PhaseStatus, type Plan, type PlanDocuments, type PlanPatch, type PlanPhase } from '../shared/types.ts';
+import { itemKey, phaseInput, phasePatch, type PhaseInput, type PhaseNote, type PhasePatch, type PhaseStatus, type Plan, type PlanDocuments, type PlanFinish, type PlanFinishStep, type PlanPatch, type PlanPhase } from '../shared/types.ts';
 import type { Principal } from './access.ts';
 import type { Bus } from './bus.ts';
 import { now, type Row } from './db.ts';
@@ -35,6 +35,8 @@ export function checked<T>(schema: ZodType<T>, value: unknown): T {
 }
 
 export class PlanRecords {
+  /** the plans whose documents and items are being made now (planFinish.ts) */
+  readonly making = new Set<number>();
   private store: Store;
   private bus: Bus;
   private users: Pick<Users, 'installOwner'>;
@@ -66,7 +68,7 @@ export class PlanRecords {
       id: planId, session_id: Number(r.session_id), title: String(r.title), summary_md: String(r.summary_md),
       project_keys: this.store.planProjects(Number(r.session_id)).map((p) => p.key), main_repo_id: r.main_repo_id === null ? null : Number(r.main_repo_id),
       state: phases.length && phases.every(over) ? 'closed' : r.finished_at ? 'open' : 'draft',
-      version: Number(r.version), phases, documents: this.documents(planId), removal: removal ? { ...removal } : null, can_edit: false,
+      version: Number(r.version), phases, documents: this.documents(planId), proposal: this.proposal(planId), removal: removal ? { ...removal } : null, can_edit: false,
     };
   }
 
@@ -114,6 +116,16 @@ export class PlanRecords {
       project_key: d.key, session_id: d.session_id,
       prs: this.store.prs({ session_id: d.session_id }).map((pr) => ({ id: pr.id, repo: pr.repo_full_name, state: pr.state, blocked: pr.blocked })),
     }));
+  }
+
+  /** What the agent proposed to make, with how far that is. */
+  private proposal(planId: number): PlanFinish | null {
+    const r = this.db.get<Row>("SELECT * FROM plan_finishes WHERE plan_id = ? AND state = 'open'", planId);
+    return r ? {
+      id: Number(r.id), plan_version: Number(r.plan_version), phase_id: r.phase_id === null ? null : Number(r.phase_id), running: this.making.has(planId),
+      documents: JSON.parse(String(r.documents)) as PlanFinish['documents'], items: JSON.parse(String(r.items)) as PlanFinish['items'],
+      steps: this.db.all<PlanFinishStep>('SELECT ref, kind, label, state, error, url FROM plan_finish_steps WHERE finish_id = ? ORDER BY id', Number(r.id)).map((x) => ({ ...x })),
+    } : null;
   }
 
   // ---------- changing ----------
@@ -352,6 +364,8 @@ export class PlanRecords {
     this.change(planId, () => {
       this.db.run('UPDATE plans SET finished_at = coalesce(finished_at, ?) WHERE id = ?', now(), planId);
       this.advance(planId, 0);
+      // this change is the proposal's own: what is left of it is not out of date
+      this.db.run("UPDATE plan_finishes SET plan_version = (SELECT version + 1 FROM plans WHERE id = ?) WHERE plan_id = ? AND state = 'open'", planId, planId);
     });
   }
 

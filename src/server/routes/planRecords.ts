@@ -2,12 +2,12 @@
 // only who started the session writes (SESSION_ROUTES), naming the version they saw.
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { PHASE_STATUSES, phaseInput, phaseNoteText, phasePatch, planPatch } from '../../shared/types.ts';
+import { PHASE_STATUSES, finishCreateInput, phaseInput, phaseNoteText, phasePatch, planPatch } from '../../shared/types.ts';
 import { intParam, notFound, type Ctx } from './ctx.ts';
 
 const seen = z.object({ version: z.number().int() });
 
-export function planRecordRoutes(app: FastifyInstance, { records, plans }: Ctx) {
+export function planRecordRoutes(app: FastifyInstance, { records, plans, finishes }: Ctx) {
   const params = (req: FastifyRequest) => req.params as { id: string; phaseId: string };
   /** the plan of a write, by somebody who saw it as it is now */
   const mine = (req: FastifyRequest, planId = intParam(params(req).id)) => {
@@ -56,6 +56,16 @@ export function planRecordRoutes(app: FastifyInstance, { records, plans }: Ctx) 
     records.setStatus(p.id, to, { reason });
     return view(req, p.plan_id);
   });
+
+  // ---------- Finish: only these make something, and only the owner has them ----------
+
+  app.post('/api/plan-records/:id/finish', async (req) => {
+    const id = intParam(params(req).id);
+    finishes.ask(id);
+    return view(req, id);
+  });
+  app.post('/api/plan-finishes/:id/create', async (req) => view(req, await finishes.create(intParam(params(req).id), finishCreateInput.parse(req.body))));
+  app.delete('/api/plan-finishes/:id', async (req) => view(req, finishes.drop(intParam(params(req).id))));
 
   // the owner's yes or no to the agent's wish to drop a phase
   app.post('/api/phase-removals/:id', async (req) => {

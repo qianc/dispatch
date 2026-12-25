@@ -2,9 +2,9 @@
 import { createElement } from 'react';
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PhaseStatus, Plan, PlanPhase } from '../src/shared/types.ts';
+import type { PhaseStatus, Plan, PlanFinish, PlanFinishStep, PlanPhase } from '../src/shared/types.ts';
 import { apply } from '../web/src/live.ts';
-import { planLine } from '../web/src/planRecord.ts';
+import { finishLines, planLine } from '../web/src/planRecord.ts';
 import { renderPage, stubBrowser, textOf } from './web-render.ts';
 
 vi.mock('../web/src/wide.ts', () => ({ useWide: () => false, useVeryWide: () => false }));
@@ -15,7 +15,7 @@ const phase = (position: number, status: PhaseStatus, extra: Partial<PlanPhase> 
 });
 const plan = (state: Plan['state'], statuses: PhaseStatus[], extra: Partial<Plan> = {}): Plan => ({
   id: 3, session_id: 7, title: 'Shared sign-in', summary_md: 'Why we do it', project_keys: ['AA', 'BB'], main_repo_id: null, state, version: 4,
-  phases: statuses.map((s, i) => phase(i + 1, s)), documents: [], removal: null, can_edit: true, ...extra,
+  phases: statuses.map((s, i) => phase(i + 1, s)), documents: [], proposal: null, removal: null, can_edit: true, ...extra,
 });
 
 describe('the one line of a plan', () => {
@@ -91,8 +91,11 @@ it('reads a plan again when it changed, and when one of its items or reviews did
   };
   const stale = (key: unknown[]) => !!qc.getQueryState(key)?.isInvalidated;
   fresh();
+  // what the plan needs from you is in the inbox, and on the page of its session
+  qc.setQueryData(['inbox'], { idle: [] });
+  qc.setQueryData(['session', 7], { session: { id: 7 } });
   apply(qc, { t: 'plan', plan_id: 3 });
-  expect([stale(['plan', 3]), stale(['plans'])]).toEqual([true, true]);
+  expect([stale(['plan', 3]), stale(['plans']), stale(['inbox']), stale(['session', 7])]).toEqual([true, true, true, true]);
   fresh();
   apply(qc, { t: 'item', item: { id: 9, project_id: 1 } as never });
   expect([stale(['plan', 3]), stale(['plans'])]).toEqual([false, false]);
@@ -101,4 +104,58 @@ it('reads a plan again when it changed, and when one of its items or reviews did
   fresh();
   apply(qc, { t: 'pr', pr: { id: 1, session_id: 50 } as never });
   expect([stale(['plan', 3]), stale(['plans'])]).toEqual([true, true]);
+});
+
+describe('Finish on the page of a plan', () => {
+  const doc = (repo_id: number, repo: string, main = false) => ({ repo_id, repo, main, folder: 'docs/plans/x', body_md: `Body of ${repo}`, pages: [] });
+  const item = (project_key: string, title: string) => ({ project_key, item: { type: 'backlog' as const, title, body_md: '', importance: 2, effort: null, labels: [], modules: [] } });
+  const step = (ref: string, state: PlanFinishStep['state'] = 'waiting', error: string | null = null): PlanFinishStep => ({ ref, kind: ref.startsWith('doc') ? 'documents' : 'item', label: ref, state, error, url: null });
+  const finish = (steps: PlanFinishStep[], extra: Partial<PlanFinish> = {}): PlanFinish => ({
+    id: 9, plan_version: 4, phase_id: 31, running: false, documents: [doc(1, 'acme/app', true), doc(2, 'acme/api'), doc(3, 'acme/web')], items: [item('AA', 'One'), item('AA', 'Two'), item('BB', 'Three')], steps, ...extra,
+  });
+  const all = ['doc:1', 'doc:2', 'doc:3', 'item:0', 'item:1', 'item:2'];
+
+  it('sums up what it would make', () => {
+    const p = plan('draft', ['outline', 'outline'], { proposal: finish(all.map((r) => step(r))) });
+    expect(finishLines(p, p.proposal!)).toEqual([
+      ['Documents', 'main plan → acme/app · parts → 2 other repos', ''],
+      ['Phase 1', 'Phase title 1', '3 items, 2 projects'],
+      ['Phase 2', 'Phase title 2', 'outline'],
+    ]);
+    const less = finish([step('doc:2'), step('item:0')], { items: [item('AA', 'One')] });
+    expect(finishLines({ ...p, state: 'open' }, less).slice(0, 2)).toEqual([['Documents', 'part → acme/api', ''], ['Phase 1', 'Phase title 1', '1 new item']]);
+    expect(finishLines(p, finish([], { items: [] }))[0]).toEqual(['Documents', 'nothing new', '']);
+  });
+
+  const show = async (p: Plan) => {
+    vi.resetModules();
+    stubBrowser();
+    const { PlanPage } = await import('../web/src/pages/Plan.tsx');
+    const qc = new QueryClient();
+    qc.setQueryData(['plan', 3], p);
+    return textOf(renderPage(createElement(PlanPage), { qc, path: '/plans/3', route: '/plans/:id' }));
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('says how far it is, on the plan', async () => {
+    const steps = all.map((r) => step(r));
+    const at = (extra: Partial<Plan>, proposal: PlanFinish | null = finish(steps)) => show(plan('draft', ['outline'], { proposal, ...extra }));
+    expect(await at({}, null)).toContain('Finish plan');
+    expect(await at({ can_edit: false }, null)).not.toContain('Finish plan');
+    expect(await show(plan('draft', []))).not.toContain('Finish plan');
+    expect(await show(plan('closed', ['done']))).not.toContain('Finish plan');
+    expect(await at({})).toMatch(/Ready to finish.*3 documents, 3 items.*See what it makes/);
+    // the plan moved on: the old proposal is of no use
+    expect(await at({ version: 5 })).toContain('Finish plan');
+    expect(await at({ version: 5 })).not.toContain('Ready to finish');
+    expect(await at({}, finish([step('doc:1', 'made'), step('doc:2')], { running: true }))).toMatch(/Making it.*1 of 2/);
+    expect(await at({}, finish([step('doc:1', 'made'), step('doc:2', 'failed', 'Worker away')]))).toMatch(/It stopped.*Worker away.*1 of 2 made/);
+    // stopped, and the plan changed since: say both
+    expect(await at({ version: 5 }, finish([step('doc:1', 'made'), step('doc:2', 'failed', 'Worker away')]))).toMatch(/The plan changed.*Finish plan/);
+  });
+
+  it('shows where the documents are', async () => {
+    const documents = [{ project_key: 'AA', session_id: 40, prs: [{ id: 5, repo: 'acme/app', state: 'open' as const, blocked: null }, { id: 6, repo: 'acme/web', state: 'merged' as const, blocked: null }] }];
+    expect(await show(plan('open', ['ready'], { documents }))).toMatch(/Documents.*acme\/app.*to review.*acme\/web.*merged/);
+  });
 });

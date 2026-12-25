@@ -3,11 +3,12 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
-import type { StartSpec, WorkerToServer } from '../src/shared/protocol.ts';
+import type { StartSpec, WorkerCommand, WorkerToServer } from '../src/shared/protocol.ts';
 import { DEFAULT_RUN_OPTIONS, type Repo, type WorkerFacts } from '../src/shared/types.ts';
 import { Secrets } from '../src/worker/secrets.ts';
 import { ServerLink, Slots } from '../src/worker/serverLink.ts';
 import type { Workspaces } from '../src/worker/workspace.ts';
+import { fakeGithub } from './github.ts';
 import { startServer, waitFor } from './helpers.ts';
 import { projects } from './orchestrator-helpers.ts';
 import { planTools } from '../src/worker/mcp.ts';
@@ -15,16 +16,22 @@ import { planTools } from '../src/worker/mcp.ts';
 export type Server = Awaited<ReturnType<typeof startServer>>;
 
 export const facts = (extra: Partial<WorkerFacts> = {}): WorkerFacts => ({
-  os: 'linux', hostname: 'box', slots: 2, free_slots: 2, claude_accounts: [], github_accounts: [], local_repo_dirs: [], caps: ['github_cred', 'self_update', 'plan', 'browser'], ...extra,
+  os: 'linux', hostname: 'box', slots: 2, free_slots: 2, claude_accounts: [], github_accounts: [], local_repo_dirs: [], caps: ['github_cred', 'self_update', 'plan', 'docs', 'browser'], ...extra,
 });
 
 type Msg = { t: string; spec?: StartSpec; session_id?: number; text?: string };
 
-/** A worker driven by the test: it says these facts, and records what the server sends. */
-export async function fakeWorker(s: Server, f: WorkerFacts = facts(), token = 'test-token') {
+/** A worker driven by the test: it says these facts, and records what the server sends. `onCmd` answers its commands. */
+export async function fakeWorker(s: Server, f: WorkerFacts = facts(), token = 'test-token', onCmd?: (cmd: WorkerCommand) => unknown) {
   const ws = new WebSocket(`ws://127.0.0.1:${s.port}/worker`, { headers: { 'x-worker-token': token } });
   const got: Msg[] = [];
-  ws.on('message', (d) => got.push(JSON.parse(String(d))));
+  ws.on('message', (d) => {
+    const m = JSON.parse(String(d));
+    got.push(m);
+    if (m.t !== 'cmd' || !onCmd) return;
+    const answer = (r: object) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ t: 'cmd_result', req_id: m.req_id, ...r }));
+    void (async () => onCmd(m.cmd))().then((data) => answer({ ok: true, data }), (e: Error) => answer({ ok: false, error: e.message }));
+  });
   await new Promise((r) => ws.once('open', r));
   ws.send(JSON.stringify({ t: 'hello', live: [], facts: f }));
   await waitFor(() => got.some((m) => m.t === 'welcome'), 'the welcome');
@@ -91,9 +98,9 @@ export const planSpec = (repos: Repo[], extra: Partial<StartSpec> = {}): StartSp
 });
 
 /** A planning session over AA and BB on this server, with its tools and a folder of its own. */
-export async function planned(s: Server, headers: Record<string, string> = {}) {
+export async function planned(s: Server, headers: Record<string, string> = {}, o: { facts?: WorkerFacts; onCmd?: (cmd: WorkerCommand) => unknown } = {}) {
   if (!s.ctx.store.projectByKey('AA')) await projects(s, headers);
-  const w = await fakeWorker(s);
+  const w = await fakeWorker(s, o.facts, undefined, o.onCmd);
   const { data } = await s.call('POST', '/plans', { topic: 'Shared sign-in', project_keys: ['AA', 'BB'] }, headers);
   const id = data.id as number;
   await w.started(id);
@@ -114,4 +121,79 @@ export async function planned(s: Server, headers: Record<string, string> = {}) {
 export async function useTool(tools: { name: string; handler: (p: never, extra: unknown) => Promise<unknown> }[], name: string, p: unknown = {}) {
   const r = (await tools.find((t) => t.name === name)!.handler(p as never, {})) as { isError?: boolean; content: { type: string; text?: string; data?: string; mimeType?: string }[] };
   return { failed: !!r.isError, text: r.content.map((c) => c.text ?? '').join('\n'), content: r.content };
+}
+
+/**
+ * A planning session whose worker and GitHub remember what was made in them: branches with their
+ * files, and pull requests. `trip` makes one operation fail: before it did anything, or after (the
+ * work is done, and its answer is lost). Operations: `commit_docs aa`, `pulls.create aa`, `item <title>`, …
+ */
+export async function planWorld(s: Server, o: { facts?: WorkerFacts; headers?: Record<string, string> } = {}) {
+  const branches = new Map<string, { commits: number; files: Map<string, string> }>();
+  const prs: { number: number; repo: string; head: string; title: string; state: string; merged_at: string | null }[] = [];
+  const ops: string[] = [];
+  const world = { trip: (_op: string): 'before' | 'after' | null => null };
+  const op = async <T>(name: string, fn: () => T | Promise<T>): Promise<T> => {
+    ops.push(name);
+    const at = world.trip(name);
+    if (at === 'before') throw new Error(`${name} failed`);
+    const out = await fn();
+    if (at === 'after') throw new Error(`${name} lost`);
+    return out;
+  };
+  const onCmd = (cmd: WorkerCommand) => op(`${cmd.c} ${'repo' in cmd ? cmd.repo?.github_name : ''}`, () => {
+    if (cmd.c !== 'commit_docs') return { ok: true };
+    const key = `${cmd.repo.github_name}@${cmd.spec.branch}`;
+    const b = branches.get(key) ?? { commits: 0, files: new Map() };
+    const next = new Map(b.files);
+    for (const p of cmd.replaces ?? []) next.delete(`${cmd.folder}/${p}`);
+    for (const f of cmd.files) next.set(`${cmd.folder}/${f.path}`, Buffer.from(f.data, 'base64').toString());
+    const flat = (m: Map<string, string>) => JSON.stringify([...m].sort());
+    if (flat(next) === flat(b.files)) return { sha: null };
+    branches.set(key, { commits: b.commits + 1, files: next });
+    return { sha: `sha${b.commits + 1}` };
+  });
+  const gh = (pr: (typeof prs)[number]) => ({ data: { ...pr, html_url: `https://github.com/me/${pr.repo}/pull/${pr.number}`, mergeable: true, mergeable_state: 'clean', head: { ref: pr.head, sha: `head${pr.number}` } } });
+  const calls = fakeGithub(s.ctx, {
+    pulls: {
+      list: (a: { repo: string; head: string }) => op(`pulls.list ${a.repo}`, () => ({ data: prs.filter((p) => p.repo === a.repo && a.head === `me:${p.head}`).map((p) => gh(p).data) })),
+      get: async (a: { pull_number: number }) => gh(prs.find((p) => p.number === a.pull_number)!),
+      create: (a: { repo: string; head: string; title: string }) => op(`pulls.create ${a.repo}`, () => {
+        if (prs.some((p) => p.repo === a.repo && p.head === a.head && p.state === 'open')) throw new Error('A pull request already exists');
+        prs.push({ number: 50 + prs.length, repo: a.repo, head: a.head, title: a.title, state: 'open', merged_at: null });
+        return gh(prs.at(-1)!);
+      }),
+    },
+    paginate: async () => [],
+    checks: { listForRef: async () => ({ data: { check_runs: [] } }) },
+  });
+  const create = s.ctx.store.createItem.bind(s.ctx.store);
+  s.ctx.store.createItem = ((projectId: number, input: { title: string }) => {
+    ops.push(`item ${input.title}`);
+    if (world.trip(`item ${input.title}`)) throw new Error(`item ${input.title} failed`);
+    return create(projectId, input as never);
+  }) as never;
+  const p = await planned(s, o.headers, { facts: o.facts, onCmd });
+  const plan = () => s.ctx.records.view(s.ctx.records.ofSession(p.id)!.id, { user: s.ctx.store.session(p.id)!.started_by, legacy: false });
+  /** the plan with two phases, whose main repo is aa */
+  const phases = async () => {
+    await p.rpc('set_plan_info', { title: 'Shared sign-in', summary: 'Why', main_repo: 'aa' });
+    await p.rpc('set_phases', { phases: [{ title: 'Sign-in service', goal: 'One service' }, { title: 'Move both apps', goal: 'Both use it' }] });
+  };
+  /** what the agent gives: a document for aa and for bb, and an item in each */
+  const proposal = (extra: Record<string, unknown> = {}) => ({
+    documents: [{ repo: 'aa', body: 'The main plan.' }, { repo: 'bb', body: 'The part of bb.' }],
+    items: [{ project_key: 'AA', type: 'backlog', title: 'Token store', description: 'Store the tokens.', importance: 3 }, { project_key: 'BB', type: 'bug', title: 'Login page', description: 'Show it.', importance: 2 }],
+    ...extra,
+  });
+  const propose = (extra?: Record<string, unknown>) => p.use('propose_finish', proposal(extra));
+  /** press Create, and wait until it stopped */
+  const create_ = async (body: Record<string, unknown> = {}, headers = o.headers) => {
+    const now = plan();
+    const r = await s.call('POST', `/plan-finishes/${now.proposal!.id}/create`, { version: now.version, leave_out: [], start: false, ...body }, headers);
+    await s.ctx.finishes.settled(now.id);
+    return r;
+  };
+  const items = (key: string) => s.ctx.store.items(s.ctx.store.projectByKey(key)!.id);
+  return { ...p, world, branches, prs, ops, calls, plan, phases, proposal, propose, create: create_, items };
 }

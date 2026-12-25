@@ -167,17 +167,6 @@ async function git(args: string[], cwd?: string) {
   return r.out;
 }
 
-/** Empty a folder but for the files in `keep` (paths in it). A link in it goes, and is never followed. */
-async function clearDocs(dir: string, keep: Set<string>, prefix = ''): Promise<void> {
-  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return void await rm(dir, { force: true });
-  for (const e of await readdir(dir, { withFileTypes: true })) {
-    const path = prefix + e.name;
-    const inside = [...keep].some((k) => k.startsWith(`${path}/`));
-    if (e.isDirectory() && inside) await clearDocs(join(dir, e.name), keep, `${path}/`);
-    else if (!e.isFile() || !keep.has(path)) await rm(join(dir, e.name), { recursive: true, force: true });
-  }
-}
-
 /** The file in a worktree's git entry that says: nobody ran the repo's setup here yet. Null: not a worktree. */
 async function bareMark(wt: string): Promise<string | null> {
   const dir = await run('git', ['rev-parse', '--absolute-git-dir'], wt);
@@ -766,68 +755,80 @@ export class Workspaces {
 
   /**
    * Write a plan's documents to its documents batch's branch, as one commit, and push it (DISP-317).
-   * No agent runs. `folder` then has `files` and nothing else, but the paths in `keep`. Nothing outside
-   * it is touched, and no path goes through a link: what is in the repo comes from its agents too.
-   * The push goes also when there is nothing to commit: an earlier call can have failed there.
+   * No agent runs. `replaces`: what Dispatch wrote in the folder before; what of it is not in `files`
+   * goes. Nothing else is touched, in the folder or outside it, and no path goes through a link: what
+   * is in the repo comes from its agents too. The push goes also when there is nothing to commit: an
+   * earlier call can have failed there.
    */
-  async commitDocs(o: { spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; keep?: string[]; message: string; signed?: boolean; cred?: GithubCred | null }): Promise<DocsAnswer> {
+  async commitDocs(o: { spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; replaces?: string[]; message: string; signed?: boolean; cred?: GithubCred | null }): Promise<DocsAnswer> {
     const { repo, folder, files, spec: { session_id, branch } } = o;
-    const keep = new Set(o.keep ?? []);
-    for (const path of [folder, ...files.map((f) => f.path), ...keep]) {
+    const known = new Set(o.replaces ?? []);
+    for (const path of [folder, ...files.map((f) => f.path), ...known]) {
       const why = docPathProblem(path);
       if (why) throw new Error(why);
     }
-    if (new Set(files.map((f) => f.path)).size !== files.length) throw new Error('A document is in the list twice');
+    const given = new Set(files.map((f) => f.path));
+    if (given.size !== files.length) throw new Error('A document is in the list twice');
     const created: { repo: Repo; wt: string }[] = [];
     await this.prepare({ session_id, kind: 'work', branch, repos: [repo], github: o.cred ?? undefined }, created);
     const wt = this.repoDir(session_id, repo);
     const attached = Workspaces.isAttached(wt, repo);
     return this.withRepo(repo, async () => {
       if (created.length) await writeFile((await bareMark(wt))!, '');
-      const inFolder = (path: string) => path.startsWith(`${folder}/`);
       const lines = async (args: string[]) => (await git([...args, '-z'], wt)).split('\0').filter(Boolean);
+      const literal = (args: string[], ...paths: string[]) => run('git', ['--literal-pathspecs', ...args, '--', ...paths], wt);
+      const head = async () => (await git(['rev-parse', 'HEAD'], wt)).trim();
       if ((await git(['branch', '--show-current'], wt)).trim() !== branch) throw new Error(`The checkout of ${repo.github_name} is not on ${branch}, so the documents were not written.`);
-      const staged = (await lines(['diff', '--cached', '--name-only', '--no-renames'])).filter((p) => !inFolder(p));
-      if (staged.length) throw new Error(`The commit would hold ${staged.slice(0, 5).join(', ')}, which ${staged.length === 1 ? 'is' : 'are'} not in ${folder}.`);
       if (o.signed) {
         const st = await signingStatus(wt, `${repo.github_owner}/${repo.github_name}`);
         if (!st.ok) throw new Error(signingRefusal(`Worker ${hostname()}`, st.repo, st.detail));
       }
       // what the owner committed on the branch elsewhere comes first
       if (!attached) await run('git', ['merge', '--ff-only', '--quiet', `refs/remotes/origin/${branch}`], wt);
-      const dirs = folder.split('/').map((_, i, all) => all.slice(0, i + 1).join('/'));
-      const linked = dirs.find((d) => isLink(join(wt, d)));
-      if (linked) throw new Error(`${linked} in ${repo.github_name} is a link, so the documents were not written there.`);
-      const before = (await git(['rev-parse', 'HEAD'], wt)).trim();
-      const literal = (...args: string[]) => ['--literal-pathspecs', ...args, '--', folder];
+
+      const paths = [...new Set([...given, ...known])].map((p) => `${folder}/${p}`);
+      const only = (list: string[]) => {
+        const strange = list.filter((p) => !paths.includes(p));
+        if (strange.length) throw new Error(`The commit would hold ${strange.slice(0, 5).join(', ')}, which ${strange.length === 1 ? 'is no document' : 'are no documents'} of this plan.`);
+      };
+      const staged = ['diff', '--cached', '--name-only', '--no-renames'];
+      only(await lines(staged));
+      for (const path of paths) {
+        const at = path.split('/').map((_, i, all) => all.slice(0, i + 1).join('/')).find((p) => isLink(join(wt, p)));
+        if (at) throw new Error(`${at} in ${repo.github_name} is a link, so the documents were not written there.`);
+      }
+      const data = files.map((f) => ({ path: `${folder}/${f.path}`, mine: known.has(f.path), bytes: Buffer.from(f.data, 'base64') }));
+      const taken = data.filter((f) => !f.mine && existsSync(join(wt, f.path)) && !(lstatSync(join(wt, f.path)).isFile() && readFileSync(join(wt, f.path)).equals(f.bytes)));
+      if (taken.length) throw new Error(`${taken.slice(0, 5).map((f) => f.path).join(', ')} in ${repo.github_name} ${taken.length === 1 ? 'is there already and is' : 'are there already and are'} not from this plan. Choose another folder for the documents.`);
+
+      const before = await head();
+      const gone = paths.filter((p) => !given.has(p.slice(folder.length + 1)));
       let sha: string | null = null;
       try {
-        await clearDocs(join(wt, folder), keep);
-        for (const f of files) {
-          const to = join(wt, folder, f.path);
-          await mkdir(dirname(to), { recursive: true });
-          await writeFile(to, Buffer.from(f.data, 'base64'));
+        for (const path of gone) await rm(join(wt, path), { force: true });
+        for (const f of data) {
+          await mkdir(dirname(join(wt, f.path)), { recursive: true });
+          await writeFile(join(wt, f.path), f.bytes);
         }
+        if (gone.length) await literal(['rm', '-q', '--cached', '--ignore-unmatch'], ...gone);
         // -f: a repo can ignore its docs folder, and would then lose them without a word
-        await git(literal('add', '-A', '-f'), wt);
-        if ((await lines(['diff', '--cached', '--name-only', '--no-renames'])).length) {
+        const added = data.length ? await literal(['add', '-f'], ...data.map((f) => f.path)) : { code: 0, out: '' };
+        if (added.code !== 0) throw new Error(`git add failed: ${added.out}`);
+        if ((await lines(staged)).length) {
           await git(['commit', '-q', '-m', withoutPrivateWords(o.message)], wt);
-          // a hook of the repo can add to a commit
-          const strange = (await lines(['diff', '--name-only', '--no-renames', before, 'HEAD'])).filter((p) => !inFolder(p));
-          if (strange.length) throw new Error(`The commit would hold ${strange.slice(0, 5).join(', ')}, which ${strange.length === 1 ? 'is' : 'are'} not in ${folder}.`);
-          sha = (await git(['rev-parse', 'HEAD'], wt)).trim();
+          only(await lines(['diff', '--name-only', '--no-renames', before, 'HEAD'])); // a hook of the repo can add to a commit
+          sha = await head();
         }
       } catch (e) {
-        // as it was: the next call, or the owner's agent, finds no half-written documents
+        // as it was: the next call, or an agent, finds no half-written documents
         await run('git', ['reset', '-q', before], wt); // nothing else was staged
-        await rm(join(wt, folder), { recursive: true, force: true });
-        await run('git', literal('checkout', '-q', before), wt);
+        for (const path of paths) if ((await literal(['checkout', '-q', before], path)).code !== 0) await rm(join(wt, path), { force: true });
         throw e;
       }
       if (attached) return { sha }; // the branch already lives in the owner's repo
-      const base = await run('git', ['merge-base', '--is-ancestor', 'HEAD', `refs/remotes/origin/${repo.default_branch}`], wt);
+      const merged = await run('git', ['merge-base', '--is-ancestor', 'HEAD', `refs/remotes/origin/${repo.default_branch}`], wt);
       const there = await run('git', ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], wt);
-      if (base.code !== 0 && there.out.trim() !== (sha ?? (await git(['rev-parse', 'HEAD'], wt)).trim())) {
+      if (merged.code !== 0 && there.out.trim() !== (await head())) {
         const push = await run('git', ['push', '-u', 'origin', branch], wt);
         if (push.code !== 0) throw new Error(explainRuleRefusal(push.out) ?? `git push -u origin ${branch} failed: ${push.out}`);
       }

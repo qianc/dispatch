@@ -116,11 +116,12 @@ export type ServerToWorker =
 export type WorkerCommand =
   | { c: 'push_branch'; repo: Repo; session_id: number; branch: string; github?: GithubCred | null }
   /**
-   * write a plan's documents to the branch of its documents batch, and push it (DISP-317; capability
-   * `docs`): `folder` then holds `files` and nothing else, but `keep` (what other calls of the same
-   * set write). `signed`: the repo's default branch requires signed commits. Answers a DocsAnswer
+   * write a plan's documents to the branch of its documents batch, as one commit, and push it
+   * (DISP-317; capability `docs`). `replaces`: the paths in `folder` that Dispatch wrote before; those
+   * that are not in `files` go. What else is in the folder is somebody's: it stays, and is not written
+   * over. `signed`: the repo's default branch requires signed commits. Answers a DocsAnswer
    */
-  | { c: 'commit_docs'; spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; keep?: string[]; message: string; github?: GithubCred | null; signed?: boolean }
+  | { c: 'commit_docs'; spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; replaces?: string[]; message: string; github?: GithubCred | null; signed?: boolean }
   /** `items`: the export for the repo's generate command (DISP-56), when it has one */
   /** sha: the branch commit the caller looked at; the worker refuses (moved) when the branch is elsewhere (DISP-232) */
   /** `squash`: one squashed commit instead of a merge commit; `signed`: the default branch requires signed commits (DISP-282) */
@@ -158,7 +159,7 @@ export type WorkerCommand =
 export interface DocsSpec { session_id: number; branch: string; project_key: string }
 /** `path`: in the plan's folder; `data`: base64 */
 export interface DocFile { path: string; data: string }
-/** null: the branch has exactly these files already */
+/** null: the branch has these files already */
 export interface DocsAnswer { sha: string | null }
 
 /**
@@ -250,7 +251,7 @@ export type RpcMethod = 'list_items' | 'get_item' | 'get_image' | 'add_to_batch'
   /** an orchestrator's plan and its steps */
   /** a planning session's pages (DISP-317) */
   /** and its plan: the agent writes phases and notes, and proposes to drop one */
-  | 'set_plan_info' | 'set_phases' | 'note_phase' | 'close_note' | 'propose_phase_removal'
+  | 'set_plan_info' | 'set_phases' | 'note_phase' | 'close_note' | 'propose_phase_removal' | 'propose_finish'
   | 'publish_page' | 'page_content' | 'page_comments' | 'answer_comment'
   | 'set_plan' | 'start_step' | 'update_step' | 'get_session' | 'finish' | 'cannot_run'
   /** an orchestrator changes its approved plan by itself when the change is minor, or retries a failed step once (DISP-119) */

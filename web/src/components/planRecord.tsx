@@ -1,34 +1,16 @@
 // A plan and its phases (DISP-317): on its own page, in a tab of its session, and as a line in lists.
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PhaseNote, PhaseStatus, Plan, PlanPhase } from '../../../src/shared/types.ts';
-import { api } from '../api.ts';
 import { setDraft, useDraft } from '../drafts.ts';
+import { usePlanAction, usePlans, type PlanChange } from '../planData.ts';
 import { PHASE_LABEL, activePhase, planLine } from '../planRecord.ts';
+import { FinishCard, PlanDocuments } from './planFinish.tsx';
 import { Button, Card, Chip, ErrorText, Field, ItemStatusIcon, Md, Section, Sheet, cx, inputCls } from './ui.tsx';
-
-export const usePlan = (id: number | undefined) => useQuery({ queryKey: ['plan', id], queryFn: () => api.get<Plan>(`/plan-records/${id}`), enabled: id !== undefined });
-export const usePlans = (on = true) => useQuery({ queryKey: ['plans'], queryFn: () => api.get<Plan[]>('/plan-records'), enabled: on });
 
 const TONE: Record<PhaseStatus, 'neutral' | 'wait' | 'run' | 'ok'> = { outline: 'neutral', ready: 'wait', running: 'run', done: 'ok', dropped: 'neutral' };
 const MARK: Record<PhaseStatus, string> = { outline: '○', ready: '●', running: '●', done: '✓', dropped: '✕' };
 const MARK_TONE: Record<PhaseStatus, string> = { outline: 'text-faint', ready: 'text-wait', running: 'text-run', done: 'text-ok', dropped: 'text-faint' };
-
-/** A change to the plan by the owner. It names the version on the screen; the answer is the plan as it is then. */
-export function usePlanAction(plan: Plan, onDone?: () => void) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (a: { path: string; body?: Record<string, unknown>; method?: 'post' | 'patch' }) => api[a.method ?? 'post']<Plan>(a.path, { version: plan.version, ...a.body }),
-    onSuccess: (p) => {
-      qc.setQueryData(['plan', plan.id], p);
-      void qc.invalidateQueries({ queryKey: ['plans'] });
-      onDone?.();
-    },
-    // somebody else changed it: show what it says now
-    onError: () => void qc.invalidateQueries({ queryKey: ['plan', plan.id] }),
-  });
-}
 
 // ---------- forms ----------
 
@@ -40,7 +22,7 @@ interface FieldDef { name: string; label: string; lines?: number; hint?: string;
  */
 function EditSheet({ title, plan, draftKey, now = {}, fields, submit = 'Save', required, send, onClose, intro, danger }: {
   title: string; plan: Plan; draftKey: string; now?: Record<string, string>; fields: FieldDef[]; submit?: string; required: string;
-  send: (changed: Record<string, string>) => { path: string; body: Record<string, unknown>; method?: 'post' | 'patch' }; onClose: () => void; intro?: ReactNode; danger?: boolean;
+  send: (changed: Record<string, string>) => PlanChange; onClose: () => void; intro?: ReactNode; danger?: boolean;
 }) {
   const kept = useDraft(draftKey);
   /** per touched field: what it said when you began, and what you made of it */
@@ -235,6 +217,7 @@ export function PlanView({ plan }: { plan: Plan }) {
         {plan.summary_md && <Md className="mt-2 text-[14px]">{plan.summary_md}</Md>}
         {plan.can_edit && <Button small className="mt-2 max-lg:h-11" onClick={() => setOpen({ what: 'plan' })}>Edit title and summary</Button>}
       </div>
+      <FinishCard plan={plan} className="mx-3 mt-4" />
       <RemovalCard plan={plan} className="mx-3 mt-4" />
       <Section title="Phases">
         {plan.phases.length
@@ -242,6 +225,7 @@ export function PlanView({ plan }: { plan: Plan }) {
           : <p className="px-4 text-[14px] text-muted">No phases yet. Claude writes them down while you talk.</p>}
         {plan.can_edit && <div className="px-3 mt-2"><Button small variant="ghost" className="max-lg:h-11" onClick={() => setOpen({ what: 'add' })}>+ Add a phase</Button></div>}
       </Section>
+      <PlanDocuments plan={plan} />
       {open && <Forms plan={plan} open={open} onClose={() => setOpen(null)} />}
     </div>
   );
@@ -263,6 +247,7 @@ export function PlanOutline({ plan }: { plan: Plan }) {
         </ol>
       )}
       <Link to={`/plans/${plan.id}`} className="text-accent">{plan.phases.length ? 'Open the plan' : 'No phases yet. Open the plan'}</Link>
+      <FinishCard plan={plan} className="mt-2" />
     </div>
   );
 }

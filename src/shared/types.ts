@@ -1334,6 +1334,8 @@ export interface Plan {
   version: number;
   phases: PlanPhase[];
   documents: PlanDocuments[];
+  /** what the agent proposes to make, until the owner made all of it or put it away */
+  proposal: PlanFinish | null;
   removal: PhaseRemoval | null;
   can_edit: boolean;
 }
@@ -1341,6 +1343,21 @@ export interface Plan {
 export interface PhaseRemoval { id: number; phase_id: number; into_phase_id: number | null; reason: string }
 /** The batch that holds a project's documents, and their reviews. */
 export interface PlanDocuments { project_key: string; session_id: number; prs: { id: number; repo: string; state: PullRequest['state']; blocked: string | null }[] }
+
+/** What Finish would make: only what is not there yet. Older than the plan when its `plan_version` is. */
+export interface PlanFinish {
+  id: number; plan_version: number;
+  /** the phase that the items are for */
+  phase_id: number | null;
+  /** it is being made now */
+  running: boolean;
+  documents: { repo_id: number; repo: string; main: boolean; folder: string; body_md: string; pages: { name: string; version: number; path: string }[] }[];
+  items: { project_key: string; item: ProposedItem; page?: string }[];
+  /** `ref`: `doc:<repo id>`, `item:<index in items>` or `start` */
+  steps: PlanFinishStep[];
+}
+export interface PlanFinishStep { ref: string; kind: 'documents' | 'item' | 'start'; label: string; state: 'left_out' | 'waiting' | 'made' | 'failed'; error: string | null; url: string | null }
+export const finishCreateInput = z.object({ version: z.number().int(), leave_out: z.array(z.string()).max(500), start: z.boolean() });
 
 const planText = (max: number) => z.string().trim().max(max);
 const phaseTitle = z.string().trim().min(1, 'Give the phase a title.').max(200);

@@ -1,0 +1,441 @@
+// Finish a plan (DISP-317): the agent proposes the documents of each repo and the items of the next
+// phase; only the owner's button makes them. Making is a list of recorded steps, one after the other,
+// so it can stop anywhere and go on: each step looks at what is there before it makes something.
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+import { DOC_FILE, docPathProblem, docsFolder, mainDocument, partDocument, type DocPart } from '../shared/planDocs.ts';
+import { FINAL_STATUSES, ITEM_TYPES, tagList, type finishCreateInput, type Plan, type PlanFinish, type PlanFinishStep, type PlanPhase, type Project, type Repo, type Session } from '../shared/types.ts';
+import { effortLevel, importanceLevel } from './assistant.ts';
+import type { Attachments } from './attachments.ts';
+import type { Bus } from './bus.ts';
+import type { GitHub } from './github.ts';
+import { STALE_PLAN, checked, type PlanRecords } from './planRecord.ts';
+import type { Plans } from './plans.ts';
+import { assertWritable } from './projectLock.ts';
+import { SessionError, type Sessions } from './sessions.ts';
+import type { Store } from './store.ts';
+import type { WorkerHub } from './workerHub.ts';
+import type { Workers } from './workers.ts';
+
+type Create = z.infer<typeof finishCreateInput>;
+type Doc = PlanFinish['documents'][number];
+type PageRef = Doc['pages'][number];
+
+/** The most that one `commit_docs` carries; a larger set goes in several commits. */
+const CALL_BYTES = 10 * 1024 * 1024;
+
+const loose = z.union([z.string(), z.number()]).nullish();
+const finishInput = z.object({
+  documents: z.array(z.object({
+    repo: z.string(), folder: z.string().trim().nullish(), body: z.string().trim().min(1, 'Write the document.').max(200_000),
+    pages: z.array(z.object({ name: z.string(), version: z.number().int().nullish(), path: z.string().trim().nullish() })).max(100).nullish(),
+  })).max(100),
+  items: z.array(z.object({
+    project_key: z.string(), type: z.enum(ITEM_TYPES), title: z.string().trim().min(1, 'Give the item a title.').max(200), description: z.string().max(100_000).nullish(),
+    importance: loose, effort: loose, tags: tagList.nullish(), modules: tagList.nullish(), page: z.string().nullish(),
+  })).max(100).nullish(),
+});
+
+/** What the agent gets when the owner presses Finish plan. */
+export const FINISH_ASK = 'I pressed "Finish plan". If something still has to be decided before the plan can be written down, ask me now. Else check that the title, the summary, the main repo and the phases are right, and call propose_finish: a document for the main repo and for each other repo that changes, and the items of the next phase, in full.';
+
+const oneTitle = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+const slug = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'page';
+const json = <T>(v: unknown) => JSON.parse(String(v)) as T;
+
+interface Written { repo_id: number; folder: string; paths: string[]; digest: string | null; pages: PageRef[]; session_id: number | null }
+
+export class PlanFinishes {
+  private store: Store;
+  private bus: Bus;
+  private sessions: Sessions;
+  private github: GitHub;
+  private hub: WorkerHub;
+  private workers: Workers;
+  private records: PlanRecords;
+  private plans: Plans;
+  private attachments: Attachments;
+  /** what is being made now, by plan */
+  private runs = new Map<number, Promise<void>>();
+  /** "Create and start": what the last step does with the phase (app.ts) */
+  start: (phase: PlanPhase) => Promise<void> = async () => {};
+
+  constructor(deps: { store: Store; bus: Bus; sessions: Sessions; github: GitHub; hub: WorkerHub; workers: Workers; records: PlanRecords; plans: Plans; attachments: Attachments }) {
+    this.store = deps.store;
+    this.bus = deps.bus;
+    this.sessions = deps.sessions;
+    this.github = deps.github;
+    this.hub = deps.hub;
+    this.workers = deps.workers;
+    this.records = deps.records;
+    this.plans = deps.plans;
+    this.attachments = deps.attachments;
+  }
+
+  private get db() {
+    return this.store.db;
+  }
+
+  /** Until what is being made for this plan has stopped. */
+  async settled(planId: number) {
+    await this.runs.get(planId);
+  }
+
+  // ---------- asking for a proposal, and getting one ----------
+
+  /** Finish plan: the proposal that is there, else the agent is asked for one. */
+  ask(planId: number) {
+    const plan = this.records.get(planId);
+    if (plan.state === 'closed') throw new SessionError('This plan is closed: every phase is done or dropped.', 409);
+    if (plan.proposal && (plan.proposal.running || plan.proposal.plan_version === plan.version)) return;
+    this.sessions.send(plan.session_id, FINISH_ASK);
+  }
+
+  /** The phase that items are made for now: the one that is ready, or the first outline when none runs. */
+  private target(plan: Plan): PlanPhase | null {
+    const at = (status: PlanPhase['status']) => plan.phases.find((p) => p.status === status);
+    return at('ready') ?? (at('running') ? null : at('outline') ?? null);
+  }
+
+  private written(planId: number): Written[] {
+    return this.db.all<Record<string, unknown>>('SELECT * FROM plan_doc_repos WHERE plan_id = ? ORDER BY repo_id', planId).map((r) => ({
+      repo_id: Number(r.repo_id), folder: String(r.folder), paths: json<string[]>(r.paths), digest: r.digest as string | null, pages: json<PageRef[]>(r.pages), session_id: r.session_id === null ? null : Number(r.session_id),
+    }));
+  }
+
+  /** propose_finish. It keeps what differs from what is made already, and replaces an earlier proposal. */
+  propose(s: Session, p: unknown): string {
+    const plan = this.records.ofSession(s.id)!;
+    if (this.records.making.has(plan.id)) throw new Error('Your last proposal is being made right now: wait until that is done.');
+    if (!plan.phases.length) throw new Error('The plan has no phases yet: write them down with set_phases first.');
+    if (plan.state === 'closed') throw new Error('The plan is closed: every phase is done or dropped.');
+    if (!plan.main_repo_id) throw new Error('Say first which repo the main document goes to: set_plan_info with main_repo.');
+    const input = checked(finishInput, p);
+    const before = this.written(plan.id);
+    const documents = input.documents.map((d) => this.document(s, plan, d, before));
+    const twice = documents.find((d, i) => documents.findIndex((x) => x.repo_id === d.repo_id) !== i);
+    if (twice) throw new Error(`${twice.repo} is in your documents twice.`);
+    if (!documents.some((d) => d.main)) throw new Error(`There is no document for ${this.store.repo(plan.main_repo_id)!.github_name}, the main repo of the plan. Give the whole set, also what did not change.`);
+
+    const phase = this.target(plan);
+    const items = (input.items ?? []).map((i) => this.item(s, i));
+    const again = items.find((x, i) => items.findIndex((y) => y.project_key === x.project_key && oneTitle(y.item.title) === oneTitle(x.item.title)) !== i);
+    if (again) throw new Error(`"${again.item.title}" is in your items twice.`);
+    if (!phase && items.length) throw new Error(`Phase ${plan.phases.find((x) => x.status === 'running')!.position} runs, so there are no new items to make now. Note them on the phase they are for, and leave \`items\` out.`);
+    if (phase && !items.length && !phase.items.length) throw new Error(`Phase ${phase.position} "${phase.title}" would have no items. Give them in full: it is the phase that is built next.`);
+
+    // only what is not there yet
+    const made = phase ? this.db.all<{ title: string; now: string; project_id: number }>('SELECT x.title, i.title AS now, i.project_id FROM plan_phase_items x JOIN items i ON i.id = x.item_id WHERE x.phase_id = ?', phase.id) : [];
+    const isMade = (x: PlanFinish['items'][number]) => made.some((m) => m.project_id === this.store.projectByKey(x.project_key)!.id && [m.title, m.now].some((t) => oneTitle(t) === oneTitle(x.item.title)));
+    const proposal = { documents, items: items.filter((x) => !isMade(x)) };
+    const texts = this.texts(plan, documents);
+    const docs = documents.filter((d) => {
+      const w = before.find((x) => x.repo_id === d.repo_id);
+      return !w?.digest || w.digest !== this.digest(d, texts.get(d.repo_id)!) || this.closed(w);
+    });
+    if (!docs.length && !proposal.items.length && plan.state !== 'draft') throw new Error('Nothing in this differs from what is made already. Tell the owner that everything is there.');
+
+    this.db.tx(() => {
+      this.db.run("UPDATE plan_finishes SET state = 'dropped' WHERE plan_id = ? AND state = 'open'", plan.id);
+      // all documents are kept: they name each other. The steps say which of them are written
+      const id = this.db.run('INSERT INTO plan_finishes (plan_id, plan_version, phase_id, documents, items) VALUES (?, ?, ?, ?, ?)', plan.id, plan.version, phase?.id ?? null, JSON.stringify(documents), JSON.stringify(proposal.items)).lastId;
+      const step = (ref: string, kind: PlanFinishStep['kind'], label: string) => this.db.run('INSERT INTO plan_finish_steps (finish_id, ref, kind, label) VALUES (?, ?, ?, ?)', id, ref, kind, label);
+      for (const d of docs) step(`doc:${d.repo_id}`, 'documents', `${d.repo}: ${d.main ? 'main plan' : 'its part'}`);
+      proposal.items.forEach((x, i) => step(`item:${i}`, 'item', `${x.project_key}: ${x.item.title}`));
+    });
+    this.records.changed(plan.id);
+    const n = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`;
+    this.sessions.systemNote(s.id, `Proposed to finish the plan: ${n(docs.length, 'document')}, ${n(proposal.items.length, 'item')}`);
+    return `The owner sees a summary (${n(docs.length, 'document')}, ${n(proposal.items.length, 'item')}${documents.length - docs.length + items.length - proposal.items.length ? '; what is made already is left out' : ''}) and decides. Nothing is made until they press Create. End your turn. When the plan changes after this, propose again.`;
+  }
+
+  /** The review of what was written was closed without a merge: the repo does not have it. */
+  private closed(w: Written) {
+    const prs = this.store.prs({ session_id: w.session_id ?? 0 }).filter((x) => x.repo_id === w.repo_id);
+    return prs.length > 0 && prs.every((x) => x.state === 'closed');
+  }
+
+  private document(s: Session, plan: Plan, d: z.infer<typeof finishInput>['documents'][number], before: Written[]): Doc {
+    const repo = this.plans.repo(s, d.repo);
+    const was = before.find((x) => x.repo_id === repo.id);
+    const taken = (folder: string) => !!this.db.get('SELECT 1 FROM plan_doc_repos WHERE repo_id = ? AND folder = ? AND plan_id != ?', repo.id, folder, plan.id);
+    let folder = d.folder ? d.folder.replace(/\/$/, '') : was?.folder;
+    if (!folder) {
+      const first = docsFolder(new Date().toISOString(), plan.title);
+      folder = first;
+      for (let n = 2; taken(folder); n++) folder = `${first}-${n}`;
+    }
+    const problem = docPathProblem(folder);
+    if (problem) throw new Error(problem);
+    if (was && was.folder !== folder) throw new Error(`The documents of ${repo.github_name} are in ${was.folder}: they stay there. Leave \`folder\` out.`);
+    if (taken(folder)) throw new Error(`${folder} in ${repo.github_name} holds the documents of another plan: choose another folder.`);
+    const pages = (d.pages ?? []).map((p): PageRef => {
+      const page = this.plans.page(s, p.name);
+      const version = p.version == null ? page.versions[0] : page.versions.find((v) => v.version === p.version);
+      if (!version) throw new Error(`"${page.name}" has no version ${p.version}. The newest is ${page.versions[0].version}.`);
+      const ext = this.store.pageVersion(version.id)!.file.split('.').at(-1)!;
+      const path = p.path || `pages/${slug(page.name)}.${ext}`;
+      const bad = docPathProblem(path);
+      if (bad) throw new Error(bad);
+      if (!path.toLowerCase().endsWith(`.${ext}`)) throw new Error(`The path of "${page.name}" must end in .${ext}: ${path}`);
+      return { name: page.name, version: version.version, path };
+    });
+    for (const key of ['name', 'path'] as const) {
+      const twice = pages.find((x, i) => pages.findIndex((y) => y[key].toLowerCase() === x[key].toLowerCase()) !== i);
+      if (twice) throw new Error(`${twice[key]} is in the pages of ${repo.github_name} twice.`);
+    }
+    return { repo_id: repo.id, repo: `${repo.github_owner}/${repo.github_name}`, main: repo.id === plan.main_repo_id, folder, body_md: d.body, pages };
+  }
+
+  private item(s: Session, i: NonNullable<z.infer<typeof finishInput>['items']>[number]): PlanFinish['items'][number] {
+    const project = this.plans.inScope(this.store.planProjects(s.id), i.project_key);
+    try {
+      const page = i.page ? this.plans.page(s, i.page).name : undefined;
+      return {
+        project_key: project.key, ...(page ? { page } : {}),
+        item: { type: i.type, title: i.title, body_md: i.description ?? '', importance: importanceLevel(project, i.importance), effort: effortLevel(project, i.effort), labels: i.tags ?? [], modules: i.modules ?? [] },
+      };
+    } catch (e) {
+      throw new Error(`Item "${i.title}": ${(e as Error).message}`);
+    }
+  }
+
+  // ---------- the documents ----------
+
+  /** Where a file of a repo is read once it is merged: a link for a repo on GitHub, else in words. */
+  private address(repo: Repo, path: string): string {
+    const at = this.github.gitHubOf(repo);
+    return at ? `${this.github.gitBase}/${at.owner}/${at.repo}/blob/${encodeURI(repo.default_branch)}/${path.split('/').map(encodeURIComponent).join('/')}` : `${repo.github_name}: ${path}`;
+  }
+
+  /** The text of each document. The main one has the phases, from the record. */
+  private texts(plan: Plan, documents: Doc[]): Map<number, string> {
+    const parts = documents.map((d): DocPart => ({ ...d, pages: d.pages.map((p) => ({ name: p.name, title: p.name, path: p.path })) }));
+    const main = documents.find((d) => d.main)!;
+    const at = this.address(this.store.repo(main.repo_id)!, `${main.folder}/${DOC_FILE}`);
+    return new Map(documents.map((d, i) => [d.repo_id, d.main ? mainDocument(plan, parts) : partDocument(plan, this.projectOf(d), parts[i], at)]));
+  }
+
+  private projectOf(d: Doc): Project {
+    return this.store.project(this.store.repo(d.repo_id)!.project_id)!;
+  }
+
+  private digest(d: Doc, text: string) {
+    return createHash('sha256').update(JSON.stringify([d.folder, text, d.pages.map((p) => [p.name, p.version, p.path])])).digest('hex');
+  }
+
+  /** The documents batch this repo's documents go to: the one with its review still open, or one it is not in yet. Null: a new one. */
+  private batch(plan: Plan, d: Doc): Session | null {
+    const project = this.projectOf(d);
+    const rows = this.db.all<{ session_id: number }>('SELECT session_id FROM plan_documents WHERE plan_id = ? AND project_id = ? ORDER BY session_id DESC', plan.id, project.id)
+      .map((r) => ({ s: this.store.session(r.session_id)!, prs: this.store.prs({ session_id: r.session_id }).filter((x) => x.repo_id === d.repo_id) }));
+    return rows.find((r) => r.prs.some((x) => x.state === 'open'))?.s ?? (rows[0] && !rows[0].prs.length && !FINAL_STATUSES.includes(rows[0].s.status) ? rows[0].s : null);
+  }
+
+  // ---------- making it ----------
+
+  private finish(id: number): { plan: Plan; proposal: PlanFinish } {
+    const r = this.db.get<{ plan_id: number }>('SELECT plan_id FROM plan_finishes WHERE id = ?', id);
+    if (!r) throw new SessionError('Proposal not found', 404);
+    const plan = this.records.get(r.plan_id);
+    if (plan.proposal?.id !== id) throw new SessionError('This proposal is made, or was replaced. Read the plan again.', 409);
+    return { plan, proposal: plan.proposal };
+  }
+
+  /** Create, and Continue after it stopped: check everything, then make what is left. It answers when the making begins. */
+  async create(id: number, input: Create): Promise<number> {
+    const { plan, proposal } = this.finish(id);
+    if (this.records.making.has(plan.id)) throw new SessionError('Dispatch is making it already.', 409);
+    if (input.version !== plan.version || proposal.plan_version !== plan.version) throw new SessionError(STALE_PLAN, 409);
+    const open = proposal.steps.filter((x) => x.state !== 'made' && x.kind !== 'start');
+    const strange = input.leave_out.find((ref) => !open.some((x) => x.ref === ref));
+    if (strange) throw new SessionError(`${strange} is not something that can be left out.`);
+    const steps = open.filter((x) => !input.leave_out.includes(x.ref));
+    const phase = this.target(plan);
+    if (input.start && !phase) throw new SessionError('There is no phase that can start now.', 409);
+    if (!steps.length && !input.start && proposal.steps.every((x) => x.state !== 'made') && proposal.steps.length) throw new SessionError('Everything is left out: there is nothing to make.');
+
+    this.records.making.add(plan.id);
+    try {
+      this.check(plan, proposal, steps);
+      this.db.tx(() => {
+        for (const x of open) this.db.run('UPDATE plan_finish_steps SET state = ?, error = NULL WHERE finish_id = ? AND ref = ?', input.leave_out.includes(x.ref) ? 'left_out' : 'waiting', id, x.ref);
+        this.db.run("DELETE FROM plan_finish_steps WHERE finish_id = ? AND kind = 'start' AND state != 'made'", id);
+        if (input.start) this.db.run("INSERT INTO plan_finish_steps (finish_id, ref, kind, label) VALUES (?, 'start', 'start', ?) ON CONFLICT DO NOTHING", id, `Start phase ${phase!.position}`);
+      });
+    } catch (e) {
+      this.records.making.delete(plan.id);
+      throw e;
+    }
+    this.records.changed(plan.id);
+    const run = this.run(plan, id).catch((e) => console.error('finishing plan %s failed', plan.id, e)).finally(() => {
+      this.records.making.delete(plan.id);
+      this.runs.delete(plan.id);
+      this.records.changed(plan.id);
+    });
+    this.runs.set(plan.id, run);
+    return plan.id;
+  }
+
+  /** Everything that can be known before the first step: a refusal makes nothing. */
+  private check(plan: Plan, proposal: PlanFinish, steps: PlanFinishStep[]) {
+    const docs = proposal.documents.filter((d) => steps.some((x) => x.ref === `doc:${d.repo_id}`));
+    const items = proposal.items.filter((_, i) => steps.some((x) => x.ref === `item:${i}`));
+    for (const x of docs) if (!this.store.repo(x.repo_id)) throw new SessionError(`${x.repo} is not in Dispatch any more. Ask Claude to propose again.`, 409);
+    const projects = [...new Map([...docs.map((d) => this.projectOf(d)), ...items.map((i) => this.store.projectByKey(i.project_key)!)].map((p) => [p.id, p])).values()];
+    for (const p of projects) assertWritable(this.store, p);
+    if (!docs.length) return;
+    const s = this.store.session(plan.session_id)!;
+    const name = this.workers.get(s.worker_id ?? -1)?.name ?? 'the worker';
+    const facts = this.hub.isConnected(s.worker_id ?? -1) ? this.hub.facts(s.worker_id) : null;
+    if (!facts) throw new SessionError(`Worker ${name} is not connected. Start it, then try again.`, 503);
+    if (!facts.caps?.includes('docs')) throw new SessionError(`Worker ${name} is too old to write documents. Update the worker, then try again.`, 409);
+    for (const d of docs) {
+      const project = this.projectOf(d);
+      this.sessions.documentsWorker(project, s.worker_id!, s.started_by);
+      try {
+        this.github.assertWrites(s.started_by, this.store.repo(d.repo_id)!);
+      } catch (e) {
+        throw e instanceof SessionError ? e : new SessionError(`${d.repo}: ${(e as Error).message}`, 409);
+      }
+      const batch = this.batch(plan, d);
+      if (batch && !['idle', ...FINAL_STATUSES].includes(batch.status)) throw new SessionError(`An agent works on the documents of ${d.repo} (#${batch.id}). Wait until it is done, or stop it.`, 409);
+    }
+  }
+
+  private async run(plan: Plan, id: number) {
+    const now = () => this.records.get(plan.id).proposal!.steps;
+    // the plan as it was when the owner pressed: all documents say the same
+    const { documents, items } = plan.proposal!;
+    const texts = this.texts(plan, documents);
+    const failed = (ref: string, e: unknown) => {
+      this.step(id, ref, { state: 'failed', error: (e as Error).message.slice(0, 1000) });
+      this.records.changed(plan.id);
+      console.warn('plan %s: %s failed: %s', plan.id, ref, (e as Error).message);
+    };
+    for (const x of now()) {
+      if (x.state !== 'waiting' || x.kind === 'start') continue;
+      try {
+        if (x.kind === 'documents') await this.makeDocuments(plan, id, documents.find((d) => x.ref === `doc:${d.repo_id}`)!, texts);
+        else this.makeItem(plan, id, Number(x.ref.split(':')[1]), items);
+      } catch (e) {
+        return failed(x.ref, e);
+      }
+      this.records.changed(plan.id);
+    }
+    // the first full Create opens the plan, with its first phase ready
+    this.records.finished(plan.id);
+    if (now().some((x) => x.kind === 'start' && x.state === 'waiting')) {
+      try {
+        await this.start(this.target(this.records.get(plan.id))!);
+        this.step(id, 'start', { state: 'made' });
+      } catch (e) {
+        return failed('start', e);
+      }
+    }
+    this.db.run("UPDATE plan_finishes SET state = 'done' WHERE id = ?", id);
+    const steps = this.db.all<{ kind: string }>("SELECT kind FROM plan_finish_steps WHERE finish_id = ? AND state = 'made'", id);
+    const n = (kind: string, one: string) => {
+      const c = steps.filter((x) => x.kind === kind).length;
+      return `${c} ${one}${c === 1 ? '' : 's'}`;
+    };
+    this.sessions.systemNote(plan.session_id, `Finished the plan: ${n('documents', 'document')} to review, ${n('item', 'item')} made`);
+  }
+
+  private step(id: number, ref: string, x: { state: PlanFinishStep['state']; error?: string | null; url?: string | null }) {
+    this.db.run('UPDATE plan_finish_steps SET state = ?, error = ?, url = ? WHERE finish_id = ? AND ref = ?', x.state, x.error ?? null, x.url ?? null, id, ref);
+  }
+
+  private async makeDocuments(plan: Plan, id: number, d: Doc, texts: Map<number, string>) {
+    const project = this.projectOf(d);
+    const repo = this.store.repo(d.repo_id)!;
+    const session = this.store.session(plan.session_id)!;
+    const batch = this.batch(plan, d) ?? this.db.tx(() => {
+      // auto-merge comes with the start step: a plan that stopped halfway merges nothing
+      const made = this.sessions.startDocuments(project, { title: plan.title, worker_id: session.worker_id!, auto_merge: 'off' }, session.started_by!);
+      this.db.run('INSERT INTO plan_documents (plan_id, project_id, session_id) VALUES (?, ?, ?)', plan.id, project.id, made.id);
+      return made;
+    });
+    this.records.changed(plan.id);
+
+    const files: { path: string; data: Buffer }[] = [{ path: DOC_FILE, data: Buffer.from(texts.get(d.repo_id)!) }];
+    for (const p of d.pages) {
+      const version = this.plans.page(session, p.name).versions.find((v) => v.version === p.version);
+      const stored = version && await this.attachments.readPage(session.id, this.store.pageVersion(version.id)!.file);
+      if (!stored) throw new Error(`The file of "${p.name}" version ${p.version} is gone.`);
+      files.push({ path: p.path, data: stored.data });
+    }
+    const calls: (typeof files)[] = [];
+    let size = Infinity;
+    for (const f of files) {
+      size += f.data.length;
+      if (size > CALL_BYTES) {
+        calls.push([]);
+        size = f.data.length;
+      }
+      calls.at(-1)!.push(f);
+    }
+    // what Dispatch may write over or take away, kept before it writes: this call can be cut off
+    const before = this.written(plan.id).find((x) => x.repo_id === repo.id);
+    const paths = files.map((f) => f.path);
+    const known = [...new Set([...(before?.paths ?? []), ...paths])];
+    this.db.run(
+      `INSERT INTO plan_doc_repos (plan_id, repo_id, folder, paths) VALUES (?, ?, ?, ?)
+       ON CONFLICT (plan_id, repo_id) DO UPDATE SET folder = excluded.folder, paths = excluded.paths, digest = NULL`, plan.id, repo.id, d.folder, JSON.stringify(known));
+    for (const [i, call] of calls.entries()) {
+      const mine = call.map((f) => f.path);
+      await this.github.commitDocs(this.store.session(batch.id)!, repo, {
+        folder: d.folder, files: call.map((f) => ({ path: f.path, data: f.data.toString('base64') })),
+        // the files that no call has go with the first; those of another call are left to it
+        replaces: known.filter((x) => mine.includes(x) || (i === 0 && !paths.includes(x))),
+        message: `Plan: ${plan.title}${calls.length > 1 ? ` (${i + 1} of ${calls.length})` : ''}`,
+      });
+    }
+    const pr = await this.github.review(this.store.session(batch.id)!, repo);
+    this.db.tx(() => {
+      this.db.run('UPDATE plan_doc_repos SET paths = ?, digest = ?, pages = ?, session_id = ? WHERE plan_id = ? AND repo_id = ?', JSON.stringify(paths), this.digest(d, texts.get(d.repo_id)!), JSON.stringify(d.pages), batch.id, plan.id, repo.id);
+      this.step(id, `doc:${repo.id}`, { state: 'made', url: pr && `/pr/${pr.id}` });
+    });
+  }
+
+  private makeItem(plan: Plan, id: number, index: number, items: PlanFinish['items']) {
+    const { project_key, item, page } = items[index];
+    const project = this.store.projectByKey(project_key)!;
+    const phase = this.records.phase(plan.proposal!.phase_id!);
+    if (phase.status !== 'outline' && phase.status !== 'ready') throw new Error(`Phase ${phase.position} is ${phase.status} now: its items cannot be made any more.`);
+    const made = this.db.tx(() => {
+      const it = this.store.createItem(project.id, { ...item, body_md: [item.body_md.trim(), this.origin(plan, phase, project, page)].filter(Boolean).join('\n\n'), status: 'backlog', source_id: null });
+      this.db.run('INSERT INTO plan_phase_items (phase_id, item_id, title) VALUES (?, ?, ?)', phase.id, it.id, item.title);
+      this.step(id, `item:${index}`, { state: 'made', url: `/items/${it.id}` });
+      return it;
+    });
+    this.bus.emit({ t: 'item', item: made });
+  }
+
+  /** The lines under an item that say where it comes from: its phase, its page and its document. */
+  private origin(plan: Plan, phase: PlanPhase, project: Project, page?: string): string {
+    const written = this.written(plan.id).filter((w) => w.digest).map((w) => ({ ...w, repo: this.store.repo(w.repo_id)! }));
+    const mine = [...written.filter((w) => w.repo.project_id === project.id), ...written.filter((w) => w.repo_id === plan.main_repo_id), ...written];
+    const text = (s: string) => s.replace(/[\\[\]]/g, '\\$&');
+    const link = (name: string, at: string) => (/^(https?:|\/)/.test(at) ? `[${text(name)}](${at})` : `\`${at}\``);
+    const shown = page && mine.find((w) => w.pages.some((x) => x.name === page));
+    const at = page && (shown
+      ? link(page, this.address(shown.repo, `${shown.folder}/${shown.pages.find((x) => x.name === page)!.path}`))
+      : link(page, `/s/${plan.session_id}/pages/${this.store.planPages(plan.session_id).find((x) => x.name === page)!.id}`));
+    return [
+      `Phase ${phase.position} "${phase.title}" of the plan [${text(plan.title)}](/plans/${plan.id}).`,
+      ...(at ? [`Page: ${at}`] : []),
+      ...(mine[0] ? [`Document: ${link(`${mine[0].folder}/${DOC_FILE}`, this.address(mine[0].repo, `${mine[0].folder}/${DOC_FILE}`))}`] : []),
+    ].map((l) => `- ${l}`).join('\n');
+  }
+
+  /** Keep planning: the proposal goes away. What was made of it stays. */
+  drop(id: number): number {
+    const { plan } = this.finish(id);
+    if (this.records.making.has(plan.id)) throw new SessionError('Dispatch is making it right now: wait until that is done.', 409);
+    this.db.run("UPDATE plan_finishes SET state = 'dropped' WHERE id = ?", id);
+    this.records.changed(plan.id);
+    this.sessions.systemNote(plan.session_id, 'You keep planning: the proposal to finish was put away.');
+    return plan.id;
+  }
+}

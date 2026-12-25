@@ -43,6 +43,11 @@ describe('the prompt of a planning session', () => {
     expect(prompt).not.toContain('end a long discussion of one phase with a list');
   });
 
+  it('says how a plan is finished: proposed by the agent, made by the owner', () => {
+    expect(prompt).toMatch(/## Finishing the plan[\s\S]*`propose_finish`[\s\S]*Nothing is made until the owner presses Create/);
+    expect(prompt).toMatch(/Later phases stay outlines/);
+  });
+
   it('works with no repos', () => {
     expect(planPrompt(planSpec([]))).toContain('Alpha');
   });

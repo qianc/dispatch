@@ -67,6 +67,7 @@ function refreshPlans(qc: QueryClient, about: (p: Plan) => boolean) {
   qc.invalidateQueries({ queryKey: ['plans'] });
   for (const id of new Set(cached.map((p) => p.id))) qc.invalidateQueries({ queryKey: ['plan', id] });
   // what its session needs from you comes from the plan too
+  qc.invalidateQueries({ queryKey: ['inbox'] });
   for (const id of new Set(cached.map((p) => p.session_id))) qc.invalidateQueries({ queryKey: ['session', id] });
 }
 
@@ -228,6 +229,7 @@ export function apply(qc: QueryClient, e: LiveEvent) {
       qc.invalidateQueries({ queryKey: ['projects'] });
       return;
     case 'item_deleted':
+      refreshPlans(qc, (p) => p.phases.some((x) => x.item_ids.includes(e.id)));
       dropDeletedItem(qc, e);
       // an open page of it reads again, gets the 404, and says so (no stale item kept as data)
       void qc.resetQueries({ queryKey: ['item', e.id], exact: true });

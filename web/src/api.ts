@@ -112,6 +112,8 @@ export interface SessionDetail {
   part_of?: PartOf | null;
   /** a planning session: its plan, and the projects it plans for (DISP-317) */
   plan?: { id: number; project_keys: string[] } | null;
+  /** a batch that holds the documents of a plan (DISP-317) */
+  documents_of?: { id: number; title: string } | null;
 }
 
 /** A planning session's pages, and the comments on them: drafts only for who drives it (DISP-317). */

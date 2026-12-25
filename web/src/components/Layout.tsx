@@ -9,7 +9,7 @@ import { useVeryWide, useWide } from '../wide.ts';
 import { Icon, icons } from './icons.tsx';
 import { cx } from './ui.tsx';
 import { Notices } from './Notices.tsx';
-import { usePlans } from './planRecord.tsx';
+import { usePlans } from '../planData.ts';
 import { openTestCount, useFinalizeGroups } from './manualTests.tsx';
 import type { Orchestration } from '../../../src/shared/types.ts';
 import { liveGroups, OPEN_STATUSES, waitingCount } from '../activity.ts';

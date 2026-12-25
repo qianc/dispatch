@@ -313,6 +313,20 @@ export class FakeRunner implements AgentRunner {
       this.say(`(fake) ${String(await this.deps.rpc('propose_phase_removal', { phase: phase(drop[1]), reason: 'Nobody uses it' }))}`);
       return this.finishTurn();
     }
+    if (/pressed "Finish plan"/.test(text)) {
+      // a document for the first repo of each project, and two items for the next phase
+      const repos = this.spec.plan!.projects.flatMap((p) => p.repos.slice(0, 1).map((r) => r.dir));
+      const [first, last] = [this.spec.plan!.projects[0].key, this.spec.plan!.projects.at(-1)!.key];
+      const page = await this.deps.rpc('page_content', { name: 'Sign in' }).then(() => 'Sign in', () => undefined);
+      this.say(`(fake) ${String(await this.deps.rpc('propose_finish', {
+        documents: repos.map((repo, i) => ({ repo, body: i ? '## What changes here\n\nThis app sends people to the sign-in service.' : '## Why\n\nEvery app has its own sign-in today.\n\n## Decisions\n\n- One service, because two login pages drift apart.', ...(page && !i ? { pages: [{ name: page }] } : {}) })),
+        items: [
+          { project_key: first, type: 'backlog', title: 'Sign-in page', description: 'Show the page, and sign a person in.', importance: 3, ...(page ? { page } : {}) },
+          { project_key: last, type: 'backlog', title: 'Check the token', description: 'Accept a token of the service.', importance: 2 },
+        ],
+      }).catch((e: Error) => `refused: ${e.message}`))}`);
+      return this.finishTurn();
+    }
     if (/mockup/i.test(text)) {
       const { page, version } = (await this.deps.rpc('publish_page', { name: 'Sign in', data: Buffer.from(FAKE_PAGE).toString('base64'), note: 'A first try' })) as { page: string; version: number };
       this.say(`(fake) I published "${page}" version ${version}.`);

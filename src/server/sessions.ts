@@ -868,15 +868,21 @@ export class Sessions {
     return this.store.session(session.id)!;
   }
 
+  /** The worker a documents batch of this project runs on, or why `startedBy` cannot have one there. */
+  documentsWorker(project: Project, requested: number, startedBy: string | null): number {
+    assertWritable(this.store, project.id);
+    const workerId = this.workerFor(project, requested, startedBy);
+    this.checkAccounts(workerId, null, project, this.preflight(startedBy, project, workerId));
+    return workerId;
+  }
+
   /**
    * A documents batch (DISP-317): the batch that a project's plan documents are reviewed and merged as.
    * Dispatch writes its branch (`commit_docs`); no agent runs, and none is queued. It is idle from the
    * start. An agent starts on its branch when the owner writes to it. The caller checked the worker.
    */
   startDocuments(project: Project, input: { title: string; worker_id: number; auto_merge: RunOptions['auto_merge'] }, startedBy: string): Session {
-    assertWritable(this.store, project.id);
-    const workerId = this.workerFor(project, input.worker_id, startedBy);
-    this.checkAccounts(workerId, null, project, this.preflight(startedBy, project, workerId));
+    const workerId = this.documentsWorker(project, input.worker_id, startedBy);
     const created = this.store.createSession({
       project_id: project.id, kind: 'work', title: `Plan documents: ${input.title}`, status: 'idle', force_plan: false, branch: null,
       initial_prompt: documentsPrompt(input.title), source_id: null, item_ids: [], claude_account: this.claudeAccountFor(project, null, undefined, workerId),
@@ -1170,6 +1176,7 @@ export class Sessions {
    */
   retryFailed(sessionId: number): Session {
     const s = this.mustBeFailed(sessionId);
+    if (this.store.documentsPlan(s.id)) throw new SessionError('This batch holds the documents of a plan. Write to it to go on in its branch.', 409);
     if (s.closed_reason === 'retried') throw new SessionError(`This session was already retried${this.store.retryOf(s.id) ? ` in #${this.store.retryOf(s.id)!.id}` : ''}.`, 409);
     const project = s.project_id ? this.store.project(s.project_id) ?? null : null;
     assertWritable(this.store, project);
