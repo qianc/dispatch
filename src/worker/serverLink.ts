@@ -17,7 +17,7 @@ import { Secrets } from './secrets.ts';
 import { ClaudeRunner, insideDirs, type AgentRunner, type RunnerDeps, type RunnerOptions } from './runner.ts';
 import { runServerUpdate, type ServerUpdateOptions } from './serverUpdate.ts';
 import { agentCheck, checkRetries, mappedTests, quickWithTests, TurnCheck, turnChecks } from './turnCheck.ts';
-import { checkTimeoutMs, run, Workspaces } from './workspace.ts';
+import { checkTimeoutMs, PLAN_DIR, run, Workspaces } from './workspace.ts';
 import { signingStatus, workerSigning } from './signing.ts';
 import { signingRefusal } from '../shared/signing.ts';
 
@@ -38,6 +38,9 @@ async function ruleFiles(dirs: string[], names = ['CLAUDE.md', 'AGENTS.md']) {
 export function movedNote(moved: string[], text: string) {
   return moved.length ? `Note from Dispatch: your checkouts are on the newest default branches now. What came in since your last turn:\n${moved.join('\n')}\n\n${text}` : text;
 }
+
+/** A planning session that goes on without the folder it had (DISP-317). */
+const EMPTY_PLAN_NOTE = 'Note from Dispatch: your folder `_plan` is empty: its files were deleted when this session ended. What you published is kept: `restore_page` brings a page back into it.';
 
 /** What an orchestrator's checkouts and prompt are made of: its projects and their repos' folders (DISP-167). */
 function scopeOf(spec: StartSpec) {
@@ -550,7 +553,9 @@ export class ServerLink {
       } else {
         const created: { repo: StartSpec['repos'][number]; wt: string }[] = [];
         const before = spec.kind === 'orchestrator' || spec.kind === 'plan' ? goOn(await this.workspaces.heads(spec)) : null;
+        const lost = spec.kind === 'plan' && !!spec.resume && !existsSync(join(this.workspaces.sessionDir(id), PLAN_DIR));
         cwd = goOn(await this.workspaces.prepare(spec, created));
+        if (lost) text = `${EMPTY_PLAN_NOTE}\n\n${text}`;
         if (before) text = movedNote(goOn(await this.workspaces.moved(spec, before)), text);
         // a repo that requires signed commits (DISP-282): checked in its worktree, where its own git config applies
         for (const r of spec.repos.filter((x) => spec.signed_repos?.includes(`${x.github_owner}/${x.github_name}`))) {

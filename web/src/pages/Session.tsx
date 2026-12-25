@@ -22,7 +22,7 @@ import type { Quote } from '../quote.ts';
 import { CheckProgressCard } from '../components/checkProgress.tsx';
 import { SessionPrompt } from '../components/sessionPrompt.tsx';
 import { OrchestrationPanel } from '../components/orchestration.tsx';
-import { PageList, TOUCH, UnsentBar, useSessionPages } from '../components/planSession.tsx';
+import { PageList, TOUCH, UnsentBar, sureToEnd, useSessionPages } from '../components/planSession.tsx';
 import { NoticeCount } from '../components/noticeLog.tsx';
 import { orchBusyLabel, planLink } from '../orchestration.ts';
 import { limitWaitText } from '../../../src/shared/attention.ts';
@@ -477,7 +477,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
         <div className="px-4 pt-2 pb-1">
           {attention.kind === 'checking' && !data.checks?.length && <p className="text-[13px] text-run animate-pulse mb-2">{attention.text}</p>}
           {attention.kind === 'finished' && <p className={`text-[13px] mb-2 ${attention.met ? 'text-ok' : 'text-wait'}`}>{attention.text}</p>}
-          <NextSteps sessionId={s.id} attention={attention} compact openTests={manual?.tests.filter((t) => t.state === 'open').length} canMove={manual?.can_move} />
+          <NextSteps sessionId={s.id} kind={s.kind} attention={attention} compact openTests={manual?.tests.filter((t) => t.state === 'open').length} canMove={manual?.can_move} />
         </div>
       )}
       {failedInChat && (
@@ -536,9 +536,9 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
           {stop && !final && data.orchestration?.phase === 'stopped' && <Button className="w-full" onClick={() => finish.mutate({ status: 'stopped', cleanup: false })}>Close session</Button>}
           {data.part_of && <Button className="w-full" onClick={() => { setMenu(false); nav(planLink(data.part_of!.orchestrator_id)); }}>Open the orchestrator's plan</Button>}
           {data.part_of && <p className="text-[13px] text-muted">{partOfText(data.part_of)}</p>}
-          {stop && !final && !data.orchestration && <Button variant="primary" className="w-full" onClick={() => finish.mutate({ status: 'completed', cleanup: false })}>Mark complete</Button>}
-          {stop && !final && !data.orchestration && <Button variant="danger" className="w-full" onClick={() => confirm('Stop this session? Its items go back to Todo.') && finish.mutate({ status: 'stopped', cleanup: false })}>Stop session</Button>}
-          {stop && final && <Button className="w-full" onClick={() => finish.mutate({ cleanup: true })}>Delete worktree from disk</Button>}
+          {stop && !final && !data.orchestration && <Button variant={plans ? undefined : 'primary'} className="w-full" onClick={() => (!plans || sureToEnd('Mark this planning session as complete?')) && finish.mutate({ status: 'completed', cleanup: false })}>Mark complete</Button>}
+          {stop && !final && !data.orchestration && <Button variant="danger" className="w-full" onClick={() => (plans ? sureToEnd('Stop this planning session?') : confirm('Stop this session? Its items go back to Todo.')) && finish.mutate({ status: 'stopped', cleanup: false })}>Stop session</Button>}
+          {stop && final && <Button className="w-full" onClick={() => (!plans || sureToEnd('Delete the files of this planning session?')) && finish.mutate({ cleanup: true })}>{plans ? 'Delete its files from the worker' : 'Delete worktree from disk'}</Button>}
           <ErrorText error={finish.error ?? syncPrs.error ?? createPr.error ?? move.error ?? interrupt.error} />
           {s.usage?.cost_usd !== undefined && <p className="text-[12px] text-faint text-center pt-2">Estimated usage ${s.usage.cost_usd.toFixed(2)} · {s.usage.turns ?? 0} model turns</p>}
         </div>

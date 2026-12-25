@@ -294,7 +294,7 @@ export class FakeRunner implements AgentRunner {
       this.say(`(fake) I published "${page}" version ${version}.`);
       return this.finishTurn();
     }
-    this.say(this.turn === 1 ? '(fake) What should it look like?' : `(fake) You said: ${text.split('\n')[0]}`);
+    this.say(this.turn === 1 && !this.spec.resume ? '(fake) What should it look like?' : `(fake) You said: ${text.split('\n')[0]}`);
     this.finishTurn();
   }
 

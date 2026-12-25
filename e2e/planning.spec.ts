@@ -101,6 +101,40 @@ test('plan a change over two projects, and comment on its mockup', async ({ page
   await expect(page.getByText('The rest is fine.')).toBeVisible();
 });
 
+test('it ends only after you said so, with what is lost, and goes on when you write to it', async ({ page }) => {
+  await signIn(page);
+  const id = await page.evaluate(async () => (await (await fetch('/api/sessions?kind=plan')).json())[0].id);
+  await page.goto(`/s/${id}`);
+  const asked: string[] = [];
+  let answer = false;
+  page.on('dialog', (d) => {
+    asked.push(d.message());
+    void (answer ? d.accept() : d.dismiss());
+  });
+  await page.getByRole('button', { name: 'Mark as complete' }).click();
+  await page.getByRole('button', { name: 'Session actions' }).click();
+  const menu = page.getByRole('dialog', { name: 'Session' });
+  await menu.getByRole('button', { name: 'Mark complete' }).click();
+  await menu.getByRole('button', { name: 'Stop session' }).click();
+  expect(asked).toHaveLength(3);
+  for (const text of asked) {
+    expect(text).toMatch(/published pages stay.*not published are deleted/);
+    expect(text).not.toContain('Todo');
+  }
+  await expect(page.getByText('Your turn')).toBeVisible();
+  // from the Inbox as well
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Mark as complete' }).first().click();
+  expect(asked).toHaveLength(4);
+  await page.goto(`/s/${id}`);
+  answer = true;
+  await page.getByRole('button', { name: 'Mark as complete' }).click();
+  await expect(page.getByText('Done', { exact: true })).toBeVisible();
+  await page.getByPlaceholder('Message to reopen the session').fill('One more thing');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByText('(fake) You said: One more thing')).toBeVisible();
+});
+
 test('every control for the thumb is at least 44 px high', async ({ page }) => {
   await signIn(page);
   await page.goto('/activity');

@@ -11,6 +11,10 @@ import { Button, Chip, Empty, ErrorText, Field, Segmented, Sheet, cx, inputCls, 
 /** On a phone every control in here is at least 44 px high. */
 export const TOUCH = 'max-lg:[&_[role=checkbox]]:h-11 max-lg:[&_[role=radio]]:min-h-11';
 
+/** Asks before a planning session ends, or its folder goes: what it did not publish is lost then. */
+export const sureToEnd = (question: 'Mark this planning session as complete?' | 'Stop this planning session?' | 'Delete the files of this planning session?') =>
+  confirm(`${question} Its published pages stay. The files it made and has not published are deleted.`);
+
 // ---------- starting one ----------
 
 export function planProblem(topic: string, projectKeys: string[]): string | null {

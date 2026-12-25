@@ -250,6 +250,26 @@ describe('a planning session on its worker', () => {
     expect(w.sent.filter((m) => m.t === 'event' && m.body.kind === 'system')).toEqual([]);
   });
 
+  it('tells a session that was reopened that its folder is empty', async () => {
+    const heard = () => w.sent.flatMap((m) => (m.t === 'event' && m.body.kind === 'assistant' ? [m.body.text] : [])).at(-1);
+    await start();
+    writeFileSync(join(session(), '_plan', 'mockup.html'), '<p>');
+    // started again with its folder there: nothing to say
+    await w.onMessage({ t: 'close', session_id: 7 });
+    await send();
+    await turns(2);
+    expect(heard()).toBe('(fake) You said: go on');
+    await w.onMessage({ t: 'close', session_id: 7 });
+    await w.link.command({ c: 'tidy', session_id: 7, repos, branch: null, merged_repo_ids: [], delete_merged: false, force: true });
+    await send();
+    await turns(3);
+    expect(heard()).toMatch(/`_plan` is empty.*`restore_page`/);
+    expect(existsSync(join(session(), '_plan'))).toBe(true);
+    await send();
+    await turns(4);
+    expect(heard()).toBe('(fake) You said: go on');
+  });
+
   it('removes _plan when the session ends', async () => {
     await start();
     writeFileSync(join(session(), '_plan', 'mockup.html'), '<p>');

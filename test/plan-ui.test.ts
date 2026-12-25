@@ -52,6 +52,11 @@ function seeded(comments: PageComment[] = [], drive = true) {
   } satisfies SessionDetail);
   return qc;
 }
+const sessionPage = (over: Partial<Session> = {}) => {
+  const qc = seeded();
+  qc.setQueryData(['session', 7], { ...qc.getQueryData<SessionDetail>(['session', 7])!, session: session(over) });
+  return renderPage(createElement(SessionView), { qc, path: '/s/7', route: '/s/:id' });
+};
 const viewer = (path: string, comments: PageComment[] = [], drive = true) => renderPage(createElement(PageViewer), { qc: seeded(comments, drive), path, route: '/s/:id/pages/:pageId' });
 
 describe('what a page says', () => {
@@ -109,6 +114,12 @@ describe('the pages of a session', () => {
     expect(text).toMatch(/Data flow.*Version 1 · 1h/);
     // the server gives drafts to their writer only: others see no count
     expect(list([comment({ state: 'sent' })])).not.toContain('not sent');
+  });
+
+  it('are not one tap away from the end of the session: its primary button is not to complete it', () => {
+    const button = sessionPage().match(/<button[^>]*>[^<]*Mark as complete/)?.[0] ?? '';
+    expect(button).toContain('Mark as complete');
+    expect(button).not.toContain('bg-accent-strong');
   });
 
   it('are a tab of the session on the phone, and in its side panel on a wide screen', () => {
