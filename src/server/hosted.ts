@@ -74,7 +74,8 @@ exit 0
 `;
 
 /** `moved`: the branch is not at the commit the caller looked at (DISP-232). */
-export type MergeResult = { ok: true; sha: string } | { ok: false; conflict: boolean; output: string; moved?: boolean };
+/** `head`: the branch's commit that was merged. */
+export type MergeResult = { ok: true; sha: string; head: string } | { ok: false; conflict: boolean; output: string; moved?: boolean };
 
 export const BRANCH_MOVED = 'The branch has new commits since it was looked at; nothing was merged.';
 
@@ -245,7 +246,7 @@ export class HostedGit {
       const base = await must(dir, ['rev-parse', '--verify', baseRef]);
       const head = await must(dir, ['rev-parse', '--verify', `refs/heads/${branch}`]);
       if (sha && head !== sha) return { ok: false, conflict: false, moved: true, output: BRANCH_MOVED };
-      if ((await git(dir, ['merge-base', '--is-ancestor', head, base])).code === 0) return { ok: true, sha: base };
+      if ((await git(dir, ['merge-base', '--is-ancestor', head, base])).code === 0) return { ok: true, sha: base, head };
       const mt = await git(dir, ['merge-tree', '--write-tree', '--name-only', base, head]);
       if (mt.code === 1) return { ok: false, conflict: true, output: mt.out.trim() };
       if (mt.code !== 0) return { ok: false, conflict: false, output: (mt.err || mt.out).trim() };
@@ -254,13 +255,28 @@ export class HostedGit {
       const commit = await must(dir, ['commit-tree', tree, ...parents, '-m', message], author);
       const moved = await git(dir, ['update-ref', '-m', `dispatch: ${message}`, baseRef, commit, base]);
       if (moved.code !== 0) return { ok: false, conflict: false, output: `${repo.default_branch} moved during the merge; try again.` };
-      return { ok: true, sha: commit };
+      return { ok: true, sha: commit, head };
     });
   }
 
-  deleteBranch(repo: Repo, branch: string): Promise<boolean> {
-    if (branch === repo.default_branch) return Promise.resolve(false);
-    return this.serial(repo, async () => (await git(this.dir(repo), ['update-ref', '-d', `refs/heads/${branch}`])).code === 0);
+  /**
+   * Delete a session's branch, if all of it is merged: in the default branch, or in one of `heads`
+   * (its merged reviews' commits; a squash leaves them out of the history). 'kept': it has more
+   * (DISP-318); null: there is none.
+   */
+  deleteBranch(repo: Repo, branch: string, heads: string[]): Promise<'deleted' | 'kept' | null> {
+    if (branch === repo.default_branch) return Promise.resolve(null);
+    return this.serial(repo, async () => {
+      const dir = this.dir(repo);
+      const tip = await git(dir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
+      if (tip.code !== 0) return null;
+      const sha = tip.out.trim();
+      for (const into of [this.base(repo), ...heads]) {
+        if ((await git(dir, ['merge-base', '--is-ancestor', sha, into])).code !== 0) continue;
+        return (await git(dir, ['update-ref', '-d', `refs/heads/${branch}`, sha])).code === 0 ? 'deleted' : 'kept';
+      }
+      return 'kept';
+    });
   }
 
   /** Push refs to the upstream (GitHub). `env` carries the credentials (never in the URL). */

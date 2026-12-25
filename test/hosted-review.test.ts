@@ -492,6 +492,24 @@ describe('auto-merge safety in hosted repos', () => {
 });
 
 describe('hosted repos elsewhere in the app', () => {
+  it('a squash keeps the commit it merged, also one pushed since the last look: the branch is cleaned up (DISP-318)', async () => {
+    const { s, repo, session, w } = await setup();
+    try {
+      const [row] = await s.ctx.github.syncSession(session);
+      writeFileSync(join(w, 'c.txt'), 'three\n');
+      git(w, 'add', '.');
+      git(w, 'commit', '--quiet', '-m', 'one more');
+      git(w, 'push', '--quiet', 'origin', session.branch!);
+      const head = git(w, 'rev-parse', 'HEAD');
+      expect(row.head_sha).not.toBe(head);
+      await s.call('POST', `/prs/${row.id}/merge`, { how: 'local', method: 'squash' });
+      expect(s.ctx.store.pr(row.id)).toMatchObject({ state: 'merged', head_sha: head });
+      expect(await s.ctx.github.deleteRemoteBranch(repo, session.branch!, session, [head])).toBe('deleted');
+    } finally {
+      await s.app.close();
+    }
+  });
+
   it('repo file links read from the server, and merged branches are deleted there', async () => {
     const { s, repo, session } = await setup();
     try {
@@ -500,7 +518,7 @@ describe('hosted repos elsewhere in the app', () => {
       expect(await r.text()).toBe('one\n');
       const [row] = await s.ctx.github.syncSession(session);
       await s.call('POST', `/prs/${row.id}/merge`, { how: 'local', method: 'merge' });
-      expect(await s.ctx.github.deleteRemoteBranch(repo, session.branch!, session)).toBe(true);
+      expect(await s.ctx.github.deleteRemoteBranch(repo, session.branch!, session, [])).toBe('deleted');
       expect(await s.ctx.hosted.branchStatus(repo, session.branch!)).toMatchObject({ exists: false });
     } finally {
       await s.app.close();

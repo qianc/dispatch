@@ -695,9 +695,9 @@ export class ServerLink {
       case 'release_range':
         return ws.releaseRange(cmd.repo, cmd);
       case 'leftovers':
-        return ws.leftovers(cmd.session_id, cmd.repos, cmd.branch, cmd.merged_repo_ids);
+        return ws.leftovers(cmd.session_id, cmd.repos, cmd.branch, cmd.merged_repo_ids, cmd.merged_heads);
       case 'tidy':
-        return ws.tidy(cmd.session_id, cmd.repos, cmd.branch, { deleteMerged: cmd.delete_merged, force: cmd.force, mergedHint: cmd.merged_repo_ids });
+        return ws.tidy(cmd.session_id, cmd.repos, cmd.branch, { deleteMerged: cmd.delete_merged, force: cmd.force, mergedHint: cmd.merged_repo_ids, mergedHeads: cmd.merged_heads });
       case 'push_branch':
         // github null: the server chose the env accounts on purpose; absent (an older server): the session's
         await ws.pushBranch(cmd.repo, cmd.session_id, cmd.branch, 'github' in cmd ? cmd.github : this.creds.get(cmd.session_id));

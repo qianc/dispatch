@@ -17,6 +17,8 @@ import { runOptionsSummary } from '../components/batch.tsx';
 import { modelName } from '../models.ts';
 import { NextSteps, nextStepsOnPage } from '../components/nextSteps.tsx';
 import { FailedActions } from '../components/failedActions.tsx';
+import { SelectionButton, SessionTests, TestSheet, hasManualTests, useSessionTests } from '../components/manualTests.tsx';
+import type { Quote } from '../quote.ts';
 import { CheckProgressCard } from '../components/checkProgress.tsx';
 import { SessionPrompt } from '../components/sessionPrompt.tsx';
 import { OrchestrationPanel } from '../components/orchestration.tsx';
@@ -133,6 +135,11 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
   const syncPrs = useMutation({ mutationFn: () => api.post(`/sessions/${id}/sync-prs`), onSuccess: refresh });
   const createPr = useMutation({ mutationFn: (repo_id: number) => api.post(`/sessions/${id}/prs`, { repo_id }), onSuccess: refresh });
 
+  // manual tests (DISP-314): the owner's own, on sessions whose work can be tested by hand
+  const testable = !!data && !chat && hasManualTests(data.session) && canAct(data.access, 'drive');
+  const { data: manual } = useSessionTests(id, testable);
+  const [quote, setQuote] = useState<Quote | null>(null);
+
   // keep the view pinned to the bottom while new events arrive, unless the user scrolled up
   const endRef = useRef<HTMLDivElement>(null);
   // "Show earlier" puts events above the ones you read: the chat's height before, to keep them where they are
@@ -201,6 +208,11 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
     if (pinned.current) el.scrollTop = el.scrollHeight;
     else setUnseen(true); // something new arrived below while you read further up
   }, [data?.events.length, data?.inputs.length, pending.length]);
+  // the manual tests load after the chat and stand under it: stay at the bottom if we were there
+  useLayoutEffect(() => {
+    const el = endRef.current?.closest('.scroll-area');
+    if (el && placed.current && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [manual?.tests.length]);
   // The plan is at the top of the chat (below xl; from xl it is in the side panel). "#plan", from one
   // of its batches, opens the page there and not at the newest message (DISP-100, DISP-101).
   const { hash } = useLocation();
@@ -325,6 +337,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
         </>
       }
       footer={drive && (<>
+        {testable && <SelectionButton onPick={setQuote} />}
         {s.status === 'waiting_input' && openInput && (
           <button
             type="button"
@@ -423,11 +436,12 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
         ? <p role="status" className="px-4 text-[13px] text-wait">{limitWaitText(s.limit_wait)} To go on sooner, send a message.</p>
         : <p className="px-4 text-[13px] text-run animate-pulse">Claude is working…</p>)}
       {data.checks?.map((c) => <CheckProgressCard key={`${c.pr_id ?? 'turn'}-${c.repo}`} run={c} />)}
+      {testable && <SessionTests session={s} />}
       {drive && ((s.status === 'idle' && nextStepsOnPage(s, attention)) || (attention.kind === 'login' && (s.status === 'idle' || s.status === 'failed'))) && (
         <div className="px-4 pt-2 pb-1">
           {attention.kind === 'checking' && !data.checks?.length && <p className="text-[13px] text-run animate-pulse mb-2">{attention.text}</p>}
           {attention.kind === 'finished' && <p className={`text-[13px] mb-2 ${attention.met ? 'text-ok' : 'text-wait'}`}>{attention.text}</p>}
-          <NextSteps sessionId={s.id} attention={attention} compact />
+          <NextSteps sessionId={s.id} attention={attention} compact openTests={manual?.tests.filter((t) => t.state === 'open').length} canMove={manual?.can_move} />
         </div>
       )}
       {failedInChat && (
@@ -456,6 +470,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
         </div>
       )}
 
+      <TestSheet sessionId={s.id} quote={quote} open={!!quote} onClose={() => setQuote(null)} />
       <Sheet open={menu} onClose={() => setMenu(false)} title="Session">
         <div className="space-y-2">
           {!drive && <p className="text-[13px] text-muted">{readOnlyText(s)}</p>}

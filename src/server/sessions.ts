@@ -1097,12 +1097,19 @@ export class Sessions {
       this.store.setOrchestrator(next.id, s.orchestrator_id);
       next = this.store.session(next.id)!;
     }
+    this.takeTests(s.id, next.id);
     this.addEvent(next.id, { kind: 'system', text: `Retry of session #${s.id}, which failed.` });
     this.addEvent(s.id, { kind: 'system', text: `Retried in session #${next.id}.` });
     this.emitSession(this.store.updateSession(s.id, { closed_at: new Date().toISOString(), closed_reason: 'retried' }));
     this.emitSession(next);
     this.dispatch();
     return this.store.session(next.id)!;
+  }
+
+  /** What the owner still has to test by hand goes along to the session that continues this one (DISP-314). */
+  private takeTests(from: number, to: number) {
+    if (!this.store.moveOpenManualTests(from, to)) return;
+    for (const session_id of [from, to]) this.bus.emit({ t: 'manual_tests', session_id });
   }
 
   /** Check whether a worker's Claude account is signed in now, and keep the answer (DISP-60). */
@@ -2496,6 +2503,7 @@ export class Sessions {
       worker_id: workerId, moved_from: s.id, started_by: s.started_by,
     });
     for (const pr of this.store.prs({ session_id: s.id })) this.store.db.run('UPDATE pull_requests SET session_id = ? WHERE id = ?', next.id, pr.id);
+    this.takeTests(s.id, next.id);
     this.hub.send(s.worker_id, { t: 'close', session_id: s.id });
     for (const i of this.store.expireInputs(s.id)) this.bus.emit({ t: 'input', input: i });
     this.addEvent(s.id, { kind: 'system', text: `Moved to worker ${target.name}: continued in session #${next.id}.` });

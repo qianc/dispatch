@@ -16,7 +16,7 @@ async function rawWorker(port: number, token: string) {
   ws.on('message', (d) => {
     const m = JSON.parse(String(d));
     got.push(m);
-    if (m.t === 'cmd') ws.send(JSON.stringify({ t: 'cmd_result', req_id: m.req_id, ok: true, data: m.cmd.c === 'merge_local' ? { ok: true } : {} }));
+    if (m.t === 'cmd') ws.send(JSON.stringify({ t: 'cmd_result', req_id: m.req_id, ok: true, data: m.cmd.c === 'merge_local' ? { ok: true, head_sha: 'tip' } : {} }));
   });
   await new Promise((r) => ws.once('open', r));
   ws.send(JSON.stringify({ t: 'hello', live: [], facts: { os: 'linux', hostname: 'h', slots: 2, free_slots: 2, claude_accounts: [], github_accounts: [], local_repo_dirs: [], caps: ['github_cred'] } }));
@@ -127,6 +127,17 @@ describe('worker merges and the default branch rules', () => {
     await s.ctx.github.syncSession(job);
     expect(gh.calls.filter((c) => c.method === 'pulls.merge').map((c) => c.args)).toEqual([expect.objectContaining({ pull_number: 5, merge_method: 'squash', sha: 'abc' })]);
     expect(w.cmds('merge_local')).toEqual([]);
+  });
+
+  it('a squash on the worker is recorded with the commit it merged, not the last one looked at (DISP-318)', async () => {
+    const { w, session } = await setup();
+    github(s, { rulesets: [{ type: 'required_linear_history' }], branch: { protected: false } });
+    const job = session('off');
+    await s.ctx.github.syncSession(job);
+    const pr = s.ctx.store.prs({ session_id: job.id })[0];
+    expect((await s.call('POST', `/prs/${pr.id}/merge`, { how: 'local', method: 'merge' }, as('bob'))).status).toBe(200);
+    expect(w.cmds('merge_local')).toEqual([expect.objectContaining({ squash: true })]);
+    expect(s.ctx.store.pr(pr.id)).toMatchObject({ state: 'merged', head_sha: 'tip' });
   });
 
   it('without the rule (or once it is gone, after the cache hour) the worker merges as before', async () => {

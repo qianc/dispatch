@@ -126,7 +126,7 @@ export type WorkerCommand =
   /** a local repo's session branch: diff against the default branch */
   | { c: 'branch_diff'; repo: Repo; branch: string; merged_sha?: string; fork_sha?: string | null }
   /** what a finished session left on disk (worktrees, its branch, merged or not) */
-  | { c: 'leftovers'; session_id: number; repos: Repo[]; branch: string | null; merged_repo_ids: number[] }
+  | { c: 'leftovers'; session_id: number; repos: Repo[]; branch: string | null; merged_repo_ids: number[]; merged_heads?: MergedHead[] }
   /** remove a finished session's worktrees, and its branch where merged */
   /** the newest version tag on a repo's default branch, and its VERSION file; or those of one release line (DISP-309) */
   | { c: 'release_version'; repo: Repo; tag_prefix?: string; version_file?: string }
@@ -139,12 +139,19 @@ export type WorkerCommand =
   | { c: 'check_login'; account: string | null }
   /** a short title for an orchestration from its goal, by a small model (DISP-110). Answers { title } */
   | { c: 'make_title'; goal: string; projects: string[]; account: string | null }
-  | { c: 'tidy'; session_id: number; repos: Repo[]; branch: string | null; merged_repo_ids: number[]; delete_merged: boolean; force: boolean }
+  | { c: 'tidy'; session_id: number; repos: Repo[]; branch: string | null; merged_repo_ids: number[]; merged_heads?: MergedHead[]; delete_merged: boolean; force: boolean }
   /**
    * update yourself to this commit of your own release branch, if nothing is working (DISP-112).
    * Answers a SelfUpdateAnswer at once; how the update went comes later as `update_result`.
    */
   | { c: 'self_update'; sha: string; update_id: number };
+
+/**
+ * The head commit of a merged PR of the session (DISP-318): its branch is merged up to there, and
+ * what came later is not. `merged_repo_ids` is for workers from before it, which take a repo with
+ * one merged PR as merged.
+ */
+export interface MergedHead { repo_id: number; sha: string }
 
 /** A worker's answer to `self_update`. */
 export type SelfUpdateAnswer =

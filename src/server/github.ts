@@ -501,20 +501,39 @@ export class GitHub {
   /** True: the session is a step's batch and its orchestration tells the failure (DISP-103). */
   onDeployFailed: ((s: Session, repo: Repo) => boolean | void) | null = null;
 
-  /** Delete a merged PR's head branch on GitHub (no error if it is already gone), as the session's starter. */
-  async deleteRemoteBranch(repo: Repo, branch: string, s: Session | null): Promise<boolean> {
-    if (repo.kind === 'hosted') return this.hosted?.deleteBranch(repo, branch) ?? false;
-    if (repo.local_path) return false;
+  /**
+   * Delete a session's branch on GitHub, as its starter, if all of it is merged: in the default
+   * branch, or in one of `heads` (its merged PRs' head commits). 'kept': it has commits pushed since
+   * (DISP-318); null: it is already gone, often by GitHub itself.
+   */
+  async deleteRemoteBranch(repo: Repo, branch: string, s: Session | null, heads: string[]): Promise<'deleted' | 'kept' | null> {
+    if (repo.kind === 'hosted') return this.hosted?.deleteBranch(repo, branch, heads) ?? null;
+    if (repo.local_path) return null;
     const octo = this.as(s, repo, 'write').octo;
-    if (!octo) return false;
+    if (!octo) return null;
+    const at = { owner: repo.github_owner, repo: repo.github_name };
     try {
-      await octo.git.deleteRef({ owner: repo.github_owner, repo: repo.github_name, ref: `heads/${branch}` });
-      return true;
+      const tip = (await octo.git.getRef({ ...at, ref: `heads/${branch}` })).data.object.sha;
+      if (!heads.includes(tip) && !(await this.within(octo, at, tip, [...heads, repo.default_branch]))) return 'kept';
+      await octo.git.deleteRef({ ...at, ref: `heads/${branch}` });
+      return 'deleted';
     } catch (e) {
       const code = (e as { status?: number }).status;
-      if (code === 404 || code === 422) return false; // already deleted (often by GitHub itself)
+      if (code === 404 || code === 422) return null;
       throw e;
     }
+  }
+
+  /** Is a commit on GitHub in the history of one of `into`? One that GitHub does not know says no. */
+  private async within(octo: Octokit, at: { owner: string; repo: string }, sha: string, into: string[]): Promise<boolean> {
+    for (const base of into) {
+      const status = await octo.repos.compareCommits({ ...at, base, head: sha, per_page: 1 }).then((r) => r.data.status, (e: { status?: number }) => {
+        if (e.status === 404 || e.status === 422) return null;
+        throw e;
+      });
+      if (status === 'behind' || status === 'identical') return true;
+    }
+    return false;
   }
 
   /** Auto-merge outcomes per session, sent as one notice (a session can change several repos). */
@@ -1236,7 +1255,7 @@ export class GitHub {
       const squash = !pr.local && repo.kind !== 'hosted' && (rules.linear_history || (method === 'squash' && (!!caller || await this.requiresSignatures(repo, this.sessionOf(pr)).ask)));
       const res = await this.mergeOnWorker(pr, repo, pr.local ? this.mergeMessage(pr) : `Merge #${pr.number}: ${pr.title}`, sha, squash);
       if (!res.ok) return { ok: false as const, conflict: !!res.conflict, output: res.output ?? '' };
-      if (squash) return { ok: true as const, pr: await this.closeSquashed(pr, repo, res.merge_sha ?? null) };
+      if (squash) return { ok: true as const, pr: await this.closeSquashed(pr, repo, res.merge_sha ?? null, res.head_sha) };
       // a hosted repo's PR on its upstream, merged here: GitHub closes the PR only when it gets the merge (DISP-207)
       const s = this.sessionOf(pr);
       if (repo.kind === 'hosted' && s) {
@@ -1259,7 +1278,7 @@ export class GitHub {
    * The worker limits the check's run time (CHECK_TIMEOUT_MIN); here it only has to keep reporting.
    */
   private async mergeOnWorker(pr: PullRequest, repo: Repo, message: string, sha?: string, squash = false) {
-    type Res = { ok: boolean; conflict?: boolean; moved?: boolean; output?: string; check?: { ok: boolean; duration_ms: number; units: number }; check_reused?: boolean; ci_reused?: boolean; merge_sha?: string };
+    type Res = { ok: boolean; conflict?: boolean; moved?: boolean; output?: string; check?: { ok: boolean; duration_ms: number; units: number }; check_reused?: boolean; ci_reused?: boolean; merge_sha?: string; head_sha?: string };
     // a GitHub repo's merge is pushed to GitHub: as the starter only. Elsewhere their name goes on the commit.
     const s = this.sessionOf(pr);
     const github = this.target(repo) && repo.kind !== 'hosted' ? this.as(s, repo, 'write').cred : this.credOf(s);
@@ -1292,7 +1311,7 @@ export class GitHub {
    * After a squash on the worker (DISP-282): GitHub marks a PR merged only when its head is in the
    * base, so Dispatch closes it there and records the merge itself, with the squashed commit.
    */
-  private async closeSquashed(pr: PullRequest, repo: Repo, mergeSha: string | null) {
+  private async closeSquashed(pr: PullRequest, repo: Repo, mergeSha: string | null, headSha = pr.head_sha) {
     const s = this.sessionOf(pr)!;
     const t = this.mustTarget(repo);
     const octo = this.client(s, repo, 'write');
@@ -1304,7 +1323,7 @@ export class GitHub {
       this.store.addEvent(s.id, { kind: 'error', text: `Squash-merged #${pr.number}, but closing it on GitHub failed: ${(e as Error).message}` });
     }
     return this.recordRow(s, repo, {
-      number: pr.number, url: pr.url, title: pr.title, state: 'merged', mergeable: pr.mergeable, mergeable_state: pr.mergeable_state, head_ref: pr.head_ref, head_sha: pr.head_sha, merge_sha: mergeSha,
+      number: pr.number, url: pr.url, title: pr.title, state: 'merged', mergeable: pr.mergeable, mergeable_state: pr.mergeable_state, head_ref: pr.head_ref, head_sha: headSha, merge_sha: mergeSha,
     });
   }
 
@@ -1328,17 +1347,21 @@ export class GitHub {
   private async mergeHosted(repo: Repo, pr: PullRequest, method: 'squash' | 'merge' | 'rebase', sha?: string) {
     const s = this.sessionOf(pr)!;
     const message = this.mergeMessage(pr);
+    // the commit that was merged: the branch may have moved on since the last sync (DISP-318)
+    let head = pr.head_sha;
     if (repo.check_command || repo.generate_command) {
       const res = await this.mergeOnWorker(pr, repo, message, sha);
       if (!res.ok) return { ok: false as const, conflict: !!res.conflict, output: res.output ?? '' };
+      head = res.head_sha ?? head;
     } else {
       const res = await this.hosted!.merge(repo, pr.head_ref, message, method === 'squash' ? 'squash' : 'merge', authorEnv(this.credOf(s)), sha);
       if (!res.ok && res.moved) throw moved();
       if (!res.ok) return { ok: false as const, conflict: res.conflict, output: res.output };
+      head = res.head;
     }
     // a squash leaves the branch outside the history: say it is merged, do not work it out
     const merged = await this.recordRow(s, repo, {
-      number: pr.number, url: pr.url, title: pr.title, state: 'merged', mergeable: pr.mergeable, mergeable_state: pr.mergeable_state, head_ref: pr.head_ref, head_sha: pr.head_sha,
+      number: pr.number, url: pr.url, title: pr.title, state: 'merged', mergeable: pr.mergeable, mergeable_state: pr.mergeable_state, head_ref: pr.head_ref, head_sha: head,
     });
     await this.pushUpstreamAfterMerge(repo, s);
     return { ok: true as const, pr: merged };

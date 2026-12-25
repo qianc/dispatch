@@ -13,6 +13,7 @@ import { layoutRoute } from './components/Layout.tsx';
 import { Login, SignedOut } from './pages/Login.tsx';
 import { Pair } from './pages/Pair.tsx';
 import { Inbox } from './pages/Inbox.tsx';
+import { Finalize } from './pages/Finalize.tsx';
 import { Activity } from './pages/Activity.tsx';
 import { Projects } from './pages/Projects.tsx';
 import { Project } from './pages/Project.tsx';
@@ -49,6 +50,7 @@ const qc = new QueryClient({
 const router = createBrowserRouter([
   layoutRoute([
     { path: '/', element: <Inbox /> },
+    { path: '/finalize', element: <Finalize /> },
     { path: '/activity', element: <Activity /> },
     { path: '/projects', element: <Projects /> },
     { path: '/p/:key', element: <Project /> },

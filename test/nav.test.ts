@@ -45,5 +45,7 @@ describe('the highlighted menu tab (DISP-23)', () => {
     expect(nav.trackLocation('/costs', '', { key: 'e' })).toBe('/projects');
     nav.trackLocation('/', '', { key: 'f' });
     expect(nav.trackLocation('/p/HC/costs', '', { key: 'g' })).toBe('/projects');
+    // Finalize is reached from the Inbox (DISP-314)
+    expect(nav.trackLocation('/finalize', '')).toBe('/');
   });
 });

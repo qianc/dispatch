@@ -50,6 +50,7 @@ import { HostedGit } from './hosted.ts';
 import { gitRoutes } from './routes/git.ts';
 import { scheduleRoutes } from './routes/schedules.ts';
 import { orchestrationRoutes } from './routes/orchestrations.ts';
+import { manualTestRoutes } from './routes/manualTests.ts';
 import { costRoutes } from './routes/costs.ts';
 import { Scheduler } from './scheduler.ts';
 import { Orchestrator } from './orchestrator.ts';
@@ -383,6 +384,7 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   imageRoutes(app, ctx);
   scheduleRoutes(app, ctx);
   orchestrationRoutes(app, ctx);
+  manualTestRoutes(app, ctx);
   costRoutes(app, ctx);
   githubRoutes(app, ctx);
   updateRoutes(app, ctx);

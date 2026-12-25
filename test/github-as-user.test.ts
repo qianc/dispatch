@@ -46,7 +46,7 @@ function github(s: Server, checkRuns: unknown[] = []) {
       merge: async () => { merged = true; return { data: {} }; },
       listFiles: async () => ({ data: [] }),
     },
-    git: { deleteRef: async () => ({ data: {} }) },
+    git: { getRef: async () => ({ data: { object: { sha: 'abc' } } }), deleteRef: async () => ({ data: {} }) },
     checks: { listForRef: async () => ({ data: { check_runs: checkRuns, total_count: checkRuns.length } }) },
     repos: { compareCommits: async () => ({ data: { behind_by: 0 } }) },
     paginate: async (fn: (a: unknown) => Promise<{ data: unknown }>, args: unknown) => (await fn(args)).data,
@@ -144,7 +144,7 @@ describe('acting on GitHub as the session starter', () => {
     expect(s.ctx.store.prs({ session_id: job.id })[0]).toMatchObject({ started_by: 'bob', github_login: 'bob-gh' });
     const merged = await s.call('POST', `/prs/${pr.data.id}/merge`, { how: 'github', method: 'squash' }, as('bob'));
     expect(merged.status).toBe(200);
-    expect(await s.ctx.github.deleteRemoteBranch(repo, job.branch, s.ctx.store.session(job.id)!)).toBe(true);
+    expect(await s.ctx.github.deleteRemoteBranch(repo, job.branch, s.ctx.store.session(job.id)!, ['abc'])).toBe('deleted');
 
     expect(gh.by(BOB_TOKEN)).toEqual(expect.arrayContaining(WRITES));
     expect(gh.by('shared').filter((m) => WRITES.includes(m))).toEqual([]);
@@ -154,7 +154,7 @@ describe('acting on GitHub as the session starter', () => {
     const n = gh.calls.length;
     await s.ctx.github.syncPr(pr.data.id);
     expect(gh.calls.slice(n).map((c) => c.token)).toEqual(['shared']);
-    await expect(s.ctx.github.deleteRemoteBranch(repo, job.branch, s.ctx.store.session(job.id)!)).rejects.toThrow(/bob has not connected GitHub/);
+    await expect(s.ctx.github.deleteRemoteBranch(repo, job.branch, s.ctx.store.session(job.id)!, ['abc'])).rejects.toThrow(/bob has not connected GitHub/);
     expect(gh.by('shared').filter((m) => WRITES.includes(m))).toEqual([]);
   });
 
@@ -211,8 +211,8 @@ describe('acting on GitHub as the session starter', () => {
     const job = (await batch(as('bob'))).data;
     await waitFor(() => w.starts().length, 'start');
     const repo = s.ctx.store.repos(s.ctx.store.projectByKey('GH')!.id)[0];
-    s.ctx.github.clientForToken = () => ({ git: { deleteRef: async () => { throw Object.assign(new Error('Bad credentials'), { status: 401 }); } } }) as any;
-    await expect(s.ctx.github.deleteRemoteBranch(repo, job.branch, s.ctx.store.session(job.id)!)).rejects.toThrow("GitHub turned away the token of bob's account @bob-gh");
+    s.ctx.github.clientForToken = () => ({ git: { getRef: async () => { throw Object.assign(new Error('Bad credentials'), { status: 401 }); } } }) as any;
+    await expect(s.ctx.github.deleteRemoteBranch(repo, job.branch, s.ctx.store.session(job.id)!, ['abc'])).rejects.toThrow("GitHub turned away the token of bob's account @bob-gh");
     expect(s.ctx.identities.info('bob')!.last_error).toMatch(/turned away/);
     expect(gh.by('shared')).toEqual([]);
   });

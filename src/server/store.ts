@@ -12,6 +12,8 @@ import {
   type ItemImage,
   type ItemStatus,
   type ItemType,
+  type ManualTest,
+  type ManualTestState,
   type MergeEvent,
   type PendingInput,
   type RepoPlacement,
@@ -20,6 +22,7 @@ import {
   type ProjectCosts,
   type ProposedItem,
   DEFAULT_RUN_OPTIONS,
+  FINAL_STATUSES,
   orchestratorModel,
   type RunOptions,
   type SessionOptions,
@@ -572,6 +575,53 @@ export class Store {
   }
   deleteItemImage(id: number) {
     this.db.run('DELETE FROM item_images WHERE id = ?', id);
+  }
+
+  // ---------- manual tests (DISP-314) ----------
+  private toManualTest(r: Row): ManualTest {
+    const item = r.item_id === null ? undefined : this.item(Number(r.item_id));
+    return {
+      id: Number(r.id), session_id: Number(r.session_id), event_id: numOrNull(r.event_id),
+      quote: String(r.quote), note: String(r.note), state: r.state as ManualTestState,
+      item: item ? { id: item.id, key: item.key } : null,
+      created_at: String(r.created_at), closed_at: (r.closed_at as string | null) ?? null,
+    };
+  }
+  manualTest(id: number): ManualTest | undefined {
+    const r = this.db.get<Row>('SELECT * FROM manual_tests WHERE id = ?', id);
+    return r ? this.toManualTest(r) : undefined;
+  }
+  /** Oldest first. */
+  manualTests(sessionId: number): ManualTest[] {
+    return this.db.all<Row>('SELECT * FROM manual_tests WHERE session_id = ? ORDER BY id', sessionId).map((r) => this.toManualTest(r));
+  }
+  /** How many of a session's tests are open. */
+  openManualTests(sessionId: number): number {
+    return Number(this.db.get<{ n: number }>("SELECT count(*) AS n FROM manual_tests WHERE session_id = ? AND state = 'open'", sessionId)!.n);
+  }
+  /** The ended sessions with an open test (the Finalize page), the last ended first. */
+  endedWithOpenTests(): Session[] {
+    return this.db
+      .all(`${SESSION_SELECT} WHERE s.status IN (${FINAL_STATUSES.map(() => '?').join(',')}) AND s.id IN (SELECT session_id FROM manual_tests WHERE state = 'open') ORDER BY s.ended_at DESC, s.id DESC`, ...FINAL_STATUSES)
+      .map((r) => this.toSession(r));
+  }
+  createManualTest(sessionId: number, t: { event_id: number | null; quote: string; note: string }): ManualTest {
+    const { lastId } = this.db.run('INSERT INTO manual_tests (session_id, event_id, quote, note) VALUES (?, ?, ?, ?)', sessionId, t.event_id, t.quote, t.note);
+    return this.manualTest(lastId)!;
+  }
+  updateManualTest(id: number, patch: { quote?: string; note?: string; state?: ManualTestState; item_id?: number }): ManualTest {
+    const old = this.manualTest(id)!;
+    const n = { quote: patch.quote ?? old.quote, note: patch.note ?? old.note, state: patch.state ?? old.state };
+    const closedAt = n.state === 'open' ? null : n.state === old.state ? old.closed_at : now();
+    this.db.run('UPDATE manual_tests SET quote = ?, note = ?, state = ?, item_id = ?, closed_at = ? WHERE id = ?', n.quote, n.note, n.state, patch.item_id ?? old.item?.id ?? null, closedAt, id);
+    return this.manualTest(id)!;
+  }
+  /** The open ones go to the session that takes over; the messages they quote stay behind. Returns how many. */
+  moveOpenManualTests(from: number, to: number): number {
+    return this.db.run("UPDATE manual_tests SET session_id = ?, event_id = NULL WHERE session_id = ? AND state = 'open'", to, from).changes;
+  }
+  deleteManualTest(id: number): void {
+    this.db.run('DELETE FROM manual_tests WHERE id = ?', id);
   }
 
   /** The default worker: the setting, if it names a live worker, else the legacy one (no hash). */

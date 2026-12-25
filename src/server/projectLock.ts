@@ -33,6 +33,8 @@ const byRepo = (store: Store, p: Params) => store.repo(id(p.id))?.project_id;
 // a PR's project is its repo's: a PR may have no session (DISP-111)
 const byPr = (store: Store, p: Params) => store.repo(store.pr(id(p.id))?.repo_id ?? 0)?.project_id;
 const bySchedule = (store: Store, p: Params) => store.schedule(id(p.id))?.project_id;
+// none for an orchestrator, which spans projects: the handler checks the one a bug goes to
+const byTest = (store: Store, p: Params) => bySession(store, store.manualTest(id(p.id))?.session_id ?? 0);
 const bySource = (store: Store, p: Params) => store.source(id(p.id))?.project_id;
 
 /**
@@ -89,6 +91,11 @@ export const PROJECT_WRITES: Record<string, ((store: Store, params: Params) => n
   'POST /api/sessions/:id/accept-items': bySessionParam,
   'POST /api/sessions/:id/apply-update': bySessionParam,
   'POST /api/sessions/:id/dismiss-proposal': bySessionParam,
+  'POST /api/sessions/:id/manual-tests': bySessionParam,
+  'POST /api/sessions/:id/finalize': bySessionParam,
+  'PATCH /api/manual-tests/:id': byTest,
+  'DELETE /api/manual-tests/:id': byTest,
+  'POST /api/manual-tests/:id/fail': byTest,
   // a running session is stopped only by the owner, as on any project
   'POST /api/sessions/:id/interrupt': null,
   'POST /api/sessions/:id/finish': null,
