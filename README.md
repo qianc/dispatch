@@ -8,6 +8,9 @@ A personal, Linear-style tracker for your projects that also runs **Claude Code*
   it into linked items, by hand or with Claude.
 - Mark items and **start a batch**: one Claude Code session (with superpowers) works on one branch
   and opens one PR per changed repo.
+- A session that finds a **bug** files it, or comments on the open item that covers it, and fixes it
+  in the same PR when the fix is small. Bigger ones stay filed, as do items on hold or held by
+  another session.
 - Or open a **planning chat**: Claude reads the code and the tracker and proposes the next batch as
   a card you edit and start.
 - Sessions are normal multi-turn Claude Code. Claude's questions and plan approvals show up as

@@ -580,7 +580,7 @@ export function dispatchMcp(kind: SessionKind, rpc: Rpc, readFile: (path: string
         outcome: z.enum(['done', 'aborted']),
         reason: z.string().min(1).describe('What you found, or the blocker'),
       }, call(rpc, 'end_session')),
-      createItem(rpc, 'File a new backlog item or bug you found that is outside this batch. It is linked to this session.', neighbours),
+      createItem(rpc, 'File a new backlog item or bug you found. It is linked to this session. To fix it here, add it with add_to_batch (found: true) before you start.', neighbours),
     );
     if (editItems) {
       tools.push(
