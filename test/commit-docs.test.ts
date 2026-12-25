@@ -139,7 +139,7 @@ describe('what a document may not do', () => {
       git(dir, 'add', '.');
       git(dir, 'commit', '-q', '-m', 'docs');
     });
-    await expect(write(p, { folder: 'docs' })).rejects.toThrow(/docs\/README\.md in app is there already and is not from this plan/);
+    await expect(write(p, { folder: 'docs' })).rejects.toThrow('docs/README.md in app is there already, and Dispatch has no record of writing it. Ask Claude for another folder for the documents.');
     expect(p.git('branch', '--list', BRANCH)).toBe('');
     await write(p, { folder: 'docs', files: [file('plan.md', '# Plan\n')] });
     await write(p, { folder: 'docs', files: [file('plan-2.md', '# Plan\n')], replaces: ['plan.md'] });
@@ -164,6 +164,35 @@ describe('what a document may not do', () => {
     await p.ws.prepare({ session_id: 9, kind: 'work', branch: BRANCH, repos: [p.repo], github: undefined }, []);
     writeFileSync(join(wt, FOLDER, 'new.html'), 'not committed\n');
     await write(p, { files: [file('new.html', 'x')] }).then(() => { throw new Error('it was written over'); }, (e: Error) => expect(e.message).toMatch(/new\.html in app is there already/));
+  });
+
+  it('offers another folder only while the plan may still choose one', async () => {
+    const p = local();
+    writeFileSync(join(p.repo.local_path!, 'mine.html'), 'mine\n');
+    p.git('add', '.');
+    p.git('commit', '-q', '-m', 'mine');
+    const page = { folder: '.dispatch', files: [file('README.md', 'x'), file('mine.html', 'x')] };
+    mkdirSync(join(p.repo.local_path!, '.dispatch'));
+    p.git('mv', 'mine.html', '.dispatch/mine.html');
+    p.git('commit', '-q', '-m', 'moved');
+    const said = '.dispatch/mine.html in app is there already, and Dispatch has no record of writing it. Ask Claude for ';
+    await expect(write(p, page)).rejects.toThrow(`${said}another path for the page, or another folder for the documents.`);
+    await expect(write(p, { ...page, fixed: true })).rejects.toThrow(`${said}another path for the page.`);
+  });
+
+  it('refuses a folder that is a file in the repo, and a file that is a folder, by their path there', async () => {
+    const p = local();
+    await expect(write(p, { folder: 'a.txt' })).rejects.toThrow(/^a\.txt in app is a file, so the documents cannot go in it\. Ask Claude for another folder for the documents\.$/);
+    await expect(write(p, { folder: 'a.txt/plan' })).rejects.toThrow(/^a\.txt in app is a file/);
+    mkdirSync(join(p.repo.local_path!, 'docs', 'README.md'), { recursive: true });
+    writeFileSync(join(p.repo.local_path!, 'docs', 'README.md', 'x'), 'x');
+    writeFileSync(join(p.repo.local_path!, 'docs', 'pages'), 'x');
+    p.git('add', '.');
+    p.git('commit', '-q', '-m', 'odd');
+    const q = { ws: new Workspaces(mkdtempSync(join(tmpdir(), 'dsp-docs-ws-')), 'https://example.com', () => AS), repo: p.repo, git: p.git };
+    const at = (extra: Extra) => write(q, { spec: { session_id: 10, branch: `${BRANCH}-2`, project_key: 'AA' }, folder: 'docs', ...extra });
+    await expect(at({})).rejects.toThrow(/^docs\/README\.md in app is a folder, so the document cannot be written there\. Ask Claude for another folder/);
+    await expect(at({ files: [FILES[1]], fixed: true })).rejects.toThrow(/^docs\/pages in app is a file, so the documents cannot go in it\. Ask Claude for another path for the page\.$/);
   });
 
   it('refuses a commit with something else in it, and keeps that where it was', async () => {

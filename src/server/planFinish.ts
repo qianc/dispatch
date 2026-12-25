@@ -254,10 +254,12 @@ export class PlanFinishes {
   /** The reviews as they are now: the owner can have merged or closed one that Dispatch has not read since. */
   async readReviews(planId: number, projectKey?: string) {
     const at = this.records.get(planId).documents.filter((d) => (!projectKey || d.project_key === projectKey) && (!d.prs.length || d.prs.some((x) => x.state === 'open')));
-    try {
-      for (const d of at) await this.github.syncSession(this.store.session(d.session_id)!);
-    } catch (e) {
-      throw new SessionError(`The reviews of the documents could not be read: ${(e as Error).message}`, 502);
+    for (const d of at) {
+      try {
+        await this.github.syncSession(this.store.session(d.session_id)!);
+      } catch (e) {
+        throw new SessionError(`The reviews of the documents in ${d.project_key} could not be read: ${(e as Error).message}`, 502);
+      }
     }
   }
 
@@ -342,7 +344,12 @@ export class PlanFinishes {
         this.db.run("INSERT INTO plan_finish_steps (finish_id, ref, kind, label) VALUES (?, 'start', 'start', ?) ON CONFLICT DO NOTHING", id, `Start phase ${phase!.position}`);
       });
       this.records.changed(planId);
-      const run = this.run(plan, id, phase?.id).catch((e) => console.error('finishing plan %s failed', planId, e)).finally(() => {
+      const run = this.run(plan, id, phase?.id).catch((e) => {
+        console.error('finishing plan %s failed', planId, e);
+        // outside a step: the first one that was not made says it
+        const next = this.db.get<{ ref: string }>("SELECT ref FROM plan_finish_steps WHERE finish_id = ? AND state = 'waiting' ORDER BY id LIMIT 1", id);
+        if (next) this.step(id, next.ref, { state: 'failed', error: (e as Error).message.slice(0, 1000) });
+      }).finally(() => {
         this.records.making.delete(planId);
         this.runs.delete(planId);
         this.records.changed(planId);
@@ -376,7 +383,8 @@ export class PlanFinishes {
   private check(plan: Plan, proposal: PlanFinish, steps: PlanFinishStep[], start: boolean) {
     const docs = proposal.documents.filter((d) => steps.some((x) => x.ref === `doc:${d.repo_id}`));
     const items = proposal.items.filter((_, i) => steps.some((x) => x.ref === `item:${i}`));
-    for (const x of docs) if (!this.store.repo(x.repo_id)) throw new SessionError(`${x.repo} is not in Dispatch any more. Ask Claude to propose again.`, 409);
+    // the text of each document names the others, so also one that is made or left out must be there
+    for (const x of proposal.documents) if (!this.store.repo(x.repo_id)) throw new SessionError(`${x.repo} is not in Dispatch any more. Ask Claude to propose again.`, 409);
     // the orchestration of a phase is for all projects of the plan
     const projects = [...new Map([...docs.map((d) => this.projectOf(d)), ...[...items.map((i) => i.project_key), ...(start ? plan.project_keys : [])].map((k) => this.store.projectByKey(k)!)].map((p) => [p.id, p])).values()];
     for (const p of projects) assertWritable(this.store, p);
@@ -499,7 +507,7 @@ export class PlanFinishes {
       // the files that no call has go with the first; those of another call are left to it
       const replaces = mine.filter((x) => now.includes(x) || (i === 0 && !paths.includes(x)));
       const answer = await this.github.commitDocs(this.store.session(batch.id)!, repo, {
-        folder: d.folder, files: call.map((f) => ({ path: f.path, data: f.data.toString('base64') })), replaces,
+        folder: d.folder, files: call.map((f) => ({ path: f.path, data: f.data.toString('base64') })), replaces, fixed: mine.length > 0,
         message: `${DOCS_COMMIT}${plan.title}${calls.length > 1 ? ` (${i + 1} of ${calls.length})` : ''}`,
       });
       ignored ||= !!answer.ignored;

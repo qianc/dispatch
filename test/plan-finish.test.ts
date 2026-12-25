@@ -329,7 +329,7 @@ describe('Create', () => {
       const [doc, part] = p.proposal().documents;
       await p.propose({ documents: [{ ...doc, body: 'Changed.' }, part] });
       const r = await p.create();
-      expect(r).toMatchObject({ status: 502, data: { error: expect.stringMatching(/^The reviews of the documents could not be read/) } });
+      expect(r).toMatchObject({ status: 502, data: { error: expect.stringMatching(/^The reviews of the documents in AA could not be read: /) } });
       expect(files('aa')).toEqual([[1, false]]);
       expect(p.plan().proposal!.running).toBe(false);
       // items alone do not need it
@@ -418,6 +418,35 @@ describe('Create checks first', () => {
     // without the start nothing of BB is touched
     expect((await p.create()).status).toBe(200);
     expect(made().items).toEqual(['Token store']);
+  });
+
+  it('a repo of the plan that is not in Dispatch any more, also when its documents are made', async () => {
+    await setup();
+    await p.propose();
+    const bb = p.plan().proposal!.steps[1];
+    p.world.trip = (o) => (o === 'commit_docs bb' ? 'before' : null);
+    await p.create();
+    s.ctx.store.deleteRepo(Number(bb.ref.split(':')[1]));
+    p.world.trip = () => null;
+    for (const leave_out of [[], [bb.ref]]) {
+      const r = await p.create({ leave_out });
+      expect(r).toMatchObject({ status: 409, data: { error: 'me/bb is not in Dispatch any more. Ask Claude to propose again.' } });
+    }
+    expect(made().items).toEqual([]);
+  });
+
+  it('what goes wrong before the first step is on the plan', async () => {
+    await setup();
+    await p.propose();
+    const run = s.ctx.finishes as unknown as { texts: () => unknown };
+    const texts = run.texts;
+    run.texts = () => { throw new Error('No words'); };
+    await p.create();
+    run.texts = texts;
+    expect(p.plan().proposal!.steps[0]).toMatchObject({ state: 'failed', error: 'No words' });
+    expect((await s.call('GET', `/sessions/${p.id}`)).data.attention.text).toMatch(/stopped/);
+    await p.create();
+    expect(made()).toEqual(ALL);
   });
 
   it('a worker that is too old: update the worker', async () => {

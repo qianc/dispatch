@@ -28,7 +28,8 @@ const started = (p: Pick<PlanPhase, 'status'>) => p.status === 'running' || p.st
 
 /** The text of a phase that its owner approves with "Create and start", and what each part is called. */
 const APPROVED = { title: 'title', goal: 'goal', outline_md: 'outline', done_when: 'done when' } as const;
-type Approved = Record<keyof typeof APPROVED, string>;
+/** `notes`: the last note there was then. */
+type Approved = Record<keyof typeof APPROVED, string> & { notes: number };
 
 export const STALE_PLAN = 'The plan changed since you opened it. Read it again.';
 
@@ -354,7 +355,9 @@ export class PlanRecords {
         // approved with it, unless what it is added to was not
         if (this.approved(into.id)?.outline_md === into.outline_md) this.approveMore(into.id, { outline_md });
         this.db.run('UPDATE plan_phases SET outline_md = ? WHERE id = ?', outline_md, into.id);
+        const read = !this.notApproved(into.id).includes('notes');
         for (const n of p.notes.filter((x) => !x.done)) this.db.run('INSERT INTO plan_phase_notes (phase_id, text, author) VALUES (?, ?, ?)', into.id, n.text, n.author);
+        if (read) this.approveMore(into.id, { notes: this.lastNote() });
         this.db.run('UPDATE plan_phase_items SET phase_id = ? WHERE phase_id = ?', into.id, p.id);
       }
       this.move(p.id, 'dropped', { reason: into ? `Merged into phase ${into.position}: ${r.reason}` : r.reason });
@@ -409,7 +412,11 @@ export class PlanRecords {
   /** The owner pressed "Create and start": the phase may start by itself with the text it has now. */
   approve(phaseId: number) {
     const p = this.phase(phaseId);
-    this.db.run('UPDATE plan_phases SET approved = ? WHERE id = ?', JSON.stringify({ title: p.title, goal: p.goal, outline_md: p.outline_md, done_when: p.done_when } satisfies Approved), phaseId);
+    this.db.run('UPDATE plan_phases SET approved = ? WHERE id = ?', JSON.stringify({ title: p.title, goal: p.goal, outline_md: p.outline_md, done_when: p.done_when, notes: this.lastNote() } satisfies Approved), phaseId);
+  }
+
+  private lastNote(): number {
+    return this.db.get<{ id: number | null }>('SELECT max(id) AS id FROM plan_phase_notes')!.id ?? 0;
   }
 
   private approved(phaseId: number): Approved | null {
@@ -426,7 +433,10 @@ export class PlanRecords {
   notApproved(phaseId: number): string[] {
     const was = this.approved(phaseId);
     const p = this.phase(phaseId);
-    return was ? (Object.keys(APPROVED) as (keyof Approved)[]).filter((k) => was[k] !== p[k]).map((k) => APPROVED[k]) : [];
+    if (!was) return [];
+    const parts = (Object.keys(APPROVED) as (keyof typeof APPROVED)[]).filter((k) => was[k] !== p[k]).map((k) => APPROVED[k]);
+    // its open notes go in the goal; what the owner wrote themselves they have read
+    return p.notes.some((n) => !n.done && n.author === 'agent' && n.id > was.notes) ? [...parts, 'notes'] : parts;
   }
 
   /** The phase starts by itself once these reviews are merged. */

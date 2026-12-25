@@ -119,9 +119,10 @@ export type WorkerCommand =
    * write a plan's documents to the branch of its documents batch, as one commit, and push it
    * (DISP-317; capability `docs`). `replaces`: the paths in `folder` that Dispatch is known to have
    * written; those that are not in `files` go. What else is in the folder is somebody's: it stays, and is
-   * not written over. `message` starts with DOCS_COMMIT. `signed`: the repo's default branch requires signed commits. Answers a DocsAnswer
+   * not written over. `fixed`: the documents stay in this folder, so a refusal
+   * offers no other one. `message` starts with DOCS_COMMIT. `signed`: the repo's default branch requires signed commits. Answers a DocsAnswer
    */
-  | { c: 'commit_docs'; spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; replaces?: string[]; message: string; github?: GithubCred | null; signed?: boolean }
+  | { c: 'commit_docs'; spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; replaces?: string[]; fixed?: boolean; message: string; github?: GithubCred | null; signed?: boolean }
   /** `items`: the export for the repo's generate command (DISP-56), when it has one */
   /** sha: the branch commit the caller looked at; the worker refuses (moved) when the branch is elsewhere (DISP-232) */
   /** `squash`: one squashed commit instead of a merge commit; `signed`: the default branch requires signed commits (DISP-282) */

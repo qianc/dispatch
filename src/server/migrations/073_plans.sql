@@ -26,7 +26,7 @@ CREATE TABLE plan_phases (
   orchestration_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
   -- "Create and start": the reviews (JSON, ids of pull_requests) it waits for, then it starts by itself
   waits_for TEXT,
-  -- what the owner approved with that (JSON: title, goal, outline_md, done_when): it starts with this text, or not by itself
+  -- what the owner approved with that (JSON: title, goal, outline_md, done_when, and the last note there was): it starts with this text, or not by itself
   approved TEXT,
   -- why it did not start by itself
   start_note TEXT,

@@ -59,7 +59,7 @@ describe('what the owner wrote themself', () => {
     // also when it is tried again: a try does not make the file Dispatch's
     for (let i = 0; i < 2; i++) {
       await p.create({ start: true });
-      expect(failed()).toContain(`${path} in aa is there already and is not from this plan`);
+      expect(failed()).toContain(`${path} in aa is there already, and Dispatch has no record of writing it`);
       expect(real.branch('aa')).toEqual({});
       expect(real.git('aa', 'show', `main:${path}`)).toBe(text.trim());
       expect(p.prs).toEqual([]);
@@ -78,7 +78,8 @@ describe('what the owner wrote themself', () => {
     expect(failed()).toBeUndefined();
     await propose(undefined, [{ name: 'Sign in' }]);
     await p.create();
-    expect(failed()).toMatch(/^docs\/pages\/sign-in\.html in aa is there already/);
+    // the documents have their folder by now
+    expect(failed()).toMatch(/^docs\/pages\/sign-in\.html in aa is there already.*Ask Claude for another path for the page\.$/);
     await propose(undefined, [{ name: 'Sign in', path: 'pages/plan-sign-in.html' }]);
     await p.create();
     expect(real.branch('aa')).toMatchObject({ 'docs/pages/sign-in.html': 'by hand', 'docs/pages/plan-sign-in.html': '<p>one</p>' });

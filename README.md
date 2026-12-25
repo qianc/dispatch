@@ -225,14 +225,15 @@ started from Activity; the planning chat above picks the next batch and is somet
   that changes gets its own part. They go in `docs/plans/<date>-<name>/`, unless the repo's
   instructions name another place. Dispatch writes them, as you, on a branch of a **documents
   batch** ("Plan documents: …"), one per project, for you to review and merge as any batch. It
-  never writes over a file of yours: when one is there already, Create stops and names it. No
-  agent works in it unless you write to it, it runs no deploy, and it completes itself once all is
+  never writes over a file of yours: when one is there already, Create stops and names it. One
+  exception: when you delete a merged plan document and put your own file at exactly that path, the
+  next Finish writes over it. No agent works in it unless you write to it, it runs no deploy, and it completes itself once all is
   merged. The plan in Dispatch is the one that counts: a phase list changed in the document is
   written over at the next Finish.
 - *Phases.* One runs at a time, and it starts when the plan's documents are merged. **Start
   phase** opens an orchestration with the goal filled in from the plan (see the next part).
   **Create and start** merges the documents when their checks pass and starts then; when you close
-  one of the reviews, or Claude changed the phase's text after you pressed it, it does not start,
+  one of the reviews, or Claude changed the phase's text or notes after you pressed it, it does not start,
   and says so. When the orchestration ends, or all items of the phase are done, the phase offers
   **Mark phase done**: only you do that. The next phase is then in Needs you, with one push;
   **Later** takes it out, and it stays on the plan. When you stop the orchestration, its phase is

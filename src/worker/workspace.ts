@@ -12,7 +12,7 @@ import type { GeneratorItem } from '../shared/generatorItems.ts';
 import { privatePatternsFile, redactPrivate } from '../shared/mergeMessage.ts';
 import { githubCredEnv } from '../shared/accounts.ts';
 import { DOCS_COMMIT, type DocFile, type DocsAnswer, type DocsSpec, type GithubCred, type MergedHead, type StartSpec } from '../shared/protocol.ts';
-import { docPathProblem } from '../shared/planDocs.ts';
+import { DOC_FILE, docPathProblem } from '../shared/planDocs.ts';
 import { repoFolder, type Repo } from '../shared/types.ts';
 import { maxVersion, VERSION_RE } from '../shared/release.ts';
 import { diffFiles, mergedRange } from '../shared/mergedRange.ts';
@@ -762,7 +762,7 @@ export class Workspaces {
    * agents too. The push goes also when there is nothing to commit: an
    * earlier call can have failed there.
    */
-  async commitDocs(o: { spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; replaces?: string[]; message: string; signed?: boolean; cred?: GithubCred | null }): Promise<DocsAnswer> {
+  async commitDocs(o: { spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; replaces?: string[]; fixed?: boolean; message: string; signed?: boolean; cred?: GithubCred | null }): Promise<DocsAnswer> {
     const { repo, folder, files, spec: { session_id, branch } } = o;
     const known = new Set(o.replaces ?? []);
     for (const path of [folder, ...files.map((f) => f.path), ...known]) {
@@ -795,9 +795,20 @@ export class Workspaces {
       };
       const staged = ['diff', '--cached', '--name-only', '--no-renames'];
       only(await lines(staged));
+      const written = new Set([...given].map((p) => `${folder}/${p}`));
+      // what the owner asks for when a document cannot go where it should: the folder stays once something is in it
+      const elsewhere = (page: boolean) => `Ask Claude for ${[(page || o.fixed) && 'another path for the page', !o.fixed && 'another folder for the documents'].filter(Boolean).join(', or ')}.`;
+      const isPage = (path: string) => path.toLowerCase() !== `${folder}/${DOC_FILE}`.toLowerCase();
       for (const path of paths) {
-        const at = path.split('/').map((_, i, all) => all.slice(0, i + 1).join('/')).find((p) => isLink(join(wt, p)));
-        if (at) throw new Error(`${at} in ${repo.github_name} is a link, so the documents were not written there.`);
+        for (const at of path.split('/').map((_, i, all) => all.slice(0, i + 1).join('/'))) {
+          const st = lstatSync(join(wt, at), { throwIfNoEntry: false });
+          if (st?.isSymbolicLink()) throw new Error(`${at} in ${repo.github_name} is a link, so the documents were not written there.`);
+          if (!st) break;
+          if (st.isDirectory() === (at !== path)) continue;
+          if (!written.has(path)) break; // one to take away, and it is not there
+          throw new Error(at === path ? `${at} in ${repo.github_name} is a folder, so the document cannot be written there. ${elsewhere(isPage(path))}`
+            : `${at} in ${repo.github_name} is a file, so the documents cannot go in it. ${elsewhere(isPage(path) && at.length > folder.length)}`);
+        }
       }
       const data = files.map((f) => ({ path: `${folder}/${f.path}`, bytes: Buffer.from(f.data, 'base64') }));
       const base = `${attached ? 'refs/heads' : 'refs/remotes/origin'}/${repo.default_branch}`;
@@ -811,13 +822,17 @@ export class Workspaces {
         if (theirs) taken.push(theirs);
         else if (existsSync(join(wt, path)) && !(await this.cutOff(wt, base, path, created.length > 0)) && !(lstatSync(join(wt, path)).isFile() && readFileSync(join(wt, path)).equals(bytes))) taken.push(path);
       }
-      if (taken.length) throw new Error(`${taken.slice(0, 5).join(', ')} in ${repo.github_name} ${taken.length === 1 ? 'is there already and is' : 'are there already and are'} not from this plan. Choose another folder for the documents, or another path for the page.`);
+      if (taken.length) throw new Error(`${taken.slice(0, 5).join(', ')} in ${repo.github_name} ${taken.length === 1 ? 'is' : 'are'} there already, and Dispatch has no record of writing ${taken.length === 1 ? 'it' : 'them'}. ${elsewhere(taken.some(isPage))}`);
 
       const before = await head();
       const gone = paths.filter((p) => !given.has(p.slice(folder.length + 1)));
       let sha: string | null = null;
+      // `force` forgives only what is missing: a folder at its place, or a file above it, is somebody's
+      const away = async (path: string) => {
+        if (existsSync(join(wt, path)) && lstatSync(join(wt, path)).isFile()) await rm(join(wt, path));
+      };
       try {
-        for (const path of gone) await rm(join(wt, path), { force: true });
+        for (const path of gone) await away(path);
         for (const f of data) {
           await mkdir(dirname(join(wt, f.path)), { recursive: true });
           await writeFile(join(wt, f.path), f.bytes);
@@ -834,7 +849,7 @@ export class Workspaces {
       } catch (e) {
         // as it was: the next call, or an agent, finds no half-written documents
         await run('git', ['reset', '-q', before], wt); // nothing else was staged
-        for (const path of paths) if ((await literal(['checkout', '-q', before], path)).code !== 0) await rm(join(wt, path), { force: true });
+        for (const path of paths) if ((await literal(['checkout', '-q', before], path)).code !== 0) await away(path);
         throw e;
       }
       const answer: DocsAnswer = { sha, head: await head(), ...((await run('git', ['check-ignore', '--no-index', '--', ...data.map((f) => f.path)], wt)).code === 0 ? { ignored: true } : {}) };

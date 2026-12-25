@@ -163,7 +163,7 @@ export class PlanPhases {
     const open = this.open(this.records.get(plan_id));
     const closed = this.finishes.closedDocuments(plan_id);
     const half = this.finishes.halfWritten(plan_id);
-    const not = closed.length ? this.closedReview(closed) : half.length ? `The documents in ${half.join(' and ')} are not written to the end.` : this.changedText(id);
+    const not = closed.length ? this.closedReview(closed) : half.length ? this.notWritten(half) : this.changedText(id);
     if (not) {
       made();
       return this.giveUp(phase, not);
@@ -195,8 +195,10 @@ export class PlanPhases {
       if (open.some((x) => !waits.includes(x.id))) this.records.wait(phase.id, [...new Set([...waits, ...open.map((x) => x.id)])]);
       return this.finishes.mergeByItself(planId, true);
     }
-    const changed = this.changedText(phase.id);
-    if (changed) return this.giveUp(phase, changed);
+    // put away halfway: what was merged of them is not what the owner approved
+    const half = this.finishes.halfWritten(planId);
+    const not = half.length ? this.notWritten(half) : this.changedText(phase.id);
+    if (not) return this.giveUp(phase, not);
     try {
       this.beginByItself(phase);
     } catch (e) {
@@ -209,6 +211,8 @@ export class PlanPhases {
     const parts = this.records.notApproved(phaseId);
     return parts.length ? `Claude changed its ${parts.join(' and ')} after you pressed "Create and start". Read it, then start it.` : null;
   }
+
+  private notWritten = (repos: string[]) => `The documents in ${repos.join(' and ')} are not written to the end.`;
 
   private closedReview = (repos: string[]) => `The review of the documents in ${repos.join(' and ') || 'a repo'} was closed without a merge.`;
 
