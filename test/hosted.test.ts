@@ -55,7 +55,7 @@ describe('hosted repos on the server', () => {
     expect((await h.readFile(r, 'b.txt')).toString()).toBe('two\n');
     expect(await h.branchStatus(r, 'dispatch/x-1')).toMatchObject({ merged: true });
     const sha = git(h.dir(r), 'rev-parse', 'refs/heads/dispatch/x-1');
-    expect(await h.deleteBranch(r, 'dispatch/x-1')).toBe(true);
+    expect(await h.deleteBranch(r, 'dispatch/x-1', [])).toBe('deleted');
     expect(await h.branchStatus(r, 'dispatch/x-1')).toMatchObject({ exists: false });
     // merged and deleted: its page still shows what it changed
     expect((await h.branchDiff(r, 'dispatch/x-1', sha)).map((f) => [f.filename, f.status, f.additions])).toEqual([['b.txt', 'added', 1]]);
@@ -96,13 +96,14 @@ describe('hosted repos on the server', () => {
     expect(await h.branchDiff(r, 'ff', sha)).toEqual([]); // nothing marks where it started
     expect((await h.branchDiff(r, 'ff', sha, st.fork_sha)).map((f) => f.filename)).toEqual(['b.txt']);
 
-    await h.deleteBranch(r, 'ff');
+    await h.deleteBranch(r, 'ff', []);
     expect(await h.branchStatus(r, 'ff', sha)).toMatchObject({ exists: false, merged: true });
     git(w, 'checkout', '--quiet', '-b', 'dropped');
     commit(w, 'd.txt', 'never merged\n');
     git(w, 'push', '--quiet', 'origin', 'dropped');
     const dropped = git(h.dir(r), 'rev-parse', 'refs/heads/dropped');
-    await h.deleteBranch(r, 'dropped');
+    expect(await h.deleteBranch(r, 'dropped', [])).toBe('kept'); // not merged (DISP-318)
+    git(h.dir(r), 'branch', '-D', 'dropped');
     expect(await h.branchStatus(r, 'dropped', dropped)).toMatchObject({ exists: false, merged: false });
   });
 

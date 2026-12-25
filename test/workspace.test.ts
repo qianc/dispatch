@@ -144,7 +144,7 @@ describe('Workspaces (git)', () => {
     expect(refused.output).toContain('cannot sign commits for me/hc (commit.gpgsign is not true)');
     const res = await ws.mergeLocal(repo, 'feat', 'Merge #1', undefined, [], null, undefined, false, { squash: true });
     const bare = join(remoteRoot, 'me', 'hc.git');
-    expect(res).toMatchObject({ ok: true, merge_sha: git(bare, 'rev-parse', 'main') });
+    expect(res).toMatchObject({ ok: true, merge_sha: git(bare, 'rev-parse', 'main'), head_sha: git(bare, 'rev-parse', 'feat') });
     expect(git(bare, 'log', 'main', '--format=%s %p').split('\n')).toHaveLength(2);
     expect(git(bare, 'log', 'main', '-1', '--format=%s')).toBe('Merge #1');
   });

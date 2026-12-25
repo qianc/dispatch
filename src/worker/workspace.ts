@@ -11,7 +11,7 @@ import { checkQueue } from './checkQueue.ts';
 import type { GeneratorItem } from '../shared/generatorItems.ts';
 import { privatePatternsFile, redactPrivate } from '../shared/mergeMessage.ts';
 import { githubCredEnv } from '../shared/accounts.ts';
-import type { GithubCred, StartSpec } from '../shared/protocol.ts';
+import type { GithubCred, MergedHead, StartSpec } from '../shared/protocol.ts';
 import { repoFolder, type Repo } from '../shared/types.ts';
 import { maxVersion, VERSION_RE } from '../shared/release.ts';
 import { diffFiles, mergedRange } from '../shared/mergedRange.ts';
@@ -174,6 +174,8 @@ export interface MergeResult {
   moved?: boolean;
   /** the commit pushed to the default branch (a squash's, which a release finds the items by) */
   merge_sha?: string;
+  /** the branch's commit that was merged (DISP-318) */
+  head_sha?: string;
 }
 
 export interface Leftover {
@@ -729,7 +731,7 @@ export class Workspaces {
         const c = await run('git', ['commit', '-m', withoutPrivateWords(message)], tmp);
         if (c.code !== 0) return { dir, base, baseSha, headTree, failed: { ok: false, output: `Could not commit the squashed merge:\n${c.out}` } as MergeResult };
       }
-      return { dir, base, baseSha, headTree, failed: null };
+      return { dir, base, baseSha, headTree, failed: null, head };
     }, cred);
     const { dir, base, baseSha } = prep;
     let check: MergeResult['check'];
@@ -777,7 +779,7 @@ export class Workspaces {
           return { ok: false, output: why + push.out, check };
         }
         const merge_sha = (await run('git', ['rev-parse', 'HEAD'], tmp)).out;
-        return { ...(check ? { check } : reused === 'session' ? { check_reused: true } : reused === 'ci' ? { ci_reused: true } : {}), ok: true, merge_sha };
+        return { ...(check ? { check } : reused === 'session' ? { check_reused: true } : reused === 'ci' ? { ci_reused: true } : {}), ok: true, merge_sha, head_sha: prep.head };
       }, cred);
     } finally {
       await this.withRepo(repo, () => run('git', ['worktree', 'remove', '--force', tmp], dir));
@@ -878,10 +880,12 @@ export class Workspaces {
 
   /**
    * What a finished session left on disk, per repo: its worktree, its branch, and whether that
-   * branch is merged. Merged = in the default branch's history, or `mergedHint` (a PR merged on
-   * GitHub, which squash-merges leave out of the history).
+   * branch is merged. Merged = in the default branch's history, or in the head of a merged PR
+   * (`mergedHeads`: a squash merge leaves it out of the history). A reopened session's commits
+   * after that merge are not (DISP-318). `mergedHint`: from a server that sends no heads, the
+   * repos with a merged PR.
    */
-  async leftovers(sessionId: number, repos: Repo[], branch: string | null, mergedHint: number[] = []): Promise<Leftover[]> {
+  async leftovers(sessionId: number, repos: Repo[], branch: string | null, mergedHint: number[] = [], mergedHeads?: MergedHead[]): Promise<Leftover[]> {
     const out: Leftover[] = [];
     for (const repo of repos) {
       const wt = this.repoDir(sessionId, repo);
@@ -898,13 +902,37 @@ export class Workspaces {
       if (branch && existsSync(home)) {
         branchExists = (await run('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], home)).code === 0;
         if (branchExists) {
-          merged = mergedHint.includes(repo.id) || (await run('git', ['merge-base', '--is-ancestor', `refs/heads/${branch}`, base], home)).code === 0;
+          merged = mergedHeads
+            ? await this.allMerged(repo, branch, worktree ? wt : null, [base, ...mergedHeads.filter((h) => h.repo_id === repo.id).map((h) => h.sha)])
+            : mergedHint.includes(repo.id) || (await run('git', ['merge-base', '--is-ancestor', `refs/heads/${branch}`, base], home)).code === 0;
         }
       }
       const checked_out = branchExists ? await this.checkedOutElsewhere(home, branch!, wt) : null;
       out.push({ repo_id: repo.id, repo: repo.github_name, worktree, dirty, untracked, stale, branch: branchExists ? branch : null, merged, checked_out });
     }
     return out;
+  }
+
+  /**
+   * Whether everything a session committed is in one of `into` (a ref or a commit): its branch, the
+   * copy a separate clone has of it, and what its worktree is on (it may have started another
+   * branch). A commit that is not there counts as not merged.
+   */
+  private async allMerged(repo: Repo, branch: string, wt: string | null, into: string[]): Promise<boolean> {
+    const home = this.branchHome(repo);
+    const clone = this.cacheDir(repo);
+    const tips = [[home, `refs/heads/${branch}`], ...(clone !== home && existsSync(join(clone, '.git')) ? [[clone, `refs/heads/${branch}`]] : []), ...(wt ? [[wt, 'HEAD']] : [])];
+    // a GitHub clone is partial: git fetches a merged head it does not have yet, as the repo's account
+    return repoEnv.run(this.commandEnv(repo), async () => {
+      for (const [dir, ref] of tips) {
+        const tip = await run('git', ['rev-parse', '--verify', '--quiet', ref], dir);
+        if (tip.code !== 0 && dir === clone && clone !== home) continue; // it has no copy
+        let merged = false;
+        for (const x of into) merged ||= !x.startsWith('-') && (await run('git', ['merge-base', '--is-ancestor', tip.out, x], home)).code === 0;
+        if (!merged) return false;
+      }
+      return true;
+    });
   }
 
   /**
@@ -959,8 +987,8 @@ export class Workspaces {
    * Remove what a finished session left: its worktrees (a worktree with uncommitted changes only
    * when `force`), and its branch where it is merged (`deleteMerged`). Unmerged branches stay.
    */
-  async tidy(sessionId: number, repos: Repo[], branch: string | null, opts: { deleteMerged: boolean; force: boolean; mergedHint?: number[]; keepDir?: boolean }): Promise<TidyResult[]> {
-    const found = await this.leftovers(sessionId, repos, branch, opts.mergedHint);
+  async tidy(sessionId: number, repos: Repo[], branch: string | null, opts: { deleteMerged: boolean; force: boolean; mergedHint?: number[]; mergedHeads?: MergedHead[]; keepDir?: boolean }): Promise<TidyResult[]> {
+    const found = await this.leftovers(sessionId, repos, branch, opts.mergedHint, opts.mergedHeads);
     const out: TidyResult[] = [];
     for (const l of found) {
       const repo = repos.find((r) => r.id === l.repo_id)!;

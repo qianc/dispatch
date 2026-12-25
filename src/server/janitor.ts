@@ -8,6 +8,7 @@ import { expireOAuthClients } from './oauth.ts';
 import { orchestratorCheckouts, workerName } from './repos.ts';
 import type { Store } from './store.ts';
 import type { WorkerHub } from './workerHub.ts';
+import type { MergedHead } from '../shared/protocol.ts';
 import type { Leftover, TidyResult } from '../worker/workspace.ts';
 
 const DAY = 24 * 3600_000;
@@ -71,8 +72,10 @@ export class Janitor {
     if (s.kind === 'orchestrator') return orchestratorCheckouts(this.store, this.orchestrationOf?.(s)?.repos ?? [], s.worker_id);
     return s.project_id ? this.store.repos(s.project_id) : [];
   }
-  private mergedRepoIds(s: Session) {
-    return this.store.prs({ session_id: s.id }).filter((p) => p.state === 'merged').map((p) => p.repo_id);
+  /** What of a session is merged: per repo, up to its merged PRs' heads. A reopened one may have more (DISP-318). */
+  private mergedOf(s: Session): { merged_repo_ids: number[]; merged_heads: MergedHead[] } {
+    const merged = this.store.prs({ session_id: s.id }).filter((p) => p.state === 'merged');
+    return { merged_repo_ids: merged.map((p) => p.repo_id), merged_heads: merged.flatMap((p) => (p.head_sha ? [{ repo_id: p.repo_id, sha: p.head_sha }] : [])) };
   }
 
   /**
@@ -82,12 +85,14 @@ export class Janitor {
   async tidy(s: Session, opts: { deleteMerged: boolean; force: boolean }): Promise<TidyResult[]> {
     const repos = this.reposOf(s);
     if (!repos.length || !this.hub.isConnected(s.worker_id)) return [];
-    const merged = this.mergedRepoIds(s);
-    const results = await this.hub.cmd<TidyResult[]>(s.worker_id, { c: 'tidy', session_id: s.id, repos, branch: s.branch, merged_repo_ids: merged, delete_merged: opts.deleteMerged, force: opts.force }, 120_000);
+    const merged = this.mergedOf(s);
+    const results = await this.hub.cmd<TidyResult[]>(s.worker_id, { c: 'tidy', session_id: s.id, repos, branch: s.branch, ...merged, delete_merged: opts.deleteMerged, force: opts.force }, 120_000);
     if (opts.deleteMerged && s.branch) {
-      for (const repo of repos.filter((r) => !r.local_path && merged.includes(r.id))) {
-        const gone = await this.github.deleteRemoteBranch(repo, s.branch, s).catch(() => false);
-        if (gone) results.push({ repo: repo.github_name, worktree: 'none', branch: 'deleted on GitHub' });
+      for (const repo of repos.filter((r) => !r.local_path && merged.merged_repo_ids.includes(r.id))) {
+        const heads = merged.merged_heads.filter((h) => h.repo_id === repo.id).map((h) => h.sha);
+        const done = await this.github.deleteRemoteBranch(repo, s.branch, s, heads).catch(() => null);
+        if (done === 'deleted') results.push({ repo: repo.github_name, worktree: 'none', branch: 'deleted on GitHub' });
+        else if (done) results.push({ repo: repo.github_name, worktree: 'none', branch: `kept (it has commits ${repo.kind === 'hosted' ? 'in Dispatch' : 'on GitHub'} that are not merged)` });
       }
     }
     const said = results.flatMap((r) => [
@@ -152,7 +157,7 @@ export class Janitor {
       const repos = this.reposOf(s);
       if (!repos.length) continue;
       if (!this.hub.isConnected(s.worker_id)) continue;
-      const left = await this.hub.cmd<Leftover[]>(s.worker_id, { c: 'leftovers', session_id: s.id, repos, branch: s.branch, merged_repo_ids: this.mergedRepoIds(s) }, 60_000);
+      const left = await this.hub.cmd<Leftover[]>(s.worker_id, { c: 'leftovers', session_id: s.id, repos, branch: s.branch, ...this.mergedOf(s) }, 60_000);
       const removable = (l: Leftover) => l.worktree && (s.kind !== 'work' || !(l.dirty || (l.untracked && !(l.branch && l.merged))));
       const worktrees = left.filter(removable).length;
       const branches = left.filter((l) => l.branch && l.merged && !l.checked_out).length;
