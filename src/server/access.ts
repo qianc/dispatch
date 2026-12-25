@@ -171,6 +171,9 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'PUT /api/settings/default-worker': 'user',
   'GET /api/settings/orchestrator': 'user',
   'PUT /api/settings/orchestrator': 'user',
+  // the model of your own Assistant chat (DISP-315)
+  'GET /api/assistant/model': 'user',
+  'PUT /api/assistant/model': 'user',
   // the server's default model (DISP-117): everyone sees it, the install owner sets it
   'GET /api/settings/model': 'user',
   'PUT /api/settings/model': 'admin',
