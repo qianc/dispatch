@@ -71,6 +71,20 @@ function refreshPlans(qc: QueryClient, about: (p: Plan) => boolean) {
   for (const id of new Set(cached.map((p) => p.session_id))) qc.invalidateQueries({ queryKey: ['session', id] });
 }
 
+/** Reads that a change overtook. */
+const overtaken = new WeakSet<Promise<unknown>>();
+/**
+ * Something changed while this query reads: its answer can be older than that, and it is put over what
+ * the change put there. So read again after it (DISP-317).
+ */
+function readAgain(qc: QueryClient, queryKey: unknown[]) {
+  const q = qc.getQueryCache().find({ queryKey, exact: true });
+  if (!q?.promise || q.state.fetchStatus !== 'fetching' || overtaken.has(q.promise)) return;
+  overtaken.add(q.promise);
+  // a read that failed or was given up is tried again, or shown, as always
+  q.promise.then(() => qc.invalidateQueries({ queryKey, exact: true }), () => undefined);
+}
+
 /** False until the stream has delivered an event; queries poll while it is false (see main.tsx). */
 export let liveHealthy = false;
 
@@ -197,6 +211,7 @@ export function apply(qc: QueryClient, e: LiveEvent) {
       const same = shapes.get(e.session.id) === shape;
       shapes.set(e.session.id, shape);
       if (same) return patchSessionLists(qc, e.session);
+      readAgain(qc, ['session', e.session.id]);
       qc.invalidateQueries({ queryKey: ['sessions'] });
       qc.invalidateQueries({ queryKey: ['manual-tests'] });
       qc.invalidateQueries({ queryKey: ['session-tests', e.session.id] });
@@ -210,6 +225,7 @@ export function apply(qc: QueryClient, e: LiveEvent) {
       return;
     }
     case 'input':
+      readAgain(qc, ['session', e.input.session_id]);
       qc.setQueryData<SessionDetail>(['session', e.input.session_id], (d) =>
         d ? { ...d, inputs: [...d.inputs.filter((i) => i.id !== e.input.id), e.input].sort((a, b) => a.id - b.id) } : d,
       );
@@ -276,6 +292,7 @@ export function apply(qc: QueryClient, e: LiveEvent) {
       qc.invalidateQueries({ queryKey: ['inbox'] });
       return;
     case 'plan':
+      readAgain(qc, ['plan', e.plan_id]);
       refreshPlans(qc, (p) => p.id === e.plan_id);
       // a plan the list does not have yet
       qc.invalidateQueries({ queryKey: ['plans'] });

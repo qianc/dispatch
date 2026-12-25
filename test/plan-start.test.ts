@@ -138,6 +138,17 @@ describe('Create and start', () => {
     expect(statuses()[0]).toBe('running');
   });
 
+  it('starts also when the worker is not back yet after that restart: the orchestration waits for it', async () => {
+    await setup({ start: true, mergeable: null });
+    s.ctx.github.onPrChange = null;
+    for (const repo of ['aa', 'bb']) await p.onGitHub('merge', repo);
+    await p.w.close();
+    await expect.poll(() => s.ctx.hub.isConnected(s.ctx.store.session(p.id)!.worker_id!)).toBe(false);
+    s.ctx.phases.resume();
+    expect([orchestrations().length, statuses()[0], phase(1).start_note]).toEqual([1, 'running', null]);
+    expect(orchestrations()[0].status).toBe('queued');
+  });
+
   it('starts at once when no document waits for a merge', async () => {
     s = await startServer();
     p = await planWorld(s);
