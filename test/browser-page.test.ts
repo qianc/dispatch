@@ -195,18 +195,21 @@ describe.skipIf(!exe)('the check before a page is published', () => {
     expect(await check(`<style>h1 { color: red }</style><h1>Hi</h1><img src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="><button onclick="this.textContent = 'x'">Go</button><script>document.querySelector('button').click()</script>`)).toEqual([]);
   });
 
-  it('names what breaks once it is sealed off', async () => {
-    expect((await check('<script>go()</script>')).join('\n')).toMatch(/go is not defined/);
-    expect((await check('<script>console.error("no data")</script>')).join('\n')).toMatch(/no data/);
-    expect((await check('<script>localStorage.setItem("a", 1)</script>')).join('\n')).toMatch(/localStorage/);
-    expect((await check('<img src="https://pics.example.com/a.png">')).join('\n')).toMatch(/pics\.example\.com/);
-    expect((await check('<script>fetch("/api/items")</script>')).join('\n')).toMatch(/Content Security Policy|Failed to fetch/);
-    expect((await check('<iframe srcdoc="x"></iframe>')).join('\n')).toMatch(/cannot hold another frame/);
-    expect((await check('<div><template shadowrootmode="open">x</template></div>')).join('\n')).toMatch(/cannot declare a shadow root.*attachShadow/);
-    expect((await check('<script>document.write("<p>x</p>")</script>')).join('\n')).toMatch(/document\.write is not a function/);
-    expect((await check('<script>document.open(); document.writeln("<p>x</p>")</script>')).join('\n')).toMatch(/document\.writeln is not a function/);
-    expect((await check('<script>new RTCPeerConnection()</script>')).join('\n')).toMatch(/RTCPeerConnection is not defined/);
-    expect((await check('<script>location = "https://www.example.com/"</script>')).join('\n')).toMatch(/www\.example\.com/);
+  // a browser and a time limit for each: together they are too slow on a busy machine
+  it.each([
+    ['<script>go()</script>', /go is not defined/],
+    ['<script>console.error("no data")</script>', /no data/],
+    ['<script>localStorage.setItem("a", 1)</script>', /localStorage/],
+    ['<img src="https://pics.example.com/a.png">', /pics\.example\.com/],
+    ['<script>fetch("/api/items")</script>', /Content Security Policy|Failed to fetch/],
+    ['<iframe srcdoc="x"></iframe>', /cannot hold another frame/],
+    ['<div><template shadowrootmode="open">x</template></div>', /cannot declare a shadow root.*attachShadow/],
+    ['<script>document.write("<p>x</p>")</script>', /document\.write is not a function/],
+    ['<script>document.open(); document.writeln("<p>x</p>")</script>', /document\.writeln is not a function/],
+    ['<script>new RTCPeerConnection()</script>', /RTCPeerConnection is not defined/],
+    ['<script>location = "https://www.example.com/"</script>', /www\.example\.com/],
+  ])('names what breaks once it is sealed off: %s', async (body, error) => {
+    expect((await check(body)).join('\n')).toMatch(error);
   });
 
   it('lets a page set HTML, use shadow roots and add scripts', async () => {
