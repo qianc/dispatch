@@ -166,7 +166,7 @@ describe('comments on pages', () => {
 
   it('cuts what a page says about itself', async () => {
     const { data } = await add('x', { selector: `#a${'b'.repeat(900)}`, text: `button "one\n\ntwo‮${'x'.repeat(400)}`, view: `a\r\nb${'c'.repeat(300)}`, x: -3, y: 7, width: 1e9, extra: 'no' });
-    expect(data.pin).toEqual({ selector: `#a${'b'.repeat(498)}`, text: expect.stringMatching(/^button "one two x+$/), view: expect.stringMatching(/^a bc+$/), x: 0, y: 1, width: 10_000 });
+    expect(data.pin).toEqual({ selector: `#a${'b'.repeat(198)}`, text: expect.stringMatching(/^button "one two x+$/), view: expect.stringMatching(/^a bc+$/), x: 0, y: 1, width: 10_000 });
     expect([data.pin.text.length, data.pin.view.length]).toEqual([200, 100]);
     expect((await add('x', { ...PIN, x: 'left' })).status).toBe(400);
     expect((await add('x'.repeat(4001))).status).toBe(400);
