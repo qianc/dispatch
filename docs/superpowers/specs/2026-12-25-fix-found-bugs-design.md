@@ -23,13 +23,20 @@ the fix in the batch.
 4. **Otherwise leave it filed**, and say in the last message which limit it hit.
 
 This is for bugs. An improvement it thinks of is filed, not built (my call: otherwise batches grow
-without end). The batch's own items come first.
+without end). The batch's own items come first. When they need no change to the repos, or the batch's
+instructions limit what it may change, the session only files the bug.
 
 ## Rules the server keeps
 `add_to_batch` gets `found: true` for an item the session adds by itself. For those the server refuses:
 - an item on hold: only the owner takes it off;
-- an item in another live session, or in an unfinished step of an orchestration's plan;
-- a done or canceled item: a bug that came back is a new item that names the old one.
+- a done or canceled item: a bug that came back is a new item that names the old one;
+- an item the owner left out on the proposal card, also after later messages;
+- an item in review, or being worked on elsewhere: in another live session, or by hand;
+- an item in an unfinished step of an orchestration's plan, or in a plan change that waits for the
+  owner.
+
+The first two hold for items of its own batch too. The checks depend on the session saying that it
+found the item (`found: true`); the prompt and the tool tell it to.
 
 The refusal says why, and the session leaves the item filed. Items the owner asks for in the chat
 work as today.

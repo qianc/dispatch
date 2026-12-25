@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { dispatchMcp } from '../src/worker/mcp.ts';
 import { releasePrompt, workPrompt } from '../src/worker/prompts.ts';
 import { DEFAULT_RUN_OPTIONS } from '../src/shared/types.ts';
 
@@ -17,12 +18,17 @@ describe('bugs a session finds (DISP-313)', () => {
   it('a work session tracks a bug it finds, then fixes a small one', () => {
     const text = workPrompt(work);
     expect(text).not.toContain('instead of fixing it');
-    for (const part of ['`list_items`, also with status hold and in_review', '`add_comment`', '`create_item`', '`found: true`', '"Also fixed"', 'do not build it', 'that instruction wins']) expect(text).toContain(part);
+    for (const part of ['`list_items`, also with status hold and in_review', '`add_comment`', '`create_item`', '`found: true`', '"Also fixed"', 'do not build it', 'limit what you may change', 'they win: file the bug only', 'need no change to the repos, only file the bug']) expect(text).toContain(part);
   });
 
   it('keeps the rule on correcting item text', () => {
     expect(workPrompt({ ...work, agents_edit_items: true })).toContain('correct it with `update_item`');
     expect(workPrompt(work)).not.toContain('correct it with `update_item`');
+  });
+
+  it('its add_to_batch tool can say that the session found the bug', () => {
+    const server = dispatchMcp('work', async () => null) as unknown as { instance: { _registeredTools: Record<string, { inputSchema: { shape: Record<string, unknown> } }> } };
+    expect(Object.keys(server.instance._registeredTools.add_to_batch.inputSchema.shape)).toEqual(['keys', 'found']);
   });
 
   it('a release still files instead of fixing', () => {

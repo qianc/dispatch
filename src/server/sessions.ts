@@ -21,6 +21,7 @@ import {
   DEFAULT_RUN_OPTIONS,
   orchestratorModel,
   type OrchestratorModel,
+  type OrchestrationStep,
   type Project,
   type ProposedItem,
   type PullRequest,
@@ -1589,16 +1590,17 @@ export class Sessions {
         const keys = Array.isArray(p.keys) ? [...new Set((p.keys as unknown[]).map((k) => String(k).toUpperCase()))] : [];
         if (!keys.length) throw new Error('Give the item keys, e.g. ["HC-3"]');
         const items = keys.map(byKey);
+        // true: the agent takes these by itself, for bugs it found (DISP-313)
+        const found = p.found === true;
         // an item the owner unticked on the card stays out until the owner asks for it in a message
         const events = this.store.events(s.id);
         const mark = events.findLast((e) => e.body.kind === 'system' && e.body.text.startsWith(LEFT_OUT));
-        if (mark?.body.kind === 'system' && !events.some((e) => e.body.kind === 'user' && e.seq > mark.seq)) {
+        if (mark?.body.kind === 'system' && (found || !events.some((e) => e.body.kind === 'user' && e.seq > mark.seq))) {
           const out = mark.body.text.slice(LEFT_OUT.length).split(', ');
-          const refused = items.filter((i) => out.includes(i.key)).map((i) => i.key).join(', ');
+          const refused = items.filter((i) => out.includes(i.key) && !s.item_ids.includes(i.id)).map((i) => i.key).join(', ');
           if (refused) throw new Error(`The owner left ${refused} out of this batch on the proposal card. Do not work on it; ask the owner if you think it is needed.`);
         }
-        // the agent takes these by itself (DISP-313): all of them or none
-        const found = p.found === true;
+        // all of them or none
         const blocked = found ? items.map((i) => this.foundBlock(s, i)).filter((x) => x !== null) : [];
         if (blocked.length) throw new Error(blocked.join(' '));
         this.store.addSessionItems(s.id, items.map((i) => i.id));
@@ -1672,15 +1674,22 @@ export class Sessions {
 
   /** Why a session may not take an item for a bug it found by itself (DISP-313); null: it may. */
   private foundBlock(s: Session, it: Item): string | null {
-    if (s.item_ids.includes(it.id)) return null;
     const leave = 'Leave it filed and name it in your last message.';
     if (it.status === 'hold') return `${it.key} is on hold: only the owner takes it off. ${leave}`;
     if (it.status === 'done' || it.status === 'canceled') return `${it.key} is ${it.status}: file a new item that names it.`;
+    if (s.item_ids.includes(it.id)) return null;
+    if (it.status === 'in_review') return `${it.key} is in review: its fix waits for a merge. ${leave}`;
     const other = this.store.sessionsForItem(it.id, 'work').find((x) => x.id !== s.id && !FINAL_STATUSES.includes(x.status));
     if (other) return `${it.key} is in session #${other.id}, which is not finished. ${leave}`;
+    // no session holds it: the owner works on it by hand
+    if (it.status === 'in_progress') return `${it.key} is being worked on elsewhere. ${leave}`;
     for (const o of this.store.liveOrchestrations()) {
-      const step = o.steps.find((x) => x.item_ids.includes(it.id) && x.state !== 'done' && x.state !== 'skipped' && x.child_session_id !== s.id);
+      const open = (x: OrchestrationStep) => x.state !== 'done' && x.state !== 'skipped' && x.child_session_id !== s.id;
+      const step = o.steps.find((x) => x.item_ids.includes(it.id) && open(x));
       if (step) return `${it.key} is planned in step ${step.position} ("${step.title}") of orchestration #${o.session_id}. ${leave}`;
+      // a change of the plan that waits for the owner: its new steps, and items it adds to open ones
+      const proposed = o.proposal?.steps.find((x) => x.item_keys.some((k) => k.toUpperCase() === it.key) && (x.id === undefined || o.steps.some((y) => y.id === x.id && open(y))));
+      if (proposed) return `${it.key} is planned in the proposed step "${proposed.title}" of orchestration #${o.session_id}. ${leave}`;
     }
     return null;
   }

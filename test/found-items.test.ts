@@ -48,6 +48,32 @@ describe('add_to_batch with found items', () => {
     await expect(add(work.id, [canceled.key], true)).rejects.toThrow(`${canceled.key} is canceled: file a new item that names it.`);
   });
 
+  it('checks an item of its own batch too: held or closed since, it stays that way', async () => {
+    await add(work.id, [bug.key], true);
+    await s.call('PATCH', `/items/${bug.id}`, { status: 'hold' });
+    await expect(add(work.id, [bug.key], true)).rejects.toThrow(`${bug.key} is on hold`);
+    expect(s.ctx.store.item(bug.id)!.status).toBe('hold');
+    await s.call('PATCH', `/items/${bug.id}`, { status: 'done' });
+    await expect(add(work.id, [bug.key], true)).rejects.toThrow(`${bug.key} is done: file a new item that names it.`);
+  });
+
+  it('refuses an item in review or in progress outside its batch', async () => {
+    const review = await item('Fixed, not merged', 'in_review');
+    const byHand = await item('Worked on by hand', 'in_progress');
+    await expect(add(work.id, [review.key], true)).rejects.toThrow(`${review.key} is in review: its fix waits for a merge. Leave it filed`);
+    await expect(add(work.id, [byHand.key], true)).rejects.toThrow(`${byHand.key} is being worked on elsewhere. Leave it filed`);
+  });
+
+  it('refuses an item the owner left out on the card, also after a message about something else', async () => {
+    s.ctx.store.addEvent(work.id, { kind: 'system', text: `Left out by the owner on the proposal card: ${bug.key}` });
+    s.ctx.store.addEvent(work.id, { kind: 'user', text: 'use the blue one' });
+    await expect(add(work.id, [bug.key], true)).rejects.toThrow(`The owner left ${bug.key} out of this batch`);
+    // the owner asked for it: then it is in the batch, and naming it again is fine
+    await add(work.id, [bug.key]);
+    await add(work.id, [bug.key], true);
+    expect(s.ctx.store.session(work.id)!.item_ids).toContain(bug.id);
+  });
+
   it('refuses an item of another open session, and takes it once that session ended', async () => {
     const taken = await item('Taken', 'todo');
     const other = await batch(taken);
@@ -84,10 +110,26 @@ describe('add_to_batch with items an orchestration plans', () => {
     const p = await t.approved();
     const child = await t.startStep(p.id, p.first.id);
     t.store.removeSessionItem(child, p.a.id);
+    t.store.updateItem(p.a.id, { status: 'todo' });
     await t.rpc(child, 'add_to_batch', { keys: [p.a.key], found: true });
     expect(t.store.session(child)!.item_ids).toContain(p.a.id);
     t.store.updateStep(p.third.id, { state: 'skipped' });
     await t.rpc(child, 'add_to_batch', { keys: [p.d.key], found: true });
     expect(t.store.session(child)!.item_ids).toContain(p.d.id);
+  });
+
+  it('refuses an item of a step that waits for the owner in a proposed plan change', async () => {
+    const p = await t.approved();
+    const child = await t.startStep(p.id, p.first.id);
+    const extra = await t.item('AA', 'Token expiry');
+    const keep = (x: { id: number; title: string; project_key: string }, item_keys: string[], after: number[] = []) => ({ id: x.id, title: x.title, project_key: x.project_key, prompt: '', item_keys, after });
+    await t.rpc(p.id, 'set_plan', { plan_md: '', steps: [
+      keep(p.first, [p.a.key]), keep(p.second, [p.b.key], [1]), keep(p.third, [p.d.key]),
+      { title: 'Expiry', project_key: 'AA', prompt: '', item_keys: [extra.key] },
+    ] });
+    expect(t.s.ctx.orchestrator.view(p.id).proposal).not.toBeNull();
+    await expect(t.rpc(child, 'add_to_batch', { keys: [extra.key], found: true })).rejects.toThrow(`${extra.key} is planned in the proposed step "Expiry" of orchestration #${p.id}.`);
+    // its own step is in the proposal too
+    await t.rpc(child, 'add_to_batch', { keys: [p.a.key], found: true });
   });
 });
