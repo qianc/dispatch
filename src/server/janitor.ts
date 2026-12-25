@@ -110,7 +110,11 @@ export class Janitor {
     // kept, so a server that stops meanwhile does not tidy on a closed database
     const timer = setTimeout(() => {
       this.closing.delete(timer);
-      void Promise.resolve().then(() => this.tidy(this.store.session(s.id) ?? s, opts)).catch((e) => console.warn('tidy failed:', (e as Error).message));
+      void Promise.resolve().then(async () => {
+        const now = this.store.session(s.id) ?? s;
+        // reopened meanwhile (a failed manual test): it works in that checkout, and its next end tidies it
+        if (FINAL_STATUSES.includes(now.status)) await this.tidy(now, opts);
+      }).catch((e) => console.warn('tidy failed:', (e as Error).message));
     }, this.closeDelayMs);
     this.closing.add(timer);
   }

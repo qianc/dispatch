@@ -39,7 +39,8 @@ describe('a reopened session after its merge and cleanup', () => {
     await s.app.close();
   });
 
-  const startsFromTheMerge = async (from: 'repo' | 'clone', key: string) => {
+  /** a session whose first turn's work is merged, and its test */
+  const mergedSession = async (from: 'repo' | 'clone', key: string) => {
     const dir = join(root, key.toLowerCase());
     execFileSync('git', ['init', '-b', 'main', dir]);
     writeFileSync(join(dir, 'a.txt'), 'one\n');
@@ -82,9 +83,14 @@ describe('a reopened session after its merge and cleanup', () => {
     expect(review).toMatchObject({ state: 'open', head_ref: branch });
     expect((await s.call('POST', `/prs/${review.id}/merge`, { how: 'local' })).data).toMatchObject({ ok: true, pr: { state: 'merged' } });
     const t = (await s.call<ManualTest>('POST', `/sessions/${made.id}/manual-tests`, { quote: 'Look at b' })).data;
-    expect((await s.call('POST', `/sessions/${made.id}/finalize`)).status).toBe(200);
+    return { id: made.id, dir, branch, wt, t, turn, work };
+  };
+
+  const startsFromTheMerge = async (from: 'repo' | 'clone', key: string) => {
+    const { id, dir, branch, wt, t, turn, work } = await mergedSession(from, key);
+    expect((await s.call('POST', `/sessions/${id}/finalize`)).status).toBe(200);
     await waitFor(() => !existsSync(wt) && !git(dir, 'branch', '--list', branch), 'the cleanup');
-    await waitFor(() => s.ctx.store.events(made.id).some((e) => e.body.kind === 'system' && e.body.text.startsWith('Cleaned up.')), 'the cleanup note');
+    await waitFor(() => s.ctx.store.events(id).some((e) => e.body.kind === 'system' && e.body.text.startsWith('Cleaned up.')), 'the cleanup note');
     // others merged since
     writeFileSync(join(dir, 'later.txt'), 'x\n');
     git(dir, 'add', '.');
@@ -95,10 +101,24 @@ describe('a reopened session after its merge and cleanup', () => {
     expect(git(wt, 'rev-parse', 'HEAD')).toBe(git(dir, 'rev-parse', 'main'));
     expect(existsSync(join(wt, 'b.txt'))).toBe(true);
     // nothing new yet: still merged, so it may move to Finalize again
-    expect((await s.call('GET', `/sessions/${made.id}/manual-tests`)).data.can_move).toBe(true);
+    expect((await s.call('GET', `/sessions/${id}/manual-tests`)).data.can_move).toBe(true);
     expect(await work('c.txt')).toMatchObject({ state: 'open', head_ref: branch, head_sha: git(wt, 'rev-parse', 'HEAD') });
-    expect((await s.call('GET', `/sessions/${made.id}/manual-tests`)).data.can_move).toBe(false);
+    expect((await s.call('GET', `/sessions/${id}/manual-tests`)).data.can_move).toBe(false);
   };
+
+  it('keeps its checkout when it is reopened before the cleanup', async () => {
+    const { id, wt, t, turn } = await mergedSession('repo', 'RCE');
+    s.ctx.janitor.closeDelayMs = 1000;
+    try {
+      expect((await s.call('POST', `/sessions/${id}/finalize`)).status).toBe(200);
+      await turn(() => s.call('POST', `/manual-tests/${t.id}/fail`, { how: 'reopen', saw: 'b is empty [fake:env]' }));
+      expect(existsSync(wt)).toBe(true);
+      await new Promise((done) => setTimeout(done, 1500));
+      expect(existsSync(wt)).toBe(true);
+    } finally {
+      s.ctx.janitor.closeDelayMs = 0;
+    }
+  }, 60_000);
 
   it('starts from the merge, and its next commit is up for review', () => startsFromTheMerge('repo', 'OWN'), 60_000);
 
