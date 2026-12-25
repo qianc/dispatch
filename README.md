@@ -386,6 +386,7 @@ file: `NAME_FILE=/run/secrets/name` (swarm and Kubernetes secrets).
 | `AGENT_OPTIONAL_PLUGINS` | | Plugins a batch turns on with a checkbox on its run options card, as a JSON list: `[{"name":"ponytail","plugin":"ponytail@ponytail","env":{"PONYTAIL_DEFAULT_MODE":"full"},"off_env":{"PONYTAIL_DEFAULT_MODE":"off"}}]`. `plugin` takes the same forms as in `AGENT_PLUGIN_DIRS`. `env` is set for a batch with the tick, `off_env` for every other session. Planners, orchestrators and chats never get the plugin. When `AGENT_SETTING_SOURCES` includes `user`, a session without the tick also has the plugin switched off in `enabledPlugins`. The card shows a checkbox only for the plugins of the batch's worker. |
 | `AGENT_SKILLS` | | Skill folders work sessions may load, separated by `:`. For skills in `~/.claude/skills` when `AGENT_SETTING_SOURCES` leaves out `user`. |
 | `AGENT_EXTRA_PATH`, `WINDOWS_PATH` | | Tool folders for agents; under WSL the Windows PATH is added unless `WINDOWS_PATH=off`. |
+| `BROWSER_PATH` | (searched) | The Chrome or Chromium that planning sessions look at screens and pages with. Without it: `google-chrome`, `chromium` or `chromium-browser` on the PATH, then the newest Chromium that Playwright downloaded in `~/.cache/ms-playwright`. See [Tools for agents](#tools-for-agents). |
 | `IDLE_CLOSE_MINUTES` | `10` | Close an idle Claude process after this long (it resumes on the next message). |
 | `RUNNER` | `claude` | `fake`: a scripted agent, to try the app without Claude. |
 | `UPDATE_BRANCH`, `UPDATE_GITHUB_ACCOUNT` | `main`, the first GitHub account | The release branch of Dispatch's own repo, and the account that fetches it: for the worker's own update, and for the check and the `DISPATCH_UPDATE_BRANCH` of a server update it runs. Set `UPDATE_BRANCH` to the same branch as on the server. `UPDATE_INSTALL_COMMAND`, `UPDATE_READY_SECONDS` and `UPDATE_SETTLE_SECONDS` work as for the server. See [Updates](#updates). |
@@ -850,6 +851,13 @@ Agents use the tools on the worker's PATH. Put extra tool folders first with `AG
 a Windows terminal does, so agents can run `powershell.exe` (and through it PowerPoint) and other
 Windows tools; a worker started by systemd does not get that PATH otherwise. `WINDOWS_PATH=off`
 turns it off. The worker logs what it added when it starts.
+
+Planning sessions need Chrome or Chromium on the worker: they look at your screens with it, and
+check every page they make. Dispatch does not install a browser. A worker that has none, or that
+runs an older version of Dispatch, is not offered for planning sessions; every other session runs
+there as before. The Docker worker image has no browser: add `chromium` to the `apt-get install` line of
+`docker/Dockerfile.worker` if you want planning sessions there. Point `BROWSER_PATH` at a browser
+that the worker does not find by itself, and restart the worker after you install one.
 
 ## Phone and push notifications
 

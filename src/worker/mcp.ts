@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { readFile as readBytes, readdir, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
+import { findBrowser, look } from './browser.ts';
 import { MAX_IMAGE_BYTES, sniffImage } from '../shared/chatImages.ts';
 import { groupCounts, parseSections } from '../shared/markdownSections.ts';
 import type { RpcMethod } from '../shared/protocol.ts';
@@ -496,6 +497,49 @@ function orchestratorTools(rpc: Rpc, editItems: boolean): SdkMcpToolDefinition<a
   ];
 }
 
+const withBrowserHere = () => {
+  const exe = findBrowser(process.env);
+  if (!exe) throw new Error('This worker has no Chrome or Chromium any more. Tell the owner: install one there, or set BROWSER_PATH.');
+  return exe;
+};
+
+/** A planning session (DISP-317): it reads the trackers of its projects, and looks at screens. `dir`: its folder. */
+export function planTools(rpc: Rpc, dir: string): SdkMcpToolDefinition<any>[] {
+  return [
+    tool('list_projects', 'The projects of this plan, with repos and scales.', {}, call(rpc, 'list_projects')),
+    tool('list_items', 'List open tracker items of a project of this plan (key, title, type, status, importance, effort).', {
+      project_key: z.string().describe('Project key, e.g. HC'),
+      status: z.array(z.string()).optional().describe('Filter by status; default: all open statuses (not hold, done or canceled)'),
+      type: z.enum(['backlog', 'bug']).optional(),
+    }, call(rpc, 'list_items')),
+    tool('get_item', 'Read one item with its description, comments, source and image list.', { key: z.string().describe('Item key with its project, e.g. HC-42') }, call(rpc, 'get_item')),
+    viewImage(rpc),
+    tool('look', 'Open a screen in a browser and look at it: screenshots at phone and desktop width, and the errors on the page. For an app you started on this machine, or an HTML file in your folder. It opens a new page each time.', {
+      target: z.string().describe('An http address on this machine, e.g. http://localhost:5173/items, or the path of a file from the session folder, e.g. _plan/mockup.html'),
+      widths: z.array(z.enum(['phone', 'desktop'])).optional().describe('Default: both'),
+      steps: z.array(z.object({
+        do: z.enum(['click', 'type', 'press', 'wait']),
+        selector: z.string().optional().describe('A CSS selector, or a Playwright one such as text=Continue'),
+        text: z.string().optional().describe('type: the text. press: the key, e.g. Enter'),
+        ms: z.number().int().min(0).max(10_000).optional().describe('wait without a selector: how long'),
+      })).max(30).optional().describe('What to do before the screenshot, in order'),
+      api: z.string().optional().describe("A JSON file in your folder that answers the app's API calls with made-up data: [{ \"url\": \"**/api/items\", \"method\": \"GET\", \"status\": 200, \"json\": [] }]. The first entry that fits answers; other calls go to the app's server"),
+    }, async (p) => {
+      try {
+        const { shots, errors } = await look(withBrowserHere(), dir, p);
+        return {
+          content: [
+            ...shots.flatMap((s) => [{ type: 'text' as const, text: `At ${s.width} width:` }, { type: 'image' as const, data: s.jpeg.toString('base64'), mimeType: 'image/jpeg' }]),
+            { type: 'text' as const, text: errors.length ? `Errors on the page:\n${errors.map((e) => `- ${e}`).join('\n')}` : 'No errors on the page.' },
+          ],
+        };
+      } catch (e) {
+        return fail(e);
+      }
+    }),
+  ];
+}
+
 const noFiles = async () => {
   throw new Error('File reading is not available here');
 };
@@ -513,6 +557,7 @@ export function dispatchMcp(kind: SessionKind, rpc: Rpc, readFile: (path: string
   const crossTools = cross && !scheduled && (kind === 'planner' || kind === 'discuss') ? crossProjectTools(rpc, cross.ownKey, cross.ask) : [];
   if (kind === 'assistant') return createSdkMcpServer({ name: 'dispatch', version: '1.0.0', tools: assistantTools(rpc, readFile, list, cwd, cross?.ask) });
   if (kind === 'orchestrator') return createSdkMcpServer({ name: 'dispatch', version: '1.0.0', tools: orchestratorTools(rpc, editItems) });
+  if (kind === 'plan') return createSdkMcpServer({ name: 'dispatch', version: '1.0.0', tools: planTools(rpc, cwd!) });
   if (kind === 'discuss') {
     return createSdkMcpServer({
       name: 'dispatch',
