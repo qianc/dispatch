@@ -422,6 +422,8 @@ export class Workspaces {
         } else if (await has(`refs/heads/${spec.branch}`)) {
           // reopened session: keep local (maybe unpushed) commits
           await git(['worktree', 'add', wt, spec.branch], owner);
+          // all of them merged: go on from the newest default branch (DISP-316)
+          await run('git', ['merge', '--ff-only', '--quiet', base], wt);
         } else if (!attached && (await has(`refs/remotes/origin/${spec.branch}`))) {
           await git(['worktree', 'add', '-b', spec.branch, wt, `origin/${spec.branch}`], owner);
         } else {
@@ -941,6 +943,19 @@ export class Workspaces {
   }
 
   /**
+   * A local repo with a separate clone: the clone has its own copy of a branch deleted in the owner's
+   * repo, and a reopened session would go on from it (DISP-316). It stays while it has commits that
+   * the deleted branch, last at `tip`, did not have.
+   */
+  private async dropCloneBranch(repo: Repo, branch: string, tip: string) {
+    const clone = this.cacheDir(repo);
+    if (!repo.local_path || !existsSync(join(clone, '.git'))) return;
+    const own = await run('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], clone);
+    if (own.code !== 0) return;
+    if ((await run('git', ['merge-base', '--is-ancestor', own.out.trim(), tip], repo.local_path)).code === 0) await run('git', ['branch', '-D', branch], clone);
+  }
+
+  /**
    * Remove what a finished session left: its worktrees (a worktree with uncommitted changes only
    * when `force`), and its branch where it is merged (`deleteMerged`). Unmerged branches stay.
    */
@@ -968,8 +983,11 @@ export class Workspaces {
         if (l.branch && l.checked_out) r.branch = `kept (checked out in ${l.checked_out})`;
         else if (l.branch && l.merged && opts.deleteMerged && r.worktree !== 'kept (uncommitted changes)') {
           // -D: a squash-merged branch is merged (its PR says so) but not in the history
-          const res = await run('git', ['branch', '-D', l.branch], this.branchHome(repo));
+          const home = this.branchHome(repo);
+          const tip = (await run('git', ['rev-parse', `refs/heads/${l.branch}`], home)).out.trim();
+          const res = await run('git', ['branch', '-D', l.branch], home);
           r.branch = res.code === 0 ? 'deleted' : `kept (${res.out.split('\n')[0]})`;
+          if (res.code === 0) await this.dropCloneBranch(repo, l.branch, tip);
         } else if (l.branch && !l.merged) r.branch = 'kept (not merged)';
       });
       out.push(r);

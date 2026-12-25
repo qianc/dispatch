@@ -102,7 +102,5 @@ describe('a reopened session after its merge and cleanup', () => {
 
   it('starts from the merge, and its next commit is up for review', () => startsFromTheMerge('repo', 'OWN'), 60_000);
 
-  // known fault: Workspaces.tidy deletes the branch in the owner's repo only, and the worker's clone
-  // keeps its own, which prepare() checks out again: the old commits, without the merge
-  it.fails('so does one of a local repo with a separate clone', () => startsFromTheMerge('clone', 'CLN'), 60_000);
+  it('so does one of a local repo with a separate clone (DISP-316)', () => startsFromTheMerge('clone', 'CLN'), 60_000);
 });
