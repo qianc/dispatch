@@ -75,6 +75,24 @@ describe('the server default model', () => {
     await s.call('POST', '/assistant/new');
   });
 
+  it("each person reads and changes the model of their own Assistant chat, not another's (DISP-315)", async () => {
+    const m = await startMultiUser();
+    try {
+      const model = async (who: string) => (await m.call('GET', '/assistant/model', undefined, as(who))).data;
+      await m.call('PUT', '/assistant/model', { model: 'opus' }, as('alice'));
+      // bob does not own the install
+      expect(await model('bob')).toEqual({ model: 'default' });
+      expect(await m.call('PUT', '/assistant/model', { model: 'fable' }, as('bob'))).toMatchObject({ status: 200, data: { model: 'fable' } });
+      expect(await model('bob')).toEqual({ model: 'fable' });
+      expect(await model('alice')).toEqual({ model: 'opus' });
+      // a name in the body is not whose model it is
+      await m.call('PUT', '/assistant/model', { model: 'sonnet', user: 'alice' }, as('bob'));
+      expect(await model('alice')).toEqual({ model: 'opus' });
+    } finally {
+      await m.app.close();
+    }
+  });
+
   it("Fable runs as Fable (DISP-297); a Haiku saved before Fable took its place starts on the server's model", async () => {
     expect(specOf((await batch({ model: 'fable' })).id).options).toMatchObject({ model: 'fable' });
     expect(specOf((await batch({ model: 'haiku' } as unknown as Partial<RunOptions>)).id).options).toMatchObject({ model: 'opus' });
