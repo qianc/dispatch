@@ -1,6 +1,6 @@
 // DISP-317: starting a planning session: its projects, its checkouts, its worker and what it may read.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { OWNER, startMultiUser, startServer, as } from './helpers.ts';
+import { OWNER, startMultiUser, startServer, as, waitFor } from './helpers.ts';
 import { projects } from './orchestrator-helpers.ts';
 import { facts, fakeWorker, type Server } from './plan-helpers.ts';
 
@@ -216,6 +216,54 @@ describe('starting a planning session', () => {
     s.ctx.janitor.closeDelayMs = 0;
     s.ctx.sessions.finish(session.id, 'completed');
     await expect.poll(() => tidied).toEqual([expect.objectContaining({ session_id: session.id, repos: [], force: true })]);
+    await w.close();
+  });
+
+  it('keeps what a failed one has on its worker, until its owner deletes it', async () => {
+    const w = await fakeWorker(s);
+    const failed = (await plan()).data;
+    const done = (await plan()).data;
+    const batch = (await s.call('POST', '/projects/AA/batches', { prompt: 'x', item_ids: [] })).data;
+    const tidied: number[] = [];
+    s.ctx.hub.cmd = (async (_w: number, cmd: { c: string; session_id: number }) => {
+      if (cmd.c === 'tidy') tidied.push(cmd.session_id);
+      return cmd.c === 'leftovers' ? [{ repo_id: 1, repo: 'aa', worktree: true, dirty: false, untracked: false, stale: false, branch: null, merged: false, checked_out: null }] : [];
+    }) as never;
+    s.ctx.store.updateSession(failed.id, { status: 'failed' });
+    s.ctx.store.updateSession(done.id, { status: 'completed' });
+    s.ctx.store.updateSession(batch.id, { status: 'failed' });
+    // "Clean up" in the inbox: it goes on when its owner writes to it, so its _plan stays
+    const offered = (await s.call('POST', '/cleanup/check')).data.sessions.map((x: { id: number }) => x.id);
+    expect(offered.sort()).toEqual([done.id, batch.id].sort());
+    // one in the offer that was reopened since, and failed
+    s.ctx.store.updateSession(done.id, { status: 'failed' });
+    expect(s.ctx.janitor.offer!.sessions.map((x) => x.id)).toEqual([batch.id]);
+    await s.call('POST', '/cleanup');
+    expect(tidied).toEqual([batch.id]);
+    // completed, reopened at once, and failed before the tidy that follows its end
+    s.ctx.janitor.closeDelayMs = 30;
+    s.ctx.store.updateSession(done.id, { status: 'idle' });
+    s.ctx.sessions.finish(done.id, 'completed');
+    s.ctx.store.updateSession(done.id, { status: 'failed' });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(tidied).toEqual([batch.id]);
+    // asked for by its owner
+    await s.call('POST', `/sessions/${failed.id}/finish`, { cleanup: true });
+    await expect.poll(() => tidied).toEqual([batch.id, failed.id]);
+    await w.close();
+  });
+
+  it('keeps it too when its starter may no longer use the install: nobody chose to end it', async () => {
+    const w = await fakeWorker(s);
+    const { data: session } = await plan();
+    await w.started(session.id);
+    const ended: number[] = [];
+    s.ctx.sessions.onFinished = (x) => void ended.push(x.id);
+    s.ctx.cfg.authUsers = ['somebody'];
+    s.ctx.sessions.onWorkerMessage(session.worker_id, { t: 'status', session_id: session.id, status: 'running', limit: { resets_at: null } });
+    expect(s.ctx.store.session(session.id)!.status).toBe('failed');
+    expect(ended).toEqual([]);
+    await waitFor(() => w.got.some((m) => m.t === 'close' && m.session_id === session.id), 'the close');
     await w.close();
   });
 

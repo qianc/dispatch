@@ -390,7 +390,8 @@ export class Sessions {
     const removed = this.removedStarter(s.started_by);
     if (!removed) return false;
     this.addEvent(s.id, { kind: 'error', text: removed.message });
-    this.finish(s.id, 'stopped');
+    // a planning session fails: its unpublished files stay, as nobody chose to end it (DISP-317)
+    this.finish(s.id, s.kind === 'plan' ? 'failed' : 'stopped');
     return true;
   }
 
@@ -1219,7 +1220,7 @@ export class Sessions {
   onFinished: ((s: Session, status: 'completed' | 'stopped', removeAll: boolean) => void) | null = null;
 
   /** `keepItems`: ids of its items that stay in progress when it is stopped (another session has them now). */
-  finish(sessionId: number, status: 'completed' | 'stopped', cleanup = false, keepItems: number[] = []) {
+  finish(sessionId: number, status: 'completed' | 'stopped' | 'failed', cleanup = false, keepItems: number[] = []) {
     const s = this.mustGet(sessionId);
     // already ended (moved, stopped at a limit wait, failed): only the tidy-up; its items may be another session's now (DISP-228)
     if (FINAL_STATUSES.includes(s.status)) {
@@ -1236,7 +1237,7 @@ export class Sessions {
       }
     }
     this.setStatus(sessionId, status, { ended_at: new Date().toISOString(), waiting_reason: null, login_needed: null });
-    this.onFinished?.(this.store.session(sessionId)!, status, cleanup);
+    if (status !== 'failed') this.onFinished?.(this.store.session(sessionId)!, status, cleanup);
     this.dispatch();
   }
 
