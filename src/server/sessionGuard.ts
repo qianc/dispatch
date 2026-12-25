@@ -11,6 +11,7 @@ const id = (v: unknown) => Number(v) || 0;
 const bySessionParam = (_store: Store, p: Params) => id(p.id) || undefined;
 const byInput = (store: Store, p: Params) => store.input(id(p.id))?.session_id;
 const byPr = (store: Store, p: Params) => store.pr(id(p.id))?.session_id ?? undefined;
+const byTest = (store: Store, p: Params) => store.manualTest(id(p.id))?.session_id;
 
 export type SessionNeed = 'drive' | 'stop';
 
@@ -33,6 +34,11 @@ export const SESSION_ROUTES: Record<string, { find: (store: Store, params: Param
   'POST /api/sessions/:id/accept-items': { find: bySessionParam, need: 'drive' },
   'POST /api/sessions/:id/apply-update': { find: bySessionParam, need: 'drive' },
   'POST /api/sessions/:id/dismiss-proposal': { find: bySessionParam, need: 'drive' },
+  'POST /api/sessions/:id/manual-tests': { find: bySessionParam, need: 'drive' },
+  'POST /api/sessions/:id/finalize': { find: bySessionParam, need: 'drive' },
+  'PATCH /api/manual-tests/:id': { find: byTest, need: 'drive' },
+  'DELETE /api/manual-tests/:id': { find: byTest, need: 'drive' },
+  'POST /api/manual-tests/:id/fail': { find: byTest, need: 'drive' },
   // a PR sync may push to the upstream and auto-merge, as the starter
   'POST /api/sessions/:id/sync-prs': { find: bySessionParam, need: 'drive' },
   'POST /api/sessions/:id/interrupt': { find: bySessionParam, need: 'stop' },

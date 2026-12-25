@@ -611,7 +611,7 @@ export class Store {
   }
   updateManualTest(id: number, patch: { quote?: string; note?: string; state?: ManualTestState; item_id?: number }): ManualTest {
     const old = this.manualTest(id)!;
-    const n = { ...old, ...patch };
+    const n = { quote: patch.quote ?? old.quote, note: patch.note ?? old.note, state: patch.state ?? old.state };
     const closedAt = n.state === 'open' ? null : n.state === old.state ? old.closed_at : now();
     this.db.run('UPDATE manual_tests SET quote = ?, note = ?, state = ?, item_id = ?, closed_at = ? WHERE id = ?', n.quote, n.note, n.state, patch.item_id ?? old.item?.id ?? null, closedAt, id);
     return this.manualTest(id)!;

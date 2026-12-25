@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { CHAT_MODELS, SESSION_KINDS, answerInput, batchInput, plannerInput, proposedItemSchema } from '../../shared/types.ts';
 import { attentionOf, cardText, failureReason } from '../../shared/attention.ts';
 import type { Principal } from '../access.ts';
+import { canMove, sessionAttention } from '../attention.ts';
 import { assertCanDrive, canDrive, canStop } from '../sessionGuard.ts';
 import type { PullRequest, Session } from '../../shared/types.ts';
 import { HttpError, intParam, notFound, type Ctx } from './ctx.ts';
@@ -16,7 +17,8 @@ const message = z.object({
   client_id: z.string().min(1).max(64).optional(), project_keys: z.array(z.string().max(20)).max(20).default([]),
 })
   .refine((b) => b.text.trim() || b.images.length, 'Write a message or paste an image.');
-export function sessionRoutes(app: FastifyInstance, { store, sessions, hub, workers, users, github, bus, janitor, orchestrator }: Ctx) {
+export function sessionRoutes(app: FastifyInstance, ctx: Ctx) {
+  const { store, sessions, hub, workers, users, github, bus, janitor, orchestrator } = ctx;
   const project = (key: unknown) => {
     const p = store.projectByKey(String(key));
     if (!p) throw notFound('Project');
@@ -37,9 +39,7 @@ export function sessionRoutes(app: FastifyInstance, { store, sessions, hub, work
     const from = ref && store.session(ref.session_id);
     if (from) assertCanDrive(who(req), from, users.installOwner);
   };
-  /** what a session needs from you, for the inbox and its page alike (DISP-159): a PR being merged shows as merging */
-  const attention = (s: Session, prs: PullRequest[]) => (s.kind === 'orchestrator' ? orchestrator.attention(s.id)
-    : attentionOf(s, prs, s.kind === 'planner' ? store.proposalEvents(s.id) : [], github.mergingNow));
+  const attention = (s: Session, prs: PullRequest[]) => sessionAttention(ctx, s, prs);
 
   /** Everything waiting on you, across projects: only sessions you can act on (DISP-63). */
   app.get('/api/inbox', async (req) => {
@@ -53,7 +53,7 @@ export function sessionRoutes(app: FastifyInstance, { store, sessions, hub, work
     const idle = store.sessions({ statuses: ['idle'], limit: null }).filter(mine).flatMap((s) => {
       const prs = store.prs({ session_id: s.id });
       const a = attention(s, prs);
-      return a ? [{ ...s, attention: a, card_text: cardText(s.last_text, prs) }] : [];
+      return a ? [{ ...s, attention: a, card_text: cardText(s.last_text, prs), open_tests: store.openManualTests(s.id), can_move: canMove(s, a) }] : [];
     });
     // failed sessions not yet ignored or retried (DISP-81), each with a short reason
     const failed = store.failedOpen().filter(mine).map((s) => ({ ...s, reason: failureReason(s, store.lastError(s.id)) }));

@@ -64,6 +64,8 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'GET /api/projects/:key/prs': 'read',
   'GET /api/projects/:key/github-check': 'read',
   'GET /api/assistant': 'read',
+  'GET /api/manual-tests': 'read',
+  'GET /api/sessions/:id/manual-tests': 'read',
 
   'POST /api/projects/:key/items': 'tracker',
   'PATCH /api/items/:id': 'tracker',
@@ -119,6 +121,12 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'POST /api/sessions/:id/accept-items': 'sessions',
   'POST /api/sessions/:id/apply-update': 'sessions',
   'POST /api/sessions/:id/dismiss-proposal': 'sessions',
+  // manual tests are their session's (DISP-314); failing one writes to it
+  'POST /api/sessions/:id/manual-tests': 'sessions',
+  'POST /api/sessions/:id/finalize': 'sessions',
+  'PATCH /api/manual-tests/:id': 'sessions',
+  'DELETE /api/manual-tests/:id': 'sessions',
+  'POST /api/manual-tests/:id/fail': 'sessions',
   'POST /api/prs/:id/merge': 'sessions',
   'POST /api/prs/:id/approve': 'sessions',
   'POST /api/projects/:key/prs/sync': 'sessions',
