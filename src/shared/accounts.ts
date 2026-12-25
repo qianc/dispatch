@@ -173,6 +173,27 @@ export function sessionAgentEnv(base: Env, spec: Pick<StartSpec, 'github_account
   return { ...env, ...sessionGithubEnv(spec, envAccounts) };
 }
 
+/**
+ * A planning session's environment (DISP-317): it reads code and publishes none. No GitHub or worker
+ * token, a `gh` that is signed in nowhere (`emptyGhDir`), no saved git login, and a push address that
+ * leads nowhere. The same trust as a work session, not a sandbox: see docs/worker-os-user.md.
+ */
+export function planEnv(base: Env, emptyGhDir: string): Env {
+  const env: Env = { ...base };
+  for (const k of Object.keys(env)) {
+    if (/^(GH_TOKEN|GITHUB_TOKEN|DISPATCH_GH_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|WORKER_TOKEN|GITHUB_ACCOUNT_.+_TOKEN)$/.test(k)) delete env[k];
+  }
+  const n = Number(env.GIT_CONFIG_COUNT ?? 0);
+  return {
+    ...env,
+    GH_CONFIG_DIR: emptyGhDir, GIT_TERMINAL_PROMPT: '0',
+    // after the settings that are there. The empty helper clears every helper before it, the user's own too
+    GIT_CONFIG_COUNT: String(n + 2),
+    [`GIT_CONFIG_KEY_${n}`]: 'credential.helper', [`GIT_CONFIG_VALUE_${n}`]: '',
+    [`GIT_CONFIG_KEY_${n + 1}`]: 'remote.origin.pushurl', [`GIT_CONFIG_VALUE_${n + 1}`]: 'disabled:',
+  };
+}
+
 /** The account a session or repo uses: the named one, else the first. */
 export function pick<T extends { name: string }>(accounts: T[], name: string | null | undefined): T | undefined {
   return (name && accounts.find((a) => a.name === name)) || accounts[0];

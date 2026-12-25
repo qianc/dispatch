@@ -5,7 +5,7 @@ import type { StartSpec, WorkerToServer } from '../shared/protocol.ts';
 import type { CrossProjectRequest, InputAnswer, PendingInputPayload, Question, SessionEventBody } from '../shared/types.ts';
 import { dispatchMcp, listFolder, type Rpc } from './mcp.ts';
 import { imageMarkers } from '../shared/chatImages.ts';
-import { assistantPrompt, discussPrompt, orchestratorPrompt, plannerPrompt, releasePrompt, workPrompt } from './prompts.ts';
+import { assistantPrompt, discussPrompt, orchestratorPrompt, plannerPrompt, planPrompt, releasePrompt, workPrompt } from './prompts.ts';
 import { loginNotice } from './login.ts';
 import type { LoginHelp } from '../shared/accounts.ts';
 import { existsSync, globSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
@@ -407,8 +407,8 @@ export class ClaudeRunner implements AgentRunner {
   private idleSent = false;
   /** Live background tasks (shell, subagents) that are real work; the turn can end while they run. */
   private bgTasks = 0;
-  /** Every live background task is a shell, named here; empty when any is not (a subagent works). */
-  private bgShells: string[] = [];
+  /** Every live background task is a shell, listed here; empty when any is not (a subagent works). */
+  private bgShells: { id: string; name: string }[] = [];
   private shellTimer: NodeJS.Timeout | null = null;
   /** A ScheduleWakeup the agent set: keep the process alive until then. */
   private wakeAt = 0;
@@ -440,13 +440,20 @@ export class ClaudeRunner implements AgentRunner {
     const discuss = this.spec.kind === 'discuss';
     const chat = assistant || discuss;
     const orchestrator = this.spec.kind === 'orchestrator';
+    const plan = this.spec.kind === 'plan';
     const append = orchestrator ? orchestratorPrompt(this.spec, this.deps.context ?? [])
+      : plan ? planPrompt(this.spec, this.deps.context ?? [])
       : assistant ? assistantPrompt(this.opts.assistantReadDirs)
       : discuss ? discussPrompt(this.spec, this.deps.context ?? [])
       : planner ? plannerPrompt(this.spec, this.deps.context ?? [])
       : this.spec.kind === 'release' ? releasePrompt(this.spec, this.deps.context ?? []) : workPrompt(this.spec);
     const optional = chat ? { dirs: [], env: {}, disabled: [] } : optionalPluginsFor(this.opts.optionalPlugins ?? [], this.spec.kind, this.spec.options.plugins ?? []);
     const settingSources = chat ? [] : this.opts.settingSources;
+    const settings = {
+      // an optional plugin the user settings enable stays off where the batch did not turn it on (DISP-222)
+      ...(settingSources.includes('user') && optional.disabled.length ? { enabledPlugins: Object.fromEntries(optional.disabled.map((id) => [id, false])) } : {}),
+      ...(plan ? { disableClaudeAiConnectors: true } : {}),
+    };
     const env = this.opts.sessionEnv || Object.keys(optional.env).length
       ? { ...(this.opts.sessionEnv ? this.opts.sessionEnv(this.spec) : process.env), ...optional.env } : undefined;
     this.q = query({
@@ -461,15 +468,17 @@ export class ClaudeRunner implements AgentRunner {
         // chats are small helpers: no project settings or hooks, no plugins, only read tools
         settingSources,
         plugins: chat ? [] : [...resolvePluginDirs(this.opts.pluginDirs), ...optional.dirs].map((path) => ({ type: 'local' as const, path })),
-        // an optional plugin the user settings enable stays off where the batch did not turn it on (DISP-222)
-        ...(settingSources.includes('user') && optional.disabled.length ? { settings: { enabledPlugins: Object.fromEntries(optional.disabled.map((id) => [id, false])) } } : {}),
+        ...(Object.keys(settings).length ? { settings } : {}),
+        // a planning session gets Dispatch's own tools only (DISP-317): a server from the settings, a plugin or
+        // claude.ai could change the tracker or publish code. Skills and plugins still load
+        ...(plan ? { strictMcpConfig: true } : {}),
         ...(this.opts.agentSkillsDir && !chat ? { additionalDirectories: [this.opts.agentSkillsDir] } : {}),
         ...(chat ? { tools: ASSISTANT_TOOLS } : {}),
         systemPrompt: { type: 'preset', preset: 'claude_code', append },
         permissionMode: this.spec.force_plan && !this.spec.resume ? 'plan' : 'default',
         // a scheduled run has nobody to answer a question
         // an orchestrator reads and plans, as a planner does: it changes no files and runs no commands
-        disallowedTools: orchestrator ? PLANNER_TOOLS_DENIED : planner ? [...PLANNER_TOOLS_DENIED, ...(this.spec.schedule ? ['AskUserQuestion'] : [])] : this.spec.options.subagents === 'none' && !chat ? ['Task', 'Agent'] : [],
+        disallowedTools: orchestrator ? PLANNER_TOOLS_DENIED : planner ? [...PLANNER_TOOLS_DENIED, ...(this.spec.schedule ? ['AskUserQuestion'] : [])] : [...(this.spec.options.subagents === 'none' && !chat ? ['Task', 'Agent'] : []), ...(plan ? ['RemoteTrigger'] : [])],
         mcpServers: { dispatch: dispatchMcp(this.spec.kind, this.deps.rpc, (p) => this.readAllowed(p), (p, name) => this.listAllowed(p, name), !!this.spec.schedule, { ownKey: this.spec.project_key, ask: (req) => this.askCrossProject(req) }, this.deps.cwd, !!this.spec.agents_edit_items, this.spec.neighbours ?? [], !!this.spec.github_check, !!this.spec.run) },
         canUseTool: this.canUseTool,
         ...(discuss ? { hooks: { PreToolUse: [{ matcher: 'Read|Glob', hooks: [discussPathHook(this.deps.cwd, this.extraDirs())] }] } } : {}),
@@ -677,8 +686,9 @@ export class ClaudeRunner implements AgentRunner {
       const before = this.bgTasks;
       const live = m.tasks.filter((t) => !t.ambient);
       this.bgTasks = live.length;
-      this.bgShells = live.every((t) => t.task_type === 'local_bash') ? live.map((t) => t.description) : [];
-      if (this.betweenTurns && before > 0 && this.bgTasks === 0) {
+      this.bgShells = live.every((t) => t.task_type === 'local_bash') ? live.map((t) => ({ id: t.task_id, name: t.description })) : [];
+      // a planning session's are gone because its turn ended: Claude starts no turn on that
+      if (this.betweenTurns && before > 0 && this.bgTasks === 0 && !(this.spec.kind === 'plan' && this.idleSent)) {
         // tasks done; Claude normally starts a new turn on their notification. If it does not, it is idle.
         this.clearShellIdle();
         if (this.bgIdleTimer) clearTimeout(this.bgIdleTimer);
@@ -769,6 +779,12 @@ export class ClaudeRunner implements AgentRunner {
       // a message sent during this turn is not answered yet: its turn runs next, so this is no idle,
       // and an idle now would name that message's turn as ended (DISP-234)
       if ((m.queued_turn_count ?? 0) > 0 || this.input.unread > 0) return;
+      if (this.spec.kind === 'plan' && this.bgShells.length) {
+        // the servers it started to look at a screen: its turn is over, so they stop (DISP-317)
+        for (const s of this.bgShells) void this.q?.stopTask(s.id).catch((e) => console.warn('session %s: could not stop %s: %s', this.sessionId, s.name, (e as Error).message));
+        void this.endTurn(true);
+        return;
+      }
       if (this.bgTasks > 0) {
         // the turn ended but work goes on in the background: not the owner's turn yet, and never idle-close
         this.event({ kind: 'system', text: `Waiting for ${this.bgTasks} background task${this.bgTasks === 1 ? '' : 's'} to finish.` });
@@ -791,7 +807,7 @@ export class ClaudeRunner implements AgentRunner {
       this.shellTimer = null;
       if (this.closed || !this.betweenTurns || this.idleSent || !this.bgShells.length || this.bgTasks !== this.bgShells.length) return;
       const n = this.bgShells.length;
-      this.event({ kind: 'system', text: `The turn counts as done: only ${n === 1 ? 'a background command runs' : `${n} background commands run`} (${this.bgShells.join(', ')}). ${n === 1 ? 'It keeps' : 'They keep'} running until the session closes.` });
+      this.event({ kind: 'system', text: `The turn counts as done: only ${n === 1 ? 'a background command runs' : `${n} background commands run`} (${this.bgShells.map((s) => s.name).join(', ')}). ${n === 1 ? 'It keeps' : 'They keep'} running until the session closes.` });
       void this.endTurn(true);
     }, SHELL_IDLE_MS);
   }

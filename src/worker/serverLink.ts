@@ -11,12 +11,13 @@ import type { GithubCred, RpcMethod, SelfUpdateAnswer, ServerToWorker, StartSpec
 import { CHAT_KINDS, repoFolder, type Repo, type WorkerFacts, type WorkerVersion } from '../shared/types.ts';
 import { serverAppUrl, serverGithubAccount, type ServerEntry } from './config.ts';
 import { FakeRunner } from './fakeRunner.ts';
+import { findBrowser } from './browser.ts';
 import { serverRoot } from './layout.ts';
 import { Secrets } from './secrets.ts';
 import { ClaudeRunner, insideDirs, type AgentRunner, type RunnerDeps, type RunnerOptions } from './runner.ts';
 import { runServerUpdate, type ServerUpdateOptions } from './serverUpdate.ts';
 import { agentCheck, checkRetries, mappedTests, quickWithTests, TurnCheck, turnChecks } from './turnCheck.ts';
-import { checkTimeoutMs, run, Workspaces } from './workspace.ts';
+import { checkTimeoutMs, PLAN_DIR, run, Workspaces } from './workspace.ts';
 import { signingStatus, workerSigning } from './signing.ts';
 import { signingRefusal } from '../shared/signing.ts';
 
@@ -37,6 +38,9 @@ async function ruleFiles(dirs: string[], names = ['CLAUDE.md', 'AGENTS.md']) {
 export function movedNote(moved: string[], text: string) {
   return moved.length ? `Note from Dispatch: your checkouts are on the newest default branches now. What came in since your last turn:\n${moved.join('\n')}\n\n${text}` : text;
 }
+
+/** A planning session that goes on without the folder it had (DISP-317). */
+const EMPTY_PLAN_NOTE = 'Note from Dispatch: your folder `_plan` is empty: its files were deleted when this session ended. What you published is kept: `restore_page` brings a page back into it.';
 
 /** What an orchestrator's checkouts and prompt are made of: its projects and their repos' folders (DISP-167). */
 function scopeOf(spec: StartSpec) {
@@ -230,8 +234,9 @@ export class ServerLink {
       releases: this.entry.releases,
       repo_envs: await this.workspaces.overlays().catch(() => []),
       optional_plugins: (this.shared.opts.optionalPlugins ?? []).map((p) => p.name),
-      // runs a session as its user's own GitHub account (DISP-63); knows the update messages (DISP-112)
-      caps: ['github_cred', 'self_update'],
+      // runs a session as its user's own GitHub account (DISP-63); knows the update messages (DISP-112);
+      // runs planning sessions, and has a browser for them (DISP-317; the fake runner needs none)
+      caps: ['github_cred', 'self_update', 'plan', ...(this.shared.fake || findBrowser(process.env) ? ['browser'] : [])],
       signing: await workerSigning(this.workspaces.root).catch(() => []),
       ...(this.version() ? { version: this.version() } : {}),
     };
@@ -368,13 +373,32 @@ export class ServerLink {
     await this.workspaces.tidy(id, gone, null, { deleteMerged: false, force: true, keepDir: true }).catch((e) => console.warn('removing old checkouts of session %s failed: %s', id, (e as Error).message));
   }
 
-  /** Checkouts on disk: always, except in fake mode, where only an orchestrator over offline repos has them. */
+  /** Checkouts on disk: always, except in fake mode, where only an orchestrator or a planning session over offline repos has them. */
   private realCheckouts(spec: StartSpec) {
-    return !this.shared.fake || (spec.kind === 'orchestrator' && spec.repos.every((r) => this.workspaces.offline(r)));
+    return !this.shared.fake || ((spec.kind === 'orchestrator' || spec.kind === 'plan') && spec.repos.every((r) => this.workspaces.offline(r)));
+  }
+
+  /** planning sessions: their messages to a live runner, one after the other */
+  private planSends = new Map<number, Promise<void>>();
+
+  /**
+   * Wait for the messages before this one, and hold the later ones until the returned function is
+   * called: a message must see the turn that the one before it started, and leave its checkouts alone.
+   */
+  private async planTurn(id: number): Promise<() => void> {
+    const before = this.planSends.get(id);
+    let done!: () => void;
+    const mine = new Promise<void>((r) => (done = r));
+    this.planSends.set(id, mine);
+    await before;
+    return () => {
+      if (this.planSends.get(id) === mine) this.planSends.delete(id);
+      done();
+    };
   }
 
   /**
-   * Before an orchestrator's turn: its checkouts moved to the newest default branches, also after a
+   * Before an orchestrator's or a planning session's turn: its checkouts moved to the newest default branches, also after a
    * merge on GitHub, and the text says what came in (DISP-259). A failed fetch keeps them as they were.
    */
   private async freshCheckouts(spec: StartSpec, text: string): Promise<string> {
@@ -454,6 +478,18 @@ export class ServerLink {
       this.starting.get(id)?.push(...held);
       return started;
     }
+    if (live && spec.kind === 'plan') {
+      const next = await this.planTurn(id);
+      try {
+        // a turn runs: its commands use the checkouts, so they stay as they are (DISP-317)
+        if (this.runners.get(id) === live && !live.activity() && this.realCheckouts(spec)) text = await this.job(`session ${id} gets a message`, () => this.freshCheckouts(spec, text));
+        if (this.runners.get(id) !== live) return this.dropped.has(live) ? undefined : this.launch(spec, text, false, turnId);
+        take(turnId);
+        return live.push(text);
+      } finally {
+        next();
+      }
+    }
     if (live) {
       this.turnCheck(spec)?.ownerTurn();
       // counted as work: a restart during the fetch would lose the message
@@ -516,8 +552,10 @@ export class ServerLink {
         goOn(await mkdir(cwd, { recursive: true }));
       } else {
         const created: { repo: StartSpec['repos'][number]; wt: string }[] = [];
-        const before = spec.kind === 'orchestrator' ? goOn(await this.workspaces.heads(spec)) : null;
+        const before = spec.kind === 'orchestrator' || spec.kind === 'plan' ? goOn(await this.workspaces.heads(spec)) : null;
+        const lost = spec.kind === 'plan' && !!spec.resume && !existsSync(join(this.workspaces.sessionDir(id), PLAN_DIR));
         cwd = goOn(await this.workspaces.prepare(spec, created));
+        if (lost) text = `${EMPTY_PLAN_NOTE}\n\n${text}`;
         if (before) text = movedNote(goOn(await this.workspaces.moved(spec, before)), text);
         // a repo that requires signed commits (DISP-282): checked in its worktree, where its own git config applies
         for (const r of spec.repos.filter((x) => spec.signed_repos?.includes(`${x.github_owner}/${x.github_name}`))) {
@@ -525,12 +563,13 @@ export class ServerLink {
           if (!st.ok) throw new Error(signingRefusal(`Worker ${hostname()}`, st.repo, st.detail));
         }
         // a planner files items: it gets the project's own rules for them (CLAUDE.md of every repo, not only the cwd's)
-        if (spec.kind === 'planner' || spec.kind === 'orchestrator') extra = { context: goOn(await ruleFiles(spec.repos.map((r) => this.workspaces.repoDir(spec.session_id, r)))) };
+        if (spec.kind === 'planner' || spec.kind === 'orchestrator' || spec.kind === 'plan') extra = { context: goOn(await ruleFiles(spec.repos.map((r) => this.workspaces.repoDir(spec.session_id, r)))) };
         // the prompt needs to know which worktrees live in the owner's repo (no push needed there)
         spec = { ...spec, repos: spec.repos.map((r) => ({ ...r, attached: Workspaces.isAttached(this.workspaces.repoDir(spec.session_id, r), r) })) };
         // per-repo setup for new worktrees, before the agent starts: this machine's env files
-        // (DISP-44), then the setup command (venv, npm ci, ...)
-        for (const { repo, wt } of created.filter((c) => c.repo.setup_command || this.workspaces.overlayDir(c.repo))) {
+        // (DISP-44), then the setup command (venv, npm ci, ...). Not for a planning session: it gets no
+        // env files, and runs the setup of a repo itself when it needs that repo to run (DISP-317)
+        for (const { repo, wt } of created.filter((c) => spec.kind !== 'plan' && (c.repo.setup_command || this.workspaces.overlayDir(c.repo)))) {
           if (repo.setup_command) this.send({ t: 'event', session_id: id, body: { kind: 'system', text: `Setting up ${repo.github_name}: ${repo.setup_command}` } });
           const res = goOn(await this.workspaces.prepareTree(repo, wt, spec.github, abort.signal));
           const files = res.copied.length ? ` Env files from this worker: ${res.copied.join(', ')}.` : '';

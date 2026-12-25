@@ -52,7 +52,7 @@ function TurnCard({ s }: { s: Idle }) {
         </div>
         {s.card_text && <p className="text-[13px] text-muted mt-1 line-clamp-2">{s.card_text}</p>}
       </Link>
-      <NextSteps sessionId={s.id} projectKey={s.project_key} attention={s.attention} openTests={s.open_tests} canMove={s.can_move} />
+      <NextSteps sessionId={s.id} kind={s.kind} projectKey={s.project_key} attention={s.attention} openTests={s.open_tests} canMove={s.can_move} />
     </div>
   );
 }

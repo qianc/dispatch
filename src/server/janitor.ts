@@ -13,6 +13,12 @@ import type { Leftover, TidyResult } from '../worker/workspace.ts';
 
 const DAY = 24 * 3600_000;
 
+/**
+ * An ended session whose folders may go without its owner asking for that. Not a failed planning
+ * session: it goes on when the owner writes to it, and its folder has what it did not publish yet (DISP-317).
+ */
+const isOver = (s: Session) => FINAL_STATUSES.includes(s.status) && !(s.kind === 'plan' && s.status === 'failed');
+
 export interface CleanupOffer {
   sessions: { id: number; title: string; project_key: string | null; worker: string; worktrees: number; branches: number; checked_out?: { repo: string; path: string }[] }[];
   worktrees: number;
@@ -61,13 +67,17 @@ export class Janitor {
   }
   private finished(id: number) {
     const s = this.store.session(id);
-    return !!s && FINAL_STATUSES.includes(s.status);
+    return !!s && isOver(s);
   }
 
   /** The repos an orchestrator spans (app.ts wires it to the orchestration, as for sessions). */
   orchestrationOf: ((s: Session) => { repos: Repo[] } | null) | null = null;
 
+  /** A planning session's checkouts (set by app.ts, DISP-317). */
+  planRepos: ((s: Session) => Repo[]) | null = null;
+
   private reposOf(s: Session) {
+    if (s.kind === 'plan') return this.planRepos?.(s) ?? [];
     // an orchestrator has no project: its read-only checkouts are those of its span (DISP-167)
     if (s.kind === 'orchestrator') return orchestratorCheckouts(this.store, this.orchestrationOf?.(s)?.repos ?? [], s.worker_id);
     return s.project_id ? this.store.repos(s.project_id) : [];
@@ -84,7 +94,8 @@ export class Janitor {
    */
   async tidy(s: Session, opts: { deleteMerged: boolean; force: boolean }): Promise<TidyResult[]> {
     const repos = this.reposOf(s);
-    if (!repos.length || !this.hub.isConnected(s.worker_id)) return [];
+    // a planning session has a folder of its own to clear, also without repos (DISP-317)
+    if ((!repos.length && s.kind !== 'plan') || !this.hub.isConnected(s.worker_id)) return [];
     const merged = this.mergedOf(s);
     const results = await this.hub.cmd<TidyResult[]>(s.worker_id, { c: 'tidy', session_id: s.id, repos, branch: s.branch, ...merged, delete_merged: opts.deleteMerged, force: opts.force }, 120_000);
     if (opts.deleteMerged && s.branch) {
@@ -99,7 +110,7 @@ export class Janitor {
       r.worktree !== 'none' ? `${r.repo}: worktree ${r.worktree}` : '',
       r.branch !== 'none' ? `${r.repo}: branch ${r.branch}` : '',
     ]).filter(Boolean);
-    if (said.length && !CHAT_KINDS.includes(s.kind) && s.kind !== 'planner' && s.kind !== 'orchestrator') {
+    if (said.length && !CHAT_KINDS.includes(s.kind) && s.kind !== 'planner' && s.kind !== 'orchestrator' && s.kind !== 'plan') {
       const ev = this.store.addEvent(s.id, { kind: 'system', text: `Cleaned up. ${said.join('; ')}.` });
       this.bus.emit({ t: 'session_event', event: ev });
     }
@@ -118,7 +129,7 @@ export class Janitor {
       void Promise.resolve().then(async () => {
         const now = this.store.session(s.id) ?? s;
         // reopened meanwhile (a failed manual test): it works in that checkout, and its next end tidies it
-        if (FINAL_STATUSES.includes(now.status)) await this.tidy(now, opts);
+        if (removeAll ? FINAL_STATUSES.includes(now.status) : isOver(now)) await this.tidy(now, opts);
       }).catch((e) => console.warn('tidy failed:', (e as Error).message));
     }, this.closeDelayMs);
     this.closing.add(timer);
@@ -151,7 +162,7 @@ export class Janitor {
     // shortcut: only sessions updated in the last 90 days. Leftovers of older ones are never offered;
     // a full scan would ask a worker about every session ever finished on each check (DISP-193)
     const since = new Date(Date.now() - 90 * DAY).toISOString();
-    const finished = this.store.sessions({ statuses: ['completed', 'stopped', 'failed'], all_kinds: true, updated_after: since, limit: null });
+    const finished = this.store.sessions({ statuses: ['completed', 'stopped', 'failed'], all_kinds: true, updated_after: since, limit: null }).filter(isOver);
     const offer: CleanupOffer = { sessions: [], worktrees: 0, branches: 0, checked_out: 0, checked_at: new Date().toISOString() };
     for (const s of finished) {
       const repos = this.reposOf(s);
@@ -169,9 +180,10 @@ export class Janitor {
         offer.checked_out! += checked_out.length;
       }
     }
-    // chats keep a read-only checkout while open; after a week unused it goes (a new message brings it back)
+    // chats keep a read-only checkout while open; after a week unused it goes (a new message brings it back).
+    // Not a planning session's: the pages and notes in its folder are what it made (DISP-317)
     const weekAgo = new Date(Date.now() - 7 * DAY).toISOString();
-    const stale = this.store.sessions({ statuses: ['idle'], all_kinds: true, updated_before: weekAgo, limit: null }).filter((s) => s.kind !== 'work');
+    const stale = this.store.sessions({ statuses: ['idle'], all_kinds: true, updated_before: weekAgo, limit: null }).filter((s) => s.kind !== 'work' && s.kind !== 'plan');
     for (const s of stale) await this.tidy(s, { deleteMerged: false, force: true }).catch(() => undefined);
     this.checked = offer.sessions.length ? offer : null;
   }
@@ -182,7 +194,7 @@ export class Janitor {
     const results: { session_id: number; results: TidyResult[] }[] = [];
     for (const o of this.offer?.sessions ?? []) {
       const s = this.store.session(o.id);
-      if (s && FINAL_STATUSES.includes(s.status)) results.push({ session_id: s.id, results: await this.tidy(s, { deleteMerged: true, force: s.kind !== 'work' }) });
+      if (s && isOver(s)) results.push({ session_id: s.id, results: await this.tidy(s, { deleteMerged: true, force: s.kind !== 'work' }) });
     }
     this.checked = null;
     await this.check();

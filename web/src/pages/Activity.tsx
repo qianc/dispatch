@@ -11,15 +11,17 @@ import { Page } from '../components/Layout.tsx';
 import { SessionRow } from '../components/items.tsx';
 import { SwipeToClose } from '../components/swipe.tsx';
 import { FoldedLive, NewOrchestration } from '../components/orchestration.tsx';
+import { PlanChange } from '../components/planSession.tsx';
 import { Button, Card, Empty, ErrorText, Section, SessionStatusChip, cx, inputCls, timeAgo } from '../components/ui.tsx';
 
 const KINDS = [
   { value: 'work', label: 'Work' },
-  { value: 'planner', label: 'Planning' },
+  { value: 'planner', label: 'Planning chat' },
   { value: 'discuss', label: 'Discuss' },
   { value: 'assistant', label: 'Assistant' },
   { value: 'release', label: 'Release' },
   { value: 'orchestrator', label: 'Orchestration' },
+  { value: 'plan', label: 'Planning session' },
 ];
 const PAGE = 30;
 
@@ -53,7 +55,7 @@ export function Activity() {
       {/* while searching, the results come first and an empty Live list steps aside */}
       {searching && <Results filter={filter} />}
       {(!searching || live.length > 0) && (
-        <Section title={`Live (${live.length})`} action={<NewOrchestration />}>
+        <Section title={`Live (${live.length})`} action={<span className="flex items-center gap-4"><NewOrchestration /><PlanChange /></span>}>
           {live.length ? <Card><FoldedLive live={live} attention={attention} orchestrations={orchestrations} /></Card> : <Empty>No sessions running.</Empty>}
         </Section>
       )}

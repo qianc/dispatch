@@ -42,6 +42,7 @@ import { CHAT_IMAGE_FILE, MAX_IMAGE_BYTES, chatImageType, sniffImage, withImageM
 import { scrub } from '../shared/scrub.ts';
 import { searchTerms, snippetOf } from '../shared/search.ts';
 import type { Attachments } from './attachments.ts';
+import type { Plans } from './plans.ts';
 import type { Bus } from './bus.ts';
 import type { ChildNoticeKind, Notice, Notifier } from './notify.ts';
 import { labelReleased } from './releases.ts';
@@ -59,8 +60,8 @@ import { isRefusal, needsGithub, removedStarter, type GithubIdentity, type Ident
 /** Resolves as whom a session started by `startedBy` acts on GitHub (identity.ts; set by app.ts). */
 export type IdentityResolver = (startedBy: string | null, project: Project | null, workerId?: number) => GithubIdentity | IdentityRefusal;
 
-/** How a push names the session it is about: its project, or for an orchestrator (no project) its title. */
-const pushName = (s: Session) => (s.kind === 'orchestrator' ? s.title : (s.project_key ?? 'Assistant'));
+/** How a push names the session it is about: its project, or for an orchestrator or a planning session (no project) its title. */
+const pushName = (s: Session) => (s.kind === 'orchestrator' || s.kind === 'plan' ? s.title : (s.project_key ?? 'Assistant'));
 
 /** Two cards of the same kind are versions of one another: same title, or items in common. */
 function overlaps(a: Proposal, b: Proposal): boolean {
@@ -242,6 +243,8 @@ export class Sessions {
    * acts as on GitHub for its own read-only checkouts, and its part of the start spec.
    */
   orchestrationOf: ((s: Session) => { repos: Repo[]; first: Project | undefined; spec: NonNullable<StartSpec['orchestration']> } | null) | null = null;
+  /** Planning sessions: their checkouts, their part of the start spec and their tools (set by app.ts; DISP-317). */
+  plans: Pick<Plans, 'repos' | 'spec' | 'rpc'> | null = null;
   /** As whom sessions act on GitHub (set by app.ts; without it, the env accounts as before users). */
   identity: IdentityResolver | null = null;
   /** Secrets a session's worker messages must not carry: its starter's token, the env accounts' (set by app.ts; DISP-63). */
@@ -387,7 +390,8 @@ export class Sessions {
     const removed = this.removedStarter(s.started_by);
     if (!removed) return false;
     this.addEvent(s.id, { kind: 'error', text: removed.message });
-    this.finish(s.id, 'stopped');
+    // a planning session fails: its unpublished files stay, as nobody chose to end it (DISP-317)
+    this.finish(s.id, s.kind === 'plan' ? 'failed' : 'stopped');
     return true;
   }
 
@@ -406,6 +410,8 @@ export class Sessions {
     // an orchestrator: as for its first project. Its checkouts each use their own project's GitHub
     // account (Repo.github_account, DISP-167); a user's own credential is used for all of them
     if (s.kind === 'orchestrator') return this.identityFor(s.started_by, this.orchestrationOf?.(s)?.first, s.worker_id);
+    // a planning session: also as for its first project; its worker only fetches with it
+    if (s.kind === 'plan') return this.identityFor(s.started_by, this.store.planProjects(s.id)[0], s.worker_id);
     if (s.kind === 'assistant' || !s.project_id) return this.removedStarter(s.started_by);
     return this.identityFor(s.started_by, this.store.project(s.project_id), s.worker_id);
   }
@@ -800,6 +806,64 @@ export class Sessions {
     return this.store.session(session.id)!;
   }
 
+  /** Why a worker cannot run planning sessions, from what it says now or said last; null when it can (DISP-317). */
+  private planProblem(workerId: number | null): string | null {
+    const w = this.workers.get(workerId ?? -1);
+    const name = w?.name ?? String(workerId);
+    const facts = this.hub.facts(workerId) ?? w?.facts;
+    if (!facts) return `Worker ${name} has not connected yet: start it first.`;
+    if (!facts.caps?.includes('plan')) return `Worker ${name} is too old for planning sessions: update it.`;
+    if (!facts.caps.includes('browser')) return `Worker ${name} has no Chrome or Chromium: install one, or set BROWSER_PATH.`;
+    return null;
+  }
+
+  private unfit(s: Session): string | null {
+    return s.kind === 'plan' ? this.planProblem(s.worker_id) : null;
+  }
+
+  /**
+   * The worker a new planning session of `user` runs on: the first of theirs, in the order of
+   * `workerFor`, that can run one and has an ok copy of every local repo of the projects.
+   */
+  planWorker(projects: Project[], user: string | null): number {
+    const who = this.workerOwner(user);
+    const mine = this.workers.list(who).map((w) => w.id);
+    if (!mine.length) throw new SessionError(NO_WORKER);
+    const repos = projects.flatMap((p) => this.store.repos(p.id));
+    const order = [...new Set([...projects.map((p) => p.worker_id), this.users.defaultWorker(who), ...mine.filter((id) => this.hub.isConnected(id)), ...mine])]
+      .filter((id): id is number => id != null && mine.includes(id));
+    const problems: string[] = [];
+    for (const id of order) {
+      const why = this.planProblem(id) ?? placementProblem(this.store, repos, id);
+      if (!why) return id;
+      problems.push(why);
+    }
+    throw new SessionError(problems.join(' '));
+  }
+
+  /**
+   * A planning session (DISP-317): like an orchestrator it has no project of its own. `init` stores
+   * its projects before it can start, so its spec has them.
+   */
+  startPlan(input: { title: string; prompt: string; projects: Project[]; model: OrchestratorModel; effort: RunOptions['effort'] }, startedBy: string | null, init: (s: Session) => void): Session {
+    const first = input.projects[0];
+    const workerId = this.planWorker(input.projects, startedBy);
+    this.preflight(startedBy, first, workerId);
+    const session = this.store.db.tx(() => {
+      const created = this.store.createSession({
+        project_id: null, kind: 'plan', title: input.title, status: 'queued', force_plan: false, branch: null,
+        initial_prompt: input.prompt, source_id: null, item_ids: [], claude_account: this.claudeAccountFor(first, null, undefined, workerId),
+        options: { ...DEFAULT_RUN_OPTIONS, model: input.model, effort: input.effort, worker_id: workerId },
+        worker_id: workerId, started_by: startedBy,
+      });
+      init(created);
+      return created;
+    });
+    this.emitSession(session);
+    this.dispatch();
+    return this.store.session(session.id)!;
+  }
+
   /** A line from Dispatch itself in a session's chat (not the owner's, not Claude's). */
   systemNote(sessionId: number, text: string) {
     this.addEvent(sessionId, { kind: 'system', text });
@@ -979,7 +1043,7 @@ export class Sessions {
     const name = this.workers.get(s.worker_id ?? -1)?.name ?? 'its worker';
     if (!this.hub.isConnected(s.worker_id ?? -1)) throw new SessionError(`Worker ${name} is not connected. Start it, then press Retry.`, 503);
     // an update is about to stop the server or this worker: a turn that starts now would be cut off
-    if (this.held(s)) throw new SessionError('Dispatch is updating. Press Retry in a moment.', 503);
+    if (this.held(s)) throw new SessionError(this.unfit(s) ?? 'Dispatch is updating. Press Retry in a moment.', 503);
     const identity = this.identityOf(s);
     if (isRefusal(identity)) throw refusalError(identity);
     const account = await this.hub.cmd<ClaudeAccountInfo>(s.worker_id, { c: 'check_login', account: s.claude_account }, 20_000);
@@ -998,12 +1062,13 @@ export class Sessions {
 
   // ---------- failed sessions (DISP-81) ----------
 
-  private mustBeFailed(sessionId: number) {
+  private mustBeFailed(sessionId: number, ignoring = false) {
     const s = this.mustGet(sessionId);
     if (s.status !== 'failed') throw new SessionError('This session has not failed.', 409);
     if (CHAT_KINDS.includes(s.kind)) throw new SessionError('Only agent sessions can be retried or discussed this way.');
     // a new session would not hold its plan: the same one goes on when the owner writes to it
     if (s.kind === 'orchestrator') throw new SessionError('Write to the orchestrator to continue it: its plan stays with this session.');
+    if (s.kind === 'plan' && !ignoring) throw new SessionError('Write to the planning session to continue it: its pages stay with this session.');
     return s;
   }
 
@@ -1012,7 +1077,7 @@ export class Sessions {
    * items stay as they are. `ignored` false shows it in Needs you again.
    */
   ignoreFailed(sessionId: number, ignored = true): Session {
-    const s = this.mustBeFailed(sessionId);
+    const s = this.mustBeFailed(sessionId, true);
     if (s.closed_reason === 'retried') throw new SessionError(`This session was retried${this.store.retryOf(s.id) ? ` in #${this.store.retryOf(s.id)!.id}` : ''}.`, 409);
     if (ignored === (s.closed_reason === 'ignored')) return s;
     const updated = this.store.updateSession(s.id, ignored ? { closed_at: new Date().toISOString(), closed_reason: 'ignored' } : { closed_at: null, closed_reason: null });
@@ -1155,7 +1220,7 @@ export class Sessions {
   onFinished: ((s: Session, status: 'completed' | 'stopped', removeAll: boolean) => void) | null = null;
 
   /** `keepItems`: ids of its items that stay in progress when it is stopped (another session has them now). */
-  finish(sessionId: number, status: 'completed' | 'stopped', cleanup = false, keepItems: number[] = []) {
+  finish(sessionId: number, status: 'completed' | 'stopped' | 'failed', cleanup = false, keepItems: number[] = []) {
     const s = this.mustGet(sessionId);
     // already ended (moved, stopped at a limit wait, failed): only the tidy-up; its items may be another session's now (DISP-228)
     if (FINAL_STATUSES.includes(s.status)) {
@@ -1172,7 +1237,7 @@ export class Sessions {
       }
     }
     this.setStatus(sessionId, status, { ended_at: new Date().toISOString(), waiting_reason: null, login_needed: null });
-    this.onFinished?.(this.store.session(sessionId)!, status, cleanup);
+    if (status !== 'failed') this.onFinished?.(this.store.session(sessionId)!, status, cleanup);
     this.dispatch();
   }
 
@@ -1497,7 +1562,7 @@ export class Sessions {
         } else if (msg.status === 'idle' && was !== 'idle' && !CHAT_KINDS.includes(s.kind)) {
           const waiting = () => {
             const text = this.store.session(s.id)?.last_text ?? 'Claude finished its turn.';
-            this.notify(s, 'sessions.turnEnd', `${s.project_key}: waiting for you`, text, `idle-${s.id}`, 'turn_end');
+            this.notify(s, 'sessions.turnEnd', `${pushName(s)}: waiting for you`, text, `idle-${s.id}`, 'turn_end');
           };
           if (mergeSpeaks && idleWork) void idleWork.then((told) => !told && waiting(), waiting);
           else waiting();
@@ -1567,6 +1632,11 @@ export class Sessions {
     if (s.kind === 'orchestrator') {
       if (!this.orchestratorRpc) throw new Error('Orchestrator tools are not available');
       return this.orchestratorRpc(s, method, p);
+    }
+    // a planning session too; it only reads
+    if (s.kind === 'plan') {
+      if (!this.plans) throw new Error('Planning tools are not available');
+      return this.plans.rpc(s, method, p);
     }
     // a disabled project (DISP-59): the agent reads, but writes nothing (the assistant: checked per project)
     if (s.kind !== 'assistant' && RPC_WRITES.includes(method)) assertWritable(this.store, s.project_id);
@@ -2012,6 +2082,7 @@ export class Sessions {
       // read-only checkouts of every project it spans; a local repo only where this worker has an ok copy
       return orchestratorCheckouts(this.store, this.orchestrationOf?.(s)?.repos ?? [], s.worker_id);
     }
+    if (s.kind === 'plan') return this.plans?.repos(s) ?? [];
     const repos = s.project_id ? this.store.repos(s.project_id) : [];
     // a release works on its one repo
     const own = s.release ? repos.filter((r) => r.id === s.release!.repo_id) : repos;
@@ -2045,9 +2116,12 @@ export class Sessions {
     else this.updating.delete(workerId);
   }
 
-  /** A message to this session now would be cut off by an update: it waits, as for a worker that is away. */
+  /**
+   * A message to this session now would be cut off by an update, or go to a worker that cannot run a
+   * planning session (it would take it for a work session): it waits, as for a worker that is away.
+   */
   private held(s: Session) {
-    return !!this.hold || (s.worker_id != null && this.updating.has(s.worker_id));
+    return !!this.hold || !!this.unfit(s) || (s.worker_id != null && this.updating.has(s.worker_id));
   }
 
   /**
@@ -2139,6 +2213,12 @@ export class Sessions {
       // it restarts for its update (DISP-112): what starts now would be cut off
       if (this.updating.has(link.workerId)) {
         wait(`Waiting for worker ${name} (updating)`);
+        continue;
+      }
+      // an older worker would run it as a plain work session, with GitHub access
+      const unfit = this.unfit(next);
+      if (unfit) {
+        wait(unfit);
         continue;
       }
       const chat = CHAT_KINDS.includes(next.kind);
@@ -2299,6 +2379,7 @@ export class Sessions {
     const project = s.project_id ? this.store.project(s.project_id) : undefined;
     const schedule = s.kind === 'planner' && s.schedule_id ? this.store.schedule(s.schedule_id) : undefined;
     const orchestration = s.kind === 'orchestrator' ? this.orchestrationOf?.(s) ?? null : null;
+    const planFirst = s.kind === 'plan' ? this.store.planProjects(s.id)[0] : undefined;
     // the Assistant chat's model, as its owner picks it now (DISP-298): each message goes with the latest choice
     const chatModel = s.kind === 'assistant' ? getChatModel(this.store.db, s.started_by) : 'default';
     if (isRefusal(identity)) throw refusalError(identity);
@@ -2326,9 +2407,9 @@ export class Sessions {
       force_plan: s.force_plan,
       // 'default' is the server's default model and effort, so a worker always gets a named model
       // (DISP-117); an orchestrator stored with a model it may not run on (an old Haiku) runs on that too
-      options: withModelDefaults(s.kind === 'orchestrator' ? { ...s.options, model: orchestratorModel(s.options.model) } : s.options, getModelDefaults(this.store.db)),
+      options: withModelDefaults(s.kind === 'orchestrator' || s.kind === 'plan' ? { ...s.options, model: orchestratorModel(s.options.model) } : s.options, getModelDefaults(this.store.db)),
       claude_account: s.claude_account,
-      github_account: user ? null : (project ?? orchestration?.first)?.github_account ?? null,
+      github_account: user ? null : (project ?? orchestration?.first ?? planFirst)?.github_account ?? null,
       ...(user ? { github: { token: user.token, login: user.login, git_name: user.git_name, git_email: user.git_email } } : {}),
       resume,
       resume_note: resumeNote,
@@ -2344,6 +2425,7 @@ export class Sessions {
       ...(s.github_check ? { github_check: true } : {}),
       ...(this.signedRepos(s)?.length ? { signed_repos: this.signedRepos(s) } : {}),
       ...(orchestration ? { orchestration: orchestration.spec } : {}),
+      ...(s.kind === 'plan' && this.plans ? { plan: this.plans.spec(s) } : {}),
     };
   }
 
@@ -2461,8 +2543,11 @@ export class Sessions {
     this.ownWorker(workerId, s.started_by);
     if (FINAL_STATUSES.includes(s.status)) throw new SessionError('This session has ended; start a new batch instead.');
     if (s.worker_id === workerId) return s;
-    const project = s.project_id ? this.store.project(s.project_id) ?? null : null;
-    const local = project ? this.store.repos(project.id).filter((r) => r.kind === 'local') : [];
+    const projects = s.kind === 'plan' ? this.store.planProjects(s.id) : s.project_id ? [this.store.project(s.project_id)].filter((p) => !!p) : [];
+    const project = projects[0] ?? null;
+    const unfit = s.kind === 'plan' ? this.planProblem(workerId) : null;
+    if (unfit) throw new SessionError(unfit);
+    const local = projects.flatMap((p) => this.store.repos(p.id)).filter((r) => r.kind === 'local');
     if (local.length) {
       if (s.status !== 'queued' || s.sdk_session_id) throw new SessionError("This session works on local repos and has started: its branch is in this worker's copy, so it cannot move.");
       const why = placementProblem(this.store, local, workerId);

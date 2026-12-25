@@ -13,6 +13,8 @@ A personal, Linear-style tracker for your projects that also runs **Claude Code*
   another session.
 - Or open a **planning chat**: Claude reads the code and the tracker and proposes the next batch as
   a card you edit and start.
+- Or **plan a change** first, also over several projects: Claude reads the code, asks what is open and
+  shows mockups that you click through on your phone. Tap a place on a page to comment on it.
 - Sessions are normal multi-turn Claude Code. Claude's questions and plan approvals show up as
   cards, with a **push notification** to your phone. **Activity** shows all running work across
   projects and the open item discussions (drag one left, or **Close** on desktop, to close it; one
@@ -182,6 +184,35 @@ hold, in progress or in review, and it cannot take an item off hold. It can tria
 scope says so. The run shows in the session list, and its last message is the result. Times are in
 the server's time zone: `TZ`, default `UTC` in Docker (see [Configuration](#configuration)). A run missed while the server was down
 starts when the server is back, if that is less than 6 hours after its time.
+
+**Planning session.** To work out a change before anything is built, also over several projects:
+**Activity → Plan a change**. You give the topic (a few words are enough), the projects, and the
+model and effort (as set for the orchestrator, unless you pick others). It is a session of its own,
+started from Activity; the planning chat above picks the next batch and is something else.
+
+- *What it can do.* It has a checkout of each repo in a folder of its own, set to the newest default
+  branch at every message. It reads the code and the trackers, can run a project there and look at
+  its screens in a browser, and asks you what is open. It has no GitHub access and no way to publish
+  code, and it does not change items. It has no MCP server but
+  Dispatch's own, whatever your Claude settings, plugins or claude.ai connect. A dev server that it
+  leaves running as a background task of Claude is stopped at the end of a turn; one that a command
+  detached by itself (`nohup … &`) is not, and Claude is told not to do that.
+  A restart of the worker's systemd unit closes such leftovers, as it stops everything in the unit.
+- *Pages.* Its mockups, diagrams and pictures come in the session's **Pages** tab, each with all its
+  versions. An open page has two modes: **Use** (try it: buttons and screens work) and **Comment**
+  (tap a place and say what should change). **Phone** and **Desktop** set the width.
+- *Comments* stay unsent, and only you see them, until you press **Send**: then they go to the
+  session together, as one message. The next version answers each one: done, or not done and why.
+- *Pages are sealed.* A page is one file that loads nothing from elsewhere. It runs in a frame that
+  cannot read Dispatch, act as you or load anything from the network, and it does not open outside Dispatch.
+  Two known limits, which the owner accepted. A page can make the browser look up a host name of
+  its choice, and such a name can carry a little data. And no browser has a policy against WebRTC, so a
+  script in front of the page blocks it by a list: every way we know of is tested, but a page written to
+  attack may find another, and send what is in it or typed into it. So keep real data and passwords out of a page, as Claude is told to.
+- *It needs* a worker of this version with a Chrome or Chromium: `BROWSER_PATH`, or else the usual
+  places (see [Configuration](#configuration)). The start form says when no connected worker has one.
+  To see the pages, open Dispatch over https (or on localhost) in a current browser; on an iPhone or
+  iPad, iOS 16.4 or newer. Over plain http, or in an older browser, a page does not show.
 
 **Orchestrator.** For a goal that takes several batches, also over several projects: **Activity →
 New orchestration**. You give the goal, the projects it may work in, how many batches may run at
@@ -386,6 +417,7 @@ file: `NAME_FILE=/run/secrets/name` (swarm and Kubernetes secrets).
 | `AGENT_OPTIONAL_PLUGINS` | | Plugins a batch turns on with a checkbox on its run options card, as a JSON list: `[{"name":"ponytail","plugin":"ponytail@ponytail","env":{"PONYTAIL_DEFAULT_MODE":"full"},"off_env":{"PONYTAIL_DEFAULT_MODE":"off"}}]`. `plugin` takes the same forms as in `AGENT_PLUGIN_DIRS`. `env` is set for a batch with the tick, `off_env` for every other session. Planners, orchestrators and chats never get the plugin. When `AGENT_SETTING_SOURCES` includes `user`, a session without the tick also has the plugin switched off in `enabledPlugins`. The card shows a checkbox only for the plugins of the batch's worker. |
 | `AGENT_SKILLS` | | Skill folders work sessions may load, separated by `:`. For skills in `~/.claude/skills` when `AGENT_SETTING_SOURCES` leaves out `user`. |
 | `AGENT_EXTRA_PATH`, `WINDOWS_PATH` | | Tool folders for agents; under WSL the Windows PATH is added unless `WINDOWS_PATH=off`. |
+| `BROWSER_PATH` | (searched) | The Chrome or Chromium that planning sessions look at screens and pages with. Without it: `google-chrome`, `chromium` or `chromium-browser` on the PATH, then the newest Chromium that Playwright downloaded in `~/.cache/ms-playwright`. See [Tools for agents](#tools-for-agents). |
 | `IDLE_CLOSE_MINUTES` | `10` | Close an idle Claude process after this long (it resumes on the next message). |
 | `RUNNER` | `claude` | `fake`: a scripted agent, to try the app without Claude. |
 | `UPDATE_BRANCH`, `UPDATE_GITHUB_ACCOUNT` | `main`, the first GitHub account | The release branch of Dispatch's own repo, and the account that fetches it: for the worker's own update, and for the check and the `DISPATCH_UPDATE_BRANCH` of a server update it runs. Set `UPDATE_BRANCH` to the same branch as on the server. `UPDATE_INSTALL_COMMAND`, `UPDATE_READY_SECONDS` and `UPDATE_SETTLE_SECONDS` work as for the server. See [Updates](#updates). |
@@ -850,6 +882,13 @@ Agents use the tools on the worker's PATH. Put extra tool folders first with `AG
 a Windows terminal does, so agents can run `powershell.exe` (and through it PowerPoint) and other
 Windows tools; a worker started by systemd does not get that PATH otherwise. `WINDOWS_PATH=off`
 turns it off. The worker logs what it added when it starts.
+
+Planning sessions need Chrome or Chromium on the worker: they look at your screens with it, and
+check every page they make. Dispatch does not install a browser. A worker that has none, or that
+runs an older version of Dispatch, is not offered for planning sessions; every other session runs
+there as before. The Docker worker image has no browser: add `chromium` to the `apt-get install` line of
+`docker/Dockerfile.worker` if you want planning sessions there. Point `BROWSER_PATH` at a browser
+that the worker does not find by itself, and restart the worker after you install one.
 
 ## Phone and push notifications
 

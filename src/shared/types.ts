@@ -10,7 +10,7 @@ export const ITEM_STATUSES = ['triage', 'backlog', 'todo', 'in_progress', 'in_re
 /** Items still to be done or under way: what agents and project counts list as open. */
 export const OPEN_ITEM_STATUSES: ItemStatus[] = ['triage', 'backlog', 'todo', 'in_progress', 'in_review'];
 export const SOURCE_KINDS = ['manual', 'retro', 'skill_run', 'user_report', 'agent_session'] as const;
-export const SESSION_KINDS = ['work', 'planner', 'assistant', 'discuss', 'release', 'orchestrator'] as const;
+export const SESSION_KINDS = ['work', 'planner', 'assistant', 'discuss', 'release', 'orchestrator', 'plan'] as const;
 /** Light read-only chats: no worker slot, not listed as agent work, no push when a reply is ready. */
 export const CHAT_KINDS: SessionKind[] = ['assistant', 'discuss'];
 export const SESSION_STATUSES = ['queued', 'running', 'waiting_input', 'idle', 'completed', 'failed', 'stopped'] as const;
@@ -480,7 +480,8 @@ export interface WorkerFacts {
   optional_plugins?: string[];
   /**
    * what it can do; 'github_cred': runs a session as its user's own GitHub account (DISP-63);
-   * 'self_update': knows the update messages (DISP-112). Missing from older workers.
+   * 'self_update': knows the update messages (DISP-112); 'plan': runs planning sessions, 'browser': has
+   * a Chrome or Chromium for them (DISP-317). Missing from older workers.
    */
   caps?: string[];
   /** the commit of Dispatch it runs, and whether it can update itself (DISP-112; missing from older workers) */
@@ -1154,6 +1155,15 @@ export const orchestrationInput = z.object({
   options: runOptions.default(DEFAULT_RUN_OPTIONS),
 });
 
+/** Starts a planning session (kind 'plan', DISP-317) over these projects. */
+export const planSessionInput = z.object({
+  topic: z.string().trim().min(1, 'Say what you want to plan.').max(10_000),
+  project_keys: z.array(z.string()).min(1, 'Pick at least one project.'),
+  /** left out: the starter's default for orchestrators (Settings) */
+  model: z.enum(ORCHESTRATOR_MODELS).optional(),
+  effort: z.enum(EFFORTS).optional(),
+});
+
 /** A person's default model and effort for the orchestrators they start. */
 export const orchestratorDefaults = z.object({ model: z.enum(ORCHESTRATOR_MODELS), effort: z.enum(EFFORTS) });
 export type OrchestratorDefaults = z.infer<typeof orchestratorDefaults>;
@@ -1275,6 +1285,32 @@ export interface PlanChange {
   created_at: string;
 }
 
+/** A page of a planning session (DISP-317): an HTML file or an image, with every version, newest first. */
+export interface PlanPage { id: number; session_id: number; name: string; kind: 'html' | 'image'; versions: PageVersion[] }
+export interface PageVersion { id: number; page_id: number; version: number; note: string; size: number; created_at: string }
+
+/** What a page says about itself goes to the owner and the agent as one short line: no line breaks, no hidden characters. */
+const pinText = (max: number) => z.string().transform((s) => s.replace(/[\s\p{C}]+/gu, ' ').trim().slice(0, max));
+const share = z.number().transform((n) => Math.min(1, Math.max(0, n)));
+/**
+ * Where a comment is pinned. `selector`: the element (null on an image), `text`: what it is, e.g. `button "Continue"`,
+ * `view`: the screen of the page, `x`, `y`: 0 to 1 in the element (on an image: in the image), `width`: the page's, in CSS pixels.
+ */
+export const pagePin = z.object({
+  selector: pinText(200).nullable(), text: pinText(200), view: pinText(100),
+  x: share, y: share, width: z.number().transform((n) => Math.round(Math.min(10_000, Math.max(1, n)))),
+});
+export type PagePin = z.infer<typeof pagePin>;
+const pageCommentText = z.string().trim().min(1, 'Write a comment first.').max(4000);
+export const pageCommentInput = z.object({ pin: pagePin, text: pageCommentText });
+export const pageCommentPatch = z.object({ text: pageCommentText });
+/** A comment on one version of a page. A draft is its writer's (the session's starter) until they send it. */
+export interface PageComment {
+  id: number; version_id: number; pin: PagePin; text: string;
+  state: 'draft' | 'sent' | 'handled' | 'declined';
+  reply: string | null; handled_version_id: number | null; created_at: string;
+}
+
 export type LiveEvent =
   | { t: 'hello' }
   | { t: 'session'; session: Session }
@@ -1297,6 +1333,8 @@ export type LiveEvent =
   | { t: 'orchestration'; orchestration: Orchestration }
   /** a session's manual tests changed (DISP-314); the id only: this goes to everyone, the tests are its driver's */
   | { t: 'manual_tests'; session_id: number }
+  /** a planning session's pages, or the comments on them, changed (DISP-317); only the id, as drafts are the starter's */
+  | { t: 'pages'; session_id: number }
   /** Dispatch's own updates changed (DISP-112): the Updates section reads again */
   | { t: 'update' };
 

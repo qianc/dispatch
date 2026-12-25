@@ -234,7 +234,7 @@ function ProposalCard({ o, mine, act, busy }: { o: Orchestration; mine: boolean;
   );
 }
 
-const useOrchestratorDefaults = () => useQuery({ queryKey: ['settings', 'orchestrator'], queryFn: () => api.get<OrchestratorDefaults>('/settings/orchestrator') });
+export const useOrchestratorDefaults = () => useQuery({ queryKey: ['settings', 'orchestrator'], queryFn: () => api.get<OrchestratorDefaults>('/settings/orchestrator') });
 
 /** Settings: the model and effort your new orchestrators start with. */
 export function OrchestratorDefaults() {
@@ -310,10 +310,10 @@ export function OrchestrationSettings({ o, onDone }: { o: Orchestration; onDone:
 }
 
 /** The projects an orchestrator may work in, as chips to tick; a `locked` one (a step works there) can't be taken off. */
-function ProjectChips({ projects, keys, setKeys, locked = [] }: { projects: ProjectSummary[]; keys: string[]; setKeys: (f: (k: string[]) => string[]) => void; locked?: string[] }) {
+export function ProjectChips({ label = 'Projects it may work in', projects, keys, setKeys, locked = [] }: { label?: string; projects: ProjectSummary[]; keys: string[]; setKeys: (f: (k: string[]) => string[]) => void; locked?: string[] }) {
   const toggle = (key: string) => setKeys((k) => (k.includes(key) ? k.filter((x) => x !== key) : [...k, key]));
   return (
-    <Field label="Projects it may work in" group>
+    <Field label={label} group>
       <div className="flex flex-wrap gap-1.5">
         {projects.map((p) => {
           const fixed = locked.includes(p.key);

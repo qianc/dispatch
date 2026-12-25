@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router';
 import type { Attention, OpenProposal } from '../../../src/shared/types.ts';
 import { api, type Project, type Repo } from '../api.ts';
 import { useChosenWorker, useRunOptions, useSentOptions } from './batch.tsx';
+import { sureToEnd } from './planSession.tsx';
 import { useCardEdits, useCardPicks, useProposalActions } from './proposals.ts';
 import { SignInPanel } from './signIn.tsx';
 import { Button, ErrorText, cx } from './ui.tsx';
@@ -89,9 +90,10 @@ export const nextStepsOnPage = (s: { kind: string }, a: Attention) =>
 /**
  * What an idle session needs, with buttons. Ready-made replies are sent and open the session so
  * you see the answer; "Mark as complete" closes it in place, and so does "Move to Finalize", which
- * is there when it has manual tests left to do (DISP-314).
+ * is there when it has manual tests left to do (DISP-314). A planning session's end deletes its folder:
+ * it asks first, and is not the button that stands out, as most of its turns only wait for a reply (DISP-317).
  */
-export function NextSteps({ sessionId, projectKey, attention, compact, openTests = 0, canMove = false }: { sessionId: number; projectKey?: string | null; attention: Attention; compact?: boolean; openTests?: number; canMove?: boolean }) {
+export function NextSteps({ sessionId, kind, projectKey, attention, compact, openTests = 0, canMove = false }: { sessionId: number; kind?: string; projectKey?: string | null; attention: Attention; compact?: boolean; openTests?: number; canMove?: boolean }) {
   const nav = useNavigate();
   const qc = useQueryClient();
   const send = useMutation({
@@ -115,13 +117,15 @@ export function NextSteps({ sessionId, projectKey, attention, compact, openTests
       for (const queryKey of [['inbox'], ['session', sessionId], ['sessions'], ['manual-tests'], ['session-tests', sessionId]]) qc.invalidateQueries({ queryKey });
     },
   });
+  const plans = kind === 'plan';
+  const end = () => (!plans || sureToEnd('Mark this planning session as complete?')) && complete.mutate();
   const busy = send.isPending || complete.isPending || move.isPending;
   const asks = asksFor(attention);
   // a signed-out account: Retry comes first, so the owner does not close the work by mistake (DISP-60)
   if (attention.kind === 'login') {
     return (
       <div className={cx(compact ? '' : 'mt-2.5')}>
-        <SignInPanel sessionId={sessionId} help={attention.login} busy={busy} onComplete={() => complete.mutate()} />
+        <SignInPanel sessionId={sessionId} help={attention.login} busy={busy} onComplete={end} />
         <ErrorText error={complete.error} />
       </div>
     );
@@ -130,7 +134,7 @@ export function NextSteps({ sessionId, projectKey, attention, compact, openTests
     <div className={cx('flex flex-wrap gap-2', compact ? '' : 'mt-2.5')}>
       {/* the same primary button wherever closing it is the next step: merged, a turn with no ready-made reply (DISP-113), a finished orchestrator (DISP-121) */}
       {(attention.kind === 'merged' || attention.kind === 'turn' || attention.kind === 'finished') && (
-        <Button small variant="primary" disabled={busy} onClick={() => complete.mutate()}>✓ Mark as complete</Button>
+        <Button small variant={plans ? undefined : 'primary'} disabled={busy} onClick={end}>✓ Mark as complete</Button>
       )}
       {canMove && openTests > 0 && <Button small disabled={busy} onClick={() => move.mutate()}>Move to Finalize</Button>}
       {(attention.kind === 'review' || attention.kind === 'merge_blocked' || attention.kind === 'checking' || attention.kind === 'merging') && (

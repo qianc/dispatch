@@ -2,13 +2,16 @@
 import { createSdkMcpServer, tool, type SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { readFile as readBytes, readdir, realpath, stat } from 'node:fs/promises';
+import { mkdir, readFile as readBytes, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
+import { checkPage, crops, findBrowser, look, sessionFile } from './browser.ts';
+import { pageKind, pageProblem, pageTooLarge } from '../shared/pages.ts';
 import { MAX_IMAGE_BYTES, sniffImage } from '../shared/chatImages.ts';
+import { PLAN_DIR } from './workspace.ts';
 import { groupCounts, parseSections } from '../shared/markdownSections.ts';
 import type { RpcMethod } from '../shared/protocol.ts';
-import { CHECK_LEVELS, FIX_TOUCHES, ITEM_STATUSES, MINOR_CHANGES, crossProjectSummary, type CrossProjectRequest, type SessionKind } from '../shared/types.ts';
+import { CHECK_LEVELS, FIX_TOUCHES, ITEM_STATUSES, MINOR_CHANGES, crossProjectSummary, type CrossProjectRequest, type PagePin, type SessionKind } from '../shared/types.ts';
 
 export type Rpc = (method: RpcMethod, params: unknown) => Promise<unknown>;
 
@@ -496,6 +499,141 @@ function orchestratorTools(rpc: Rpc, editItems: boolean): SdkMcpToolDefinition<a
   ];
 }
 
+const withBrowserHere = () => {
+  const exe = findBrowser(process.env);
+  if (!exe) throw new Error('This worker has no Chrome or Chromium any more. Tell the owner: install one there, or set BROWSER_PATH.');
+  return exe;
+};
+
+/** At most this many pictures in one answer; the newest comments get them. */
+const MAX_PICTURES = 20;
+
+/** Pictures of what comments on HTML pages are about, by comment. None is no reason to keep the comments back. */
+async function pagePictures(rpc: Rpc, list: { comment_id: number; page: string; version: number; kind: string; pin: PagePin }[]): Promise<Map<number, Buffer>> {
+  const out = new Map<number, Buffer>();
+  const exe = findBrowser(process.env);
+  if (!exe) return out;
+  const byVersion = new Map<string, typeof list>();
+  for (const c of list.filter((x) => x.kind === 'html' && x.pin.selector).slice(-MAX_PICTURES)) {
+    const key = `${c.version} ${c.page}`;
+    byVersion.set(key, [...(byVersion.get(key) ?? []), c]);
+  }
+  for (const group of byVersion.values()) {
+    try {
+      const page = (await rpc('page_content', { name: group[0].page, version: group[0].version })) as { data: string };
+      const made = await crops(exe, Buffer.from(page.data, 'base64').toString('utf8'), group.map((c) => c.pin));
+      made.forEach((b, i) => b && out.set(group[i].comment_id, b));
+    } catch (e) {
+      console.warn('no pictures for comments on a page:', (e as Error).message);
+    }
+  }
+  return out;
+}
+
+/** A planning session (DISP-317): it reads the trackers of its projects, and looks at screens. `dir`: its folder. */
+export function planTools(rpc: Rpc, dir: string): SdkMcpToolDefinition<any>[] {
+  return [
+    tool('list_projects', 'The projects of this plan, with repos and scales.', {}, call(rpc, 'list_projects')),
+    tool('list_items', 'List open tracker items of a project of this plan (key, title, type, status, importance, effort).', {
+      project_key: z.string().describe('Project key, e.g. HC'),
+      status: z.array(z.string()).optional().describe('Filter by status; default: all open statuses (not hold, done or canceled)'),
+      type: z.enum(['backlog', 'bug']).optional(),
+    }, call(rpc, 'list_items')),
+    tool('get_item', 'Read one item with its description, comments, source and image list.', { key: z.string().describe('Item key with its project, e.g. HC-42') }, call(rpc, 'get_item')),
+    viewImage(rpc),
+    tool('look', 'Open a screen in a browser and look at it: screenshots at phone and desktop width, and the errors on the page. For an app you started on this machine, or an HTML file in your folder. It opens a new page each time.', {
+      target: z.string().describe('An http address on this machine, e.g. http://localhost:5173/items, or the path of a file from the session folder, e.g. _plan/mockup.html'),
+      widths: z.array(z.enum(['phone', 'desktop'])).optional().describe('Default: both'),
+      steps: z.array(z.object({
+        do: z.enum(['click', 'type', 'press', 'wait']),
+        selector: z.string().optional().describe('A CSS selector, or a Playwright one such as text=Continue'),
+        text: z.string().optional().describe('type: the text. press: the key, e.g. Enter'),
+        ms: z.number().int().min(0).max(10_000).optional().describe('wait without a selector: how long'),
+      })).max(30).optional().describe('What to do before the screenshot, in order'),
+      api: z.string().optional().describe("A JSON file in your folder that answers the app's API calls with made-up data: [{ \"url\": \"**/api/items\", \"method\": \"GET\", \"status\": 200, \"json\": [] }]. The first entry that fits answers; other calls go to the app's server"),
+    }, async (p) => {
+      try {
+        const { shots, errors } = await look(withBrowserHere(), dir, p);
+        return {
+          content: [
+            ...shots.flatMap((s) => [{ type: 'text' as const, text: `At ${s.width} width:` }, { type: 'image' as const, data: s.jpeg.toString('base64'), mimeType: 'image/jpeg' }]),
+            { type: 'text' as const, text: errors.length ? `Errors on the page:\n${errors.map((e) => `- ${e}`).join('\n')}` : 'No errors on the page.' },
+          ],
+        };
+      } catch (e) {
+        return fail(e);
+      }
+    }),
+    tool('publish_page', 'Show the owner a page in the Dispatch app: a mockup, a diagram, a document. The same name again makes the next version of that page. The page is opened first the way the owner sees it, and is refused when something breaks: the answer says what.', {
+      name: z.string().describe('What the owner sees in the list of pages, e.g. "Sign in"'),
+      path: z.string().describe('The file, from the session folder, e.g. _plan/sign-in.html: one HTML file with everything inside it, or an image (PNG, JPEG, GIF, WebP). At most 10 MB'),
+      note: z.string().optional().describe('What is new in this version, in one line'),
+      handled: z.array(z.object({
+        comment_id: z.number().int(),
+        reply: z.string().describe('What you did, in one line'),
+      })).optional().describe('The comments of the owner that this version deals with'),
+    }, async ({ path, ...p }) => {
+      try {
+        const file = await sessionFile(dir, path);
+        const large = pageTooLarge((await stat(file)).size);
+        if (large) throw new Error(large);
+        const data = await readBytes(file);
+        const problem = pageProblem(data);
+        if (problem) throw new Error(problem);
+        const errors = pageKind(data) === 'html' ? await checkPage(withBrowserHere(), data.toString('utf8')) : [];
+        if (errors.length) throw new Error(`the page is not published, because it has errors when it is sealed off (no network, no storage, no other files). Fix them and publish it again:\n${errors.map((e) => `- ${e}`).join('\n')}`);
+        return ok(await rpc('publish_page', { ...p, data: data.toString('base64') }));
+      } catch (e) {
+        return fail(e);
+      }
+    }),
+    tool('page_comments', "The owner's comments on your pages that you have not answered yet: where each one is, with a picture when the element is on the page's first screen.", {
+      all: z.boolean().optional().describe('Also the ones you answered'),
+    }, async (p) => {
+      try {
+        const list = (await rpc('page_comments', p)) as { comment_id: number; page: string; version: number; kind: 'html' | 'image'; where: string; pin: PagePin; text: string; state: string; reply: string | null }[];
+        if (!list.length) return ok(p.all ? 'No comments.' : 'No open comments.');
+        const pictures = await pagePictures(rpc, list);
+        return {
+          content: list.flatMap((c) => {
+            const picture = pictures.get(c.comment_id);
+            const text = [
+              `Comment ${c.comment_id} on ${c.where}${c.state === 'sent' ? '' : ` (${c.state}: ${c.reply})`}:`, c.text,
+              c.pin.selector && `Element: ${c.pin.selector}`,
+              !picture && c.kind === 'html' && '(no picture: the element is not on the first screen of the page, or could not be found)',
+            ].filter(Boolean).join('\n');
+            return [{ type: 'text' as const, text }, ...(picture ? [{ type: 'image' as const, data: picture.toString('base64'), mimeType: 'image/jpeg' }] : [])];
+          }),
+        };
+      } catch (e) {
+        return fail(e);
+      }
+    }),
+    tool('answer_comment', 'Say what you did with a comment of the owner that no new version deals with, or why you did not do it. The owner sees it at the comment.', {
+      comment_id: z.number().int(),
+      done: z.boolean().describe('False when you did not do what it asks'),
+      note: z.string().min(1).describe('What you did, or why not, in a line or two'),
+    }, call(rpc, 'answer_comment')),
+    tool('restore_page', 'Get a published page back as a file in _plan, to go on from it: for a version you no longer have.', {
+      name: z.string().describe('The name of the page'),
+      version: z.number().int().optional().describe('Default: the newest'),
+    }, async (p) => {
+      try {
+        const page = (await rpc('page_content', p)) as { page: string; version: number; ext: string; data: string };
+        const slug = page.page.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'page';
+        const path = `${PLAN_DIR}/${slug}-v${page.version}.${page.ext}`;
+        await mkdir(join(dir, PLAN_DIR), { recursive: true });
+        await writeFile(join(dir, path), Buffer.from(page.data, 'base64'), { flag: 'wx' }).catch((e: NodeJS.ErrnoException) => {
+          throw e.code === 'EEXIST' ? new Error(`${path} is there already. Use it, or move it away first.`) : e;
+        });
+        return ok(`"${page.page}" version ${page.version} is in ${path}.`);
+      } catch (e) {
+        return fail(e);
+      }
+    }),
+  ];
+}
+
 const noFiles = async () => {
   throw new Error('File reading is not available here');
 };
@@ -513,6 +651,7 @@ export function dispatchMcp(kind: SessionKind, rpc: Rpc, readFile: (path: string
   const crossTools = cross && !scheduled && (kind === 'planner' || kind === 'discuss') ? crossProjectTools(rpc, cross.ownKey, cross.ask) : [];
   if (kind === 'assistant') return createSdkMcpServer({ name: 'dispatch', version: '1.0.0', tools: assistantTools(rpc, readFile, list, cwd, cross?.ask) });
   if (kind === 'orchestrator') return createSdkMcpServer({ name: 'dispatch', version: '1.0.0', tools: orchestratorTools(rpc, editItems) });
+  if (kind === 'plan') return createSdkMcpServer({ name: 'dispatch', version: '1.0.0', tools: planTools(rpc, cwd!) });
   if (kind === 'discuss') {
     return createSdkMcpServer({
       name: 'dispatch',

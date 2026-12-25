@@ -50,10 +50,12 @@ import { HostedGit } from './hosted.ts';
 import { gitRoutes } from './routes/git.ts';
 import { scheduleRoutes } from './routes/schedules.ts';
 import { orchestrationRoutes } from './routes/orchestrations.ts';
+import { planRoutes } from './routes/plans.ts';
 import { manualTestRoutes } from './routes/manualTests.ts';
 import { costRoutes } from './routes/costs.ts';
 import { Scheduler } from './scheduler.ts';
 import { Orchestrator } from './orchestrator.ts';
+import { Plans } from './plans.ts';
 import { disabledMessage, refusedWrite } from './projectLock.ts';
 import { readOnlyMessage, refusedSession } from './sessionGuard.ts';
 import { runningVersion } from '../update/version.ts';
@@ -66,6 +68,10 @@ declare module 'fastify' {
   interface FastifyRequest {
     /** who made this /api request (set by the access hook) */
     principal?: Principal;
+  }
+  interface FastifyReply {
+    /** a page of a planning session, given to a frame in Dispatch: it has framing headers of its own (routes/plans.ts) */
+    framed: boolean;
   }
 }
 
@@ -239,7 +245,10 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   sessions.orchestratorRpc = (s, method, params) => orchestrator.rpc(s, method, params);
   sessions.orchestrationOf = (s) => orchestrator.spans(s);
   janitor.orchestrationOf = (s) => orchestrator.spans(s);
-  const ctx: Ctx = { cfg, store, auth, access, devices, users, identities, secretKeyFile: secretKey.generatedFile, bus, hub, workers, hosted, sessions, github, notifier, attachments, janitor, scheduler, orchestrator, version, updates };
+  const plans = new Plans({ store, sessions, bus, attachments, orchestrator: () => ctx.orchestrator });
+  sessions.plans = plans;
+  janitor.planRepos = (s) => plans.repos(s);
+  const ctx: Ctx = { cfg, store, auth, access, devices, users, identities, secretKeyFile: secretKey.generatedFile, bus, hub, workers, hosted, sessions, github, notifier, attachments, janitor, scheduler, orchestrator, plans, version, updates };
   if (!opts.dbFile || opts.dbFile !== ':memory:') {
     janitor.start();
     scheduler.start();
@@ -255,6 +264,7 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   app.addHook('onRoute', (r) => {
     for (const m of [r.method].flat()) routes.push(`${m} ${r.url}`);
   });
+  app.decorateReply('framed', false);
   await app.register(cookie);
   await app.register(websocket);
   // a cap per client on every route, and a wait after too many bad tokens (DISP-305)
@@ -263,12 +273,15 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
 
   // Every response: never shown in a frame (the consent page /authorize would be a clickjacking
   // target), no MIME sniffing, no referrer to other sites. The app's page also gets the full policy.
-  // A route's own policy (e.g. sandbox, the consent page) is kept.
+  // A route's own policy (e.g. sandbox, the consent page) is kept. Only a planning session's page goes
+  // into a frame, one of Dispatch's own (DISP-317).
   app.addHook('onSend', (_req, reply, payload, done) => {
     const own = reply.getHeader('content-security-policy');
     const html = String(reply.getHeader('content-type') ?? '').startsWith('text/html');
-    reply.header('content-security-policy', own ? `${String(own)}; frame-ancestors 'none'` : html ? APP_CSP : "frame-ancestors 'none'");
-    reply.header('x-frame-options', 'DENY');
+    if (!reply.framed) {
+      reply.header('content-security-policy', own ? `${String(own)}; frame-ancestors 'none'` : html ? APP_CSP : "frame-ancestors 'none'");
+      reply.header('x-frame-options', 'DENY');
+    }
     if (!reply.hasHeader('x-content-type-options')) reply.header('x-content-type-options', 'nosniff');
     reply.header('referrer-policy', 'same-origin');
     done(null, payload);
@@ -384,6 +397,7 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   imageRoutes(app, ctx);
   scheduleRoutes(app, ctx);
   orchestrationRoutes(app, ctx);
+  planRoutes(app, ctx);
   manualTestRoutes(app, ctx);
   costRoutes(app, ctx);
   githubRoutes(app, ctx);

@@ -19,6 +19,7 @@ import { Projects } from './pages/Projects.tsx';
 import { Project } from './pages/Project.tsx';
 import { ItemDetail } from './pages/ItemDetail.tsx';
 import { SessionView } from './pages/Session.tsx';
+import { PageViewer } from './pages/PageViewer.tsx';
 import { SourceView } from './pages/Source.tsx';
 import { PrView } from './pages/Pr.tsx';
 import { Settings } from './pages/Settings.tsx';
@@ -58,6 +59,7 @@ const router = createBrowserRouter([
     { path: '/costs', element: <Costs /> },
     { path: '/items/:id', element: <ItemDetail /> },
     { path: '/s/:id', element: <SessionView /> },
+    { path: '/s/:id/pages/:pageId', element: <PageViewer /> },
     { path: '/sources/:id', element: <SourceView /> },
     { path: '/pr/:id', element: <PrView /> },
     { path: '/settings', element: <Settings /> },

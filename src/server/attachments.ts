@@ -1,5 +1,6 @@
 // Images kept as files: from agent tool results under DATA_DIR/attachments/<session>/, and images
-// added to items under DATA_DIR/attachments/items/<item>/.
+// added to items under DATA_DIR/attachments/items/<item>/. Also the pages of planning sessions, under
+// DATA_DIR/attachments/pages/<session>/.
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -8,6 +9,7 @@ import { sniffImage } from '../shared/chatImages.ts';
 
 const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
 const FILE = /^[0-9a-f-]{36}\.(png|jpg|gif|webp)$/;
+const PAGE_FILE = /^[0-9a-f-]{36}\.(html|png|jpg|gif|webp)$/;
 const TYPE: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
 
 export class Attachments {
@@ -83,6 +85,23 @@ export class Attachments {
     mkdirSync(join(this.dir, String(sessionId)), { recursive: true });
     for (const f of files) {
       if (FILE.test(f) && existsSync(join(this.dir, 'pending', f))) renameSync(join(this.dir, 'pending', f), join(this.dir, String(sessionId), f));
+    }
+  }
+
+  /** Store a version of a planning session's page (DISP-317), under pages/<session>/. */
+  savePage(sessionId: number, data: Buffer): string {
+    const file = `${randomUUID()}.${EXT[sniffImage(data) ?? ''] ?? 'html'}`;
+    mkdirSync(join(this.dir, 'pages', String(sessionId)), { recursive: true });
+    writeFileSync(join(this.dir, 'pages', String(sessionId), file), data);
+    return file;
+  }
+
+  async readPage(sessionId: number, file: string): Promise<{ type: string; data: Buffer } | null> {
+    if (!PAGE_FILE.test(file)) return null;
+    try {
+      return { type: TYPE[file.split('.')[1]] ?? 'text/html; charset=utf-8', data: await readFile(join(this.dir, 'pages', String(sessionId), file)) };
+    } catch {
+      return null;
     }
   }
 

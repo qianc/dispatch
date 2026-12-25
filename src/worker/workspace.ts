@@ -2,7 +2,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { copyFile, mkdir, readdir, rm, rmdir, writeFile } from 'node:fs/promises';
 import { homedir, hostname, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -28,6 +28,9 @@ const procEnv = () => {
   const extra = repoEnv.getStore();
   return extra ? { ...process.env, ...extra } : process.env;
 };
+
+/** Also a link to nothing. */
+const isLink = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
 
 /**
  * A merge message without the owner's private words (DISP-57): the repo's pre-push hook
@@ -187,6 +190,9 @@ export interface Leftover {
 }
 export interface TidyResult { repo: string; worktree: 'none' | 'removed' | 'removed (stale snapshot)' | 'kept (uncommitted changes)'; branch: string }
 
+/** A planning session's own folder, beside its checkouts (DISP-317). */
+export const PLAN_DIR = '_plan';
+
 export class Workspaces {
   readonly root: string;
   private remoteBase: string;
@@ -344,10 +350,31 @@ export class Workspaces {
    * dir; a path test would miss an owner's repo that is itself a linked worktree (DISP-248 #89).
    */
   static isAttached(wt: string, repo: Repo) {
-    if (!repo.local_path || !existsSync(join(wt, '.git'))) return false;
+    return !!repo.local_path && Workspaces.sharesGit(wt, repo.local_path);
+  }
+
+  /** Is `wt` a worktree of the repo at `home`? A folder with no .git is none, also when a folder above it is one. */
+  private static sharesGit(wt: string, home: string) {
+    if (!existsSync(join(wt, '.git'))) return false;
     const common = (dir: string) => realpathSync(resolve(dir, execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd: dir, encoding: 'utf8', env: procEnv(), stdio: ['ignore', 'pipe', 'ignore'] }).trim()));
     try {
-      return common(wt) === common(repo.local_path);
+      return common(wt) === common(home);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Is `wt` itself, and no other folder, the worktree that its git entry stands for? Not when it, or a
+   * folder above it in the workspaces, is a link, nor when it has another worktree's .git: git would
+   * then change that one, which can be another session's (DISP-317).
+   */
+  private ownTree(wt: string): boolean {
+    try {
+      const path = join(realpathSync(this.root), relative(this.root, wt));
+      const entry = execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: wt, encoding: 'utf8', env: procEnv(), stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      // from git 2.48 the path can be relative, to the entry's folder (worktree.useRelativePaths)
+      return realpathSync(wt) === path && realpathSync(resolve(entry, readFileSync(join(entry, 'gitdir'), 'utf8').trim())) === join(path, '.git');
     } catch {
       return false;
     }
@@ -405,16 +432,21 @@ export class Workspaces {
    * New worktrees are added to `created` (their setup command runs before the agent starts).
    */
   async prepare(spec: StartSpec, created: { repo: Repo; wt: string }[] = []): Promise<string> {
+    // its agent can put a link here: removing a broken checkout would then remove what it points to
+    if (spec.kind === 'plan' && isLink(this.sessionDir(spec.session_id))) await rm(this.sessionDir(spec.session_id));
     await mkdir(this.sessionDir(spec.session_id), { recursive: true });
     for (const repo of spec.repos) {
       await this.withRepo(repo, async () => {
         const wt = this.repoDir(spec.session_id, repo);
-        const attached = existsSync(wt) ? Workspaces.isAttached(wt, repo) : Workspaces.attachedMode(repo);
+        // a planning session: never of the owner's repo, whatever its agent put there
+        const attached = spec.kind !== 'plan' && (existsSync(wt) ? Workspaces.isAttached(wt, repo) : Workspaces.attachedMode(repo));
         // attached: worktrees of the owner's repo, from its current local default branch
         const owner = attached ? repo.local_path! : await this.ensureCache(repo);
         const base = attached ? `refs/heads/${repo.default_branch}` : `origin/${repo.default_branch}`;
-        if (existsSync(wt)) {
-          if (!spec.branch) await git(['checkout', '--detach', base], wt);
+        // a checkout it broke is made again
+        if (spec.kind === 'plan' && (existsSync(wt) || isLink(wt)) && !(await this.putBack(wt, owner, base))) await rm(wt, { recursive: true, force: true });
+        else if (existsSync(wt)) {
+          if (spec.kind !== 'plan' && !spec.branch) await git(['checkout', '--detach', base], wt);
           return;
         }
         await run('git', ['worktree', 'prune'], owner);
@@ -434,7 +466,25 @@ export class Workspaces {
         created.push({ repo, wt });
       }, spec.github);
     }
+    if (spec.kind === 'plan') {
+      await mkdir(join(this.sessionDir(spec.session_id), PLAN_DIR), { recursive: true });
+      return this.sessionDir(spec.session_id);
+    }
     return spec.repos.length === 1 ? this.repoDir(spec.session_id, spec.repos[0]) : this.sessionDir(spec.session_id);
+  }
+
+  /**
+   * A planning session's checkout, back on `base` with every edit dropped (DISP-317). What git ignores
+   * stays (node_modules). -ff: also a repo that the agent cloned into it. False: it is no checkout of
+   * this clone any more, or another session's, or git cannot do it (a lock that a killed git left).
+   */
+  private async putBack(wt: string, clone: string, base: string): Promise<boolean> {
+    // else git would reset the repo that this folder is part of
+    if (!Workspaces.sharesGit(wt, clone) || !this.ownTree(wt)) return false;
+    for (const args of [['reset', '-q', '--hard'], ['clean', '-ffdq'], ['checkout', '-q', '--detach', base]]) {
+      if ((await run('git', args, wt)).code !== 0) return false;
+    }
+    return true;
   }
 
   /** The commit each of a session's checkouts is on (null: none yet). */
@@ -988,6 +1038,11 @@ export class Workspaces {
    * when `force`), and its branch where it is merged (`deleteMerged`). Unmerged branches stay.
    */
   async tidy(sessionId: number, repos: Repo[], branch: string | null, opts: { deleteMerged: boolean; force: boolean; mergedHint?: number[]; mergedHeads?: MergedHead[]; keepDir?: boolean }): Promise<TidyResult[]> {
+    // a link that the session's agent made: what it points to is not this session's (DISP-317)
+    if (opts.force && isLink(this.sessionDir(sessionId))) {
+      await rm(this.sessionDir(sessionId));
+      return [];
+    }
     const found = await this.leftovers(sessionId, repos, branch, opts.mergedHint, opts.mergedHeads);
     const out: TidyResult[] = [];
     for (const l of found) {
@@ -1001,8 +1056,9 @@ export class Workspaces {
           if (unsaved && !opts.force) r.worktree = 'kept (uncommitted changes)';
           else {
             const owner = Workspaces.isAttached(wt, repo) ? repo.local_path! : this.cacheDir(repo);
-            const res = await run('git', ['worktree', 'remove', '--force', wt], owner);
-            if (res.code !== 0) await rm(wt, { recursive: true, force: true });
+            // git follows a link, to a worktree that is not this session's
+            const removed = !isLink(wt) && (await run('git', ['worktree', 'remove', '--force', wt], owner)).code === 0;
+            if (!removed) await rm(wt, { recursive: true, force: true });
             await run('git', ['worktree', 'prune'], owner);
             r.worktree = l.stale ? 'removed (stale snapshot)' : 'removed';
           }
@@ -1023,7 +1079,9 @@ export class Workspaces {
     // the session folder goes once nothing is left in it; keepDir: other checkouts of the session stay in it (DISP-177).
     // Only when empty: a worktree of a repo not listed here (removed from the project) keeps its work (DISP-227)
     const dir = this.sessionDir(sessionId);
-    if (!opts.keepDir && existsSync(dir)) await rmdir(dir).catch(() => undefined);
+    // A planning session's goes with its own folder and all it left beside the checkouts (DISP-317)
+    if (!opts.keepDir && opts.force && existsSync(join(dir, PLAN_DIR))) await rm(dir, { recursive: true, force: true });
+    else if (!opts.keepDir && existsSync(dir)) await rmdir(dir).catch(() => undefined);
     return out;
   }
 }

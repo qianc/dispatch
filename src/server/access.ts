@@ -66,6 +66,8 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'GET /api/assistant': 'read',
   'GET /api/manual-tests': 'read',
   'GET /api/sessions/:id/manual-tests': 'read',
+  'GET /api/sessions/:id/pages': 'read',
+  'GET /api/page-versions/:id/content': 'read',
 
   'POST /api/projects/:key/items': 'tracker',
   'PATCH /api/items/:id': 'tracker',
@@ -87,6 +89,11 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'POST /api/schedules/:id/run': 'sessions',
   // an orchestration starts agent work on its own, as its plan says
   'POST /api/orchestrations': 'sessions',
+  'POST /api/plans': 'sessions',
+  'POST /api/page-versions/:id/comments': 'sessions',
+  'PATCH /api/page-comments/:id': 'sessions',
+  'DELETE /api/page-comments/:id': 'sessions',
+  'POST /api/sessions/:id/page-comments/send': 'sessions',
   'PATCH /api/orchestrations/:id': 'sessions',
   'POST /api/orchestrations/:id/approve': 'sessions',
   'POST /api/orchestrations/:id/decline': 'sessions',

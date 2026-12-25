@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { Link, useLocation, useNavigate, useNavigationType, useParams } from 'react-router';
+import { Link, useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { CHAT_KINDS, FINAL_STATUSES } from '../../../src/shared/types.ts';
+import { chatDraft, setDraft, useDraft } from '../drafts.ts';
 import { api, type PartOf, type SessionDetail } from '../api.ts';
 import { EVENT_PAGE, fitWindow, pagedBack, withLive } from '../live.ts';
 import { ChatInput } from '../components/ChatInput.tsx';
@@ -22,6 +23,7 @@ import type { Quote } from '../quote.ts';
 import { CheckProgressCard } from '../components/checkProgress.tsx';
 import { SessionPrompt } from '../components/sessionPrompt.tsx';
 import { OrchestrationPanel } from '../components/orchestration.tsx';
+import { PageList, TOUCH, UnsentBar, sureToEnd, useSessionPages } from '../components/planSession.tsx';
 import { NoticeCount } from '../components/noticeLog.tsx';
 import { orchBusyLabel, planLink } from '../orchestration.ts';
 import { limitWaitText } from '../../../src/shared/attention.ts';
@@ -31,7 +33,7 @@ import { claudeLabel, useAccounts } from '../accounts.ts';
 import { useWorkers, workerName } from '../workers.ts';
 import { useVeryWide } from '../wide.ts';
 import { canAct, readOnlyText, startedBy } from '../access.ts';
-import { Button, Chip, CloseButton, Empty, ErrorText, SessionStatusChip, Sheet, cx, inputCls, loadingText } from '../components/ui.tsx';
+import { Button, Chip, CloseButton, Empty, ErrorText, Segmented, SessionStatusChip, Sheet, cx, inputCls, loadingText } from '../components/ui.tsx';
 
 /** "Part of Auth rework (step 2 of 6)": the orchestration a step's batch belongs to. */
 const partOfText = (p: PartOf) => `Part of ${p.title}${p.step_position ? ` (step ${p.step_position} of ${p.step_count})` : ''}`;
@@ -95,7 +97,8 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
   const id = chat?.id ?? Number(params.id);
   const isAssistant = !!chat;
   const qc = useQueryClient();
-  const [text, setText] = useState('');
+  const text = useDraft(chatDraft(id)) ?? '';
+  const setText = (t: string) => setDraft(chatDraft(id), t || null);
   const [menu, setMenu] = useState(false);
   const { data: accounts } = useAccounts();
   const { data, error: loadError } = useQuery({
@@ -113,7 +116,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
     setText('');
   };
   const editAgain = (p: Pending) => {
-    setText((t) => (t ? `${t}\n${p.text}` : p.text));
+    setText(text ? `${text}\n${p.text}` : p.text);
     images.restore(p.images);
   };
   useEffect(() => { if (data) reconcile(pendingKey, data.events); }, [data?.events, pendingKey]);
@@ -140,6 +143,12 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
   const { data: manual } = useSessionTests(id, testable);
   const [quote, setQuote] = useState<Quote | null>(null);
 
+  // a planning session's pages (DISP-317): a tab beside the chat; with room, in the side panel
+  const plans = data?.session.kind === 'plan';
+  const { data: planPages } = useSessionPages(id, plans);
+  const [search, setSearch] = useSearchParams();
+  const onPages = plans && !sidePanel && search.get('tab') === 'pages';
+
   // keep the view pinned to the bottom while new events arrive, unless the user scrolled up
   const endRef = useRef<HTMLDivElement>(null);
   // "Show earlier" puts events above the ones you read: the chat's height before, to keep them where they are
@@ -148,6 +157,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
     mutationFn: () => fetchEarlier(qc, id, () => { heightBefore.current = endRef.current?.closest('.scroll-area')?.scrollHeight ?? null; }),
   });
   const pinned = useRef(true);
+  const pagesShown = useRef(onPages);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
   const [unseen, setUnseen] = useState(false);
   // Back from an item opened in a card (phone): the chat is where you left it, not at the newest message
@@ -157,6 +167,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
     const el = endRef.current?.closest('.scroll-area');
     if (!el) return;
     const onScroll = () => {
+      if (pagesShown.current) return; // the chat is not what scrolls now
       pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
       setAwayFromBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 400);
       if (pinned.current) setUnseen(false);
@@ -184,7 +195,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
     // set the chat area's own scrollTop: scrollIntoView() also scrolls the locked page on iOS,
     // which shifts the layout so taps on the tab bar land in the wrong place
     const el = endRef.current?.closest('.scroll-area');
-    if (!el) return;
+    if (!el || pagesShown.current) return;
     if (heightBefore.current !== null) {
       el.scrollTop += el.scrollHeight - heightBefore.current;
       heightBefore.current = null;
@@ -213,6 +224,18 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
     const el = endRef.current?.closest('.scroll-area');
     if (el && placed.current && pinned.current) el.scrollTop = el.scrollHeight;
   }, [manual?.tests.length]);
+  // from the Pages tab back to the chat: where it was, or at the newest message
+  const chatTop = useRef<number | null>(null);
+  const showTab = (tab: 'chat' | 'pages') => {
+    if (tab === 'pages') chatTop.current = pinned.current ? null : endRef.current?.closest('.scroll-area')?.scrollTop ?? null;
+    setSearch(tab === 'pages' ? { tab } : {}, { replace: true });
+  };
+  useLayoutEffect(() => {
+    const was = pagesShown.current;
+    pagesShown.current = onPages;
+    const el = endRef.current?.closest('.scroll-area');
+    if (el && was !== onPages) el.scrollTop = onPages ? 0 : chatTop.current ?? el.scrollHeight;
+  }, [onPages]);
   // The plan is at the top of the chat (below xl; from xl it is in the side panel). "#plan", from one
   // of its batches, opens the page there and not at the newest message (DISP-100, DISP-101).
   const { hash } = useLocation();
@@ -274,6 +297,13 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
             </div>
           )}
           {data.orchestration && <OrchestrationPanel o={data.orchestration} mine={drive} />}
+          {plans && (
+            <div>
+              <h2 className="text-[12px] font-semibold uppercase tracking-wide text-muted mb-1.5">Pages</h2>
+              <PageList sessionId={s.id} />
+              {drive && <UnsentBar sessionId={s.id} className="mt-2" />}
+            </div>
+          )}
           {s.initial_prompt && <SessionPrompt key={s.id} sessionId={s.id} text={s.initial_prompt} />}
           <div>
             <h2 className="text-[12px] font-semibold uppercase tracking-wide text-muted mb-1.5">Details</h2>
@@ -321,7 +351,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
         </div>
       )}
       title={chat ? chat.title : s.title}
-      subtitle={chat ? chat.subtitle : <span className="flex items-center gap-1.5"><span className="truncate">{data.orchestration ? `${data.orchestration.project_keys.join(' · ')} · orchestration` : <>{project?.key} · {s.kind === 'planner' ? 'planning chat' : s.release ? `release ${s.release.version}` : s.branch}</>}{starter && ` · ${starter}`}</span></span>}
+      subtitle={chat ? chat.subtitle : <span className="flex items-center gap-1.5"><span className="truncate">{data.orchestration ? `${data.orchestration.project_keys.join(' · ')} · orchestration` : plans ? [...(data.plan?.project_keys ?? []), 'planning session'].join(' · ') : <>{project?.key} · {s.kind === 'planner' ? 'planning chat' : s.release ? `release ${s.release.version}` : s.branch}</>}{starter && ` · ${starter}`}</span></span>}
       back={chat ? chat.back : true}
       keepScroll={false}
       actions={
@@ -336,7 +366,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
           {!isAssistant && <Button small variant="ghost" onClick={() => setMenu(true)} aria-label="Session actions">•••</Button>}
         </>
       }
-      footer={drive && (<>
+      footer={onPages ? drive && <UnsentBar sessionId={s.id} className="px-4 py-2" /> : drive && (<>
         {testable && <SelectionButton onPick={setQuote} />}
         {s.status === 'waiting_input' && openInput && (
           <button
@@ -360,6 +390,14 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
         />
       </>)}
     >
+      {plans && !sidePanel && (
+        <div className={cx('sticky top-0 z-10 px-3 py-2 border-b border-line bg-bg', TOUCH)}>
+          <Segmented row value={onPages ? 'pages' : 'chat'} onChange={showTab} options={[{ value: 'chat', label: 'Chat' }, { value: 'pages', label: `Pages${planPages?.pages.length ? ` (${planPages.pages.length})` : ''}` }]} />
+        </div>
+      )}
+      {onPages && <div className="px-3 pt-3"><PageList sessionId={s.id} /></div>}
+      {/* the chat stays there under the Pages tab: what you typed and where you were are not lost */}
+      <div hidden={onPages}>
       {/* below xl these sit above the conversation; from xl they are in the side panel */}
       {(chat || !sidePanel) && (<div>
       {(s.kind === 'work' || (accounts?.claude.length ?? 0) > 1 || workers.length > 1) && (
@@ -441,7 +479,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
         <div className="px-4 pt-2 pb-1">
           {attention.kind === 'checking' && !data.checks?.length && <p className="text-[13px] text-run animate-pulse mb-2">{attention.text}</p>}
           {attention.kind === 'finished' && <p className={`text-[13px] mb-2 ${attention.met ? 'text-ok' : 'text-wait'}`}>{attention.text}</p>}
-          <NextSteps sessionId={s.id} attention={attention} compact openTests={manual?.tests.filter((t) => t.state === 'open').length} canMove={manual?.can_move} />
+          <NextSteps sessionId={s.id} kind={s.kind} attention={attention} compact openTests={manual?.tests.filter((t) => t.state === 'open').length} canMove={manual?.can_move} />
         </div>
       )}
       {failedInChat && (
@@ -470,6 +508,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
         </div>
       )}
 
+      </div>
       <TestSheet sessionId={s.id} quote={quote} open={!!quote} onClose={() => setQuote(null)} />
       <Sheet open={menu} onClose={() => setMenu(false)} title="Session">
         <div className="space-y-2">
@@ -499,9 +538,9 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
           {stop && !final && data.orchestration?.phase === 'stopped' && <Button className="w-full" onClick={() => finish.mutate({ status: 'stopped', cleanup: false })}>Close session</Button>}
           {data.part_of && <Button className="w-full" onClick={() => { setMenu(false); nav(planLink(data.part_of!.orchestrator_id)); }}>Open the orchestrator's plan</Button>}
           {data.part_of && <p className="text-[13px] text-muted">{partOfText(data.part_of)}</p>}
-          {stop && !final && !data.orchestration && <Button variant="primary" className="w-full" onClick={() => finish.mutate({ status: 'completed', cleanup: false })}>Mark complete</Button>}
-          {stop && !final && !data.orchestration && <Button variant="danger" className="w-full" onClick={() => confirm('Stop this session? Its items go back to Todo.') && finish.mutate({ status: 'stopped', cleanup: false })}>Stop session</Button>}
-          {stop && final && <Button className="w-full" onClick={() => finish.mutate({ cleanup: true })}>Delete worktree from disk</Button>}
+          {stop && !final && !data.orchestration && <Button variant={plans ? undefined : 'primary'} className="w-full" onClick={() => (!plans || sureToEnd('Mark this planning session as complete?')) && finish.mutate({ status: 'completed', cleanup: false })}>Mark complete</Button>}
+          {stop && !final && !data.orchestration && <Button variant="danger" className="w-full" onClick={() => (plans ? sureToEnd('Stop this planning session?') : confirm('Stop this session? Its items go back to Todo.')) && finish.mutate({ status: 'stopped', cleanup: false })}>Stop session</Button>}
+          {stop && final && <Button className="w-full" onClick={() => (!plans || sureToEnd('Delete the files of this planning session?')) && finish.mutate({ cleanup: true })}>{plans ? 'Delete its files from the worker' : 'Delete worktree from disk'}</Button>}
           <ErrorText error={finish.error ?? syncPrs.error ?? createPr.error ?? move.error ?? interrupt.error} />
           {s.usage?.cost_usd !== undefined && <p className="text-[12px] text-faint text-center pt-2">Estimated usage ${s.usage.cost_usd.toFixed(2)} · {s.usage.turns ?? 0} model turns</p>}
         </div>
