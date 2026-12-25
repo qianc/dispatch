@@ -1597,12 +1597,16 @@ export class Sessions {
           const refused = items.filter((i) => out.includes(i.key)).map((i) => i.key).join(', ');
           if (refused) throw new Error(`The owner left ${refused} out of this batch on the proposal card. Do not work on it; ask the owner if you think it is needed.`);
         }
+        // the agent takes these by itself (DISP-313): all of them or none
+        const found = p.found === true;
+        const blocked = found ? items.map((i) => this.foundBlock(s, i)).filter((x) => x !== null) : [];
+        if (blocked.length) throw new Error(blocked.join(' '));
         this.store.addSessionItems(s.id, items.map((i) => i.id));
         for (const it of items) {
           // closed items stay closed; open ones are now being worked on here
           if (['triage', 'backlog', 'todo', 'hold'].includes(it.status)) this.bus.emit({ t: 'item', item: this.store.updateItem(it.id, { status: 'in_progress' }) });
         }
-        this.addEvent(s.id, { kind: 'system', text: `Added to this batch: ${items.map((i) => i.key).join(', ')}` });
+        this.addEvent(s.id, { kind: 'system', text: `${found ? 'Found and added' : 'Added'} to this batch: ${items.map((i) => i.key).join(', ')}` });
         this.emitSession(this.store.session(s.id)!);
         return { batch: this.store.itemsByIds(this.store.session(s.id)!.item_ids).map((i) => ({ key: i.key, title: i.title, status: i.status })) };
       }
@@ -1664,6 +1668,21 @@ export class Sessions {
       default:
         throw new Error(`Unknown method ${method}`);
     }
+  }
+
+  /** Why a session may not take an item for a bug it found by itself (DISP-313); null: it may. */
+  private foundBlock(s: Session, it: Item): string | null {
+    if (s.item_ids.includes(it.id)) return null;
+    const leave = 'Leave it filed and name it in your last message.';
+    if (it.status === 'hold') return `${it.key} is on hold: only the owner takes it off. ${leave}`;
+    if (it.status === 'done' || it.status === 'canceled') return `${it.key} is ${it.status}: file a new item that names it.`;
+    const other = this.store.sessionsForItem(it.id, 'work').find((x) => x.id !== s.id && !FINAL_STATUSES.includes(x.status));
+    if (other) return `${it.key} is in session #${other.id}, which is not finished. ${leave}`;
+    for (const o of this.store.liveOrchestrations()) {
+      const step = o.steps.find((x) => x.item_ids.includes(it.id) && x.state !== 'done' && x.state !== 'skipped' && x.child_session_id !== s.id);
+      if (step) return `${it.key} is planned in step ${step.position} ("${step.title}") of orchestration #${o.session_id}. ${leave}`;
+    }
+    return null;
   }
 
   /**

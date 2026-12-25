@@ -567,8 +567,9 @@ export function dispatchMcp(kind: SessionKind, rpc: Rpc, readFile: (path: string
     );
   } else if (kind === 'work') {
     tools.push(
-      tool('add_to_batch', 'Add existing items to this batch when the owner asks you to also work on them (e.g. "also look at 100"). Dispatch then tracks them with this session and closes them when the branch merges.', {
+      tool('add_to_batch', 'Add existing items to this batch: when the owner asks you to also work on them (e.g. "also look at 100"), or, with found: true, when you fix a bug you found. Dispatch then tracks them with this session and closes them when the branch merges.', {
         keys: z.array(z.string()).min(1).describe('Item keys, e.g. ["HC-3"]'),
+        found: z.boolean().optional().describe('True when you found the bug yourself; leave it out when the owner asked for the item'),
       }, call(rpc, 'add_to_batch')),
       tool('release_from_batch', 'Give back an item of this batch that you cannot work on (blocked, or not yours to do): it leaves the batch, goes back to the status it had before (normally todo) or the status you give, so another session can take it, and gets your reason as a comment. Not for done items.', {
         key: z.string().describe('Item key, e.g. HC-42'),
