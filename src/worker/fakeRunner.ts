@@ -292,7 +292,7 @@ export class FakeRunner implements AgentRunner {
   private async planTurn(full: string) {
     const text = withoutPlan(full);
     /** the id of a phase, as the plan in front of the message says it */
-    const phase = (n: string) => Number(full.match(new RegExp(`^Phase ${n} \\(id (\\d+)\\)`, 'm'))?.[1]);
+    const phase = (n: string) => Number([...full.matchAll(/^Phase (\d+) \(id (\d+)\)/gm)].find((m) => m[1] === n)?.[2]);
     if (/write the phases/i.test(text)) {
       await this.deps.rpc('set_plan_info', { title: 'Shared sign-in', summary: 'One place to sign in, for every app.', main_repo: this.spec.plan!.projects[0].repos[0]?.dir });
       await this.deps.rpc('set_phases', { phases: [

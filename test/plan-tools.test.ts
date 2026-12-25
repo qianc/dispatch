@@ -172,7 +172,7 @@ describe('the plan tools', () => {
 
   it('puts the plan in front of every turn, and not in the chat', async () => {
     const start = p.w.got.find((m) => m.t === 'start')!.spec!;
-    expect(start.prompt).toMatch(new RegExp(`^${HEADER.replace(/[()]/g, '\\$&')}`));
+    expect(start.prompt!.startsWith(HEADER)).toBe(true);
     expect(start.prompt).toMatch(/No phases yet\.[\s\S]*Shared sign-in$/);
     await three();
     await s.call('POST', `/sessions/${p.id}/messages`, { text: 'And the old path?' });
