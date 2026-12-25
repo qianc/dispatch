@@ -140,6 +140,7 @@ export const PROJECT_WRITES: Record<string, ((store: Store, params: Params) => n
   'POST /api/plan-records/:id/phases/:phaseId/notes': null,
   'POST /api/plan-records/:id/phases/:phaseId/status': null,
   'PATCH /api/phase-notes/:id': null,
+  'POST /api/phase-removals/:id': null,
   'POST /api/chat-images': null,
   'POST /api/cleanup': null,
   'POST /api/cleanup/check': null,

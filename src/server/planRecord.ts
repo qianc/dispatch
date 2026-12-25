@@ -1,6 +1,6 @@
 // The plan of a planning session and its phases (DISP-317): the record that Dispatch keeps. The
 // rules are here, not in a prompt: what may change, by whom, and which status follows which.
-import { itemKey, type PhaseInput, type PhaseNote, type PhasePatch, type PhaseStatus, type Plan, type PlanDocuments, type PlanPatch, type PlanPhase } from '../shared/types.ts';
+import { itemKey, phaseInput, phasePatch, type PhaseInput, type PhaseNote, type PhasePatch, type PhaseStatus, type Plan, type PlanDocuments, type PlanPatch, type PlanPhase } from '../shared/types.ts';
 import type { Principal } from './access.ts';
 import type { Bus } from './bus.ts';
 import { now, type Row } from './db.ts';
@@ -8,6 +8,7 @@ import { canDrive } from './sessionGuard.ts';
 import { SessionError } from './sessions.ts';
 import type { Store } from './store.ts';
 import type { Users } from './users.ts';
+import type { ZodType } from 'zod';
 
 export type Caller = Pick<Principal, 'user' | 'legacy'>;
 export type By = 'agent' | 'owner';
@@ -25,6 +26,13 @@ const over = (p: Pick<PlanPhase, 'status'>) => p.status === 'done' || p.status =
 const started = (p: Pick<PlanPhase, 'status'>) => p.status === 'running' || p.status === 'done';
 
 export const STALE_PLAN = 'The plan changed since you opened it. Read it again.';
+
+/** What an agent gave, checked, with its problems in words. */
+export function checked<T>(schema: ZodType<T>, value: unknown): T {
+  const r = schema.safeParse(value);
+  if (r.success) return r.data;
+  throw new SessionError(r.error.issues.map((i) => (i.path.length ? `${i.path.join('.')}: ${i.message}` : i.message)).join('; '));
+}
 
 export class PlanRecords {
   private store: Store;
@@ -191,6 +199,61 @@ export class PlanRecords {
     return this.get(planId);
   }
 
+  /**
+   * The agent's whole list of phases, in order: one without an id is new. A phase that is not in it
+   * is not removed: the list is refused, and nothing of it is kept. Returns what changed, in words.
+   */
+  setPhases(planId: number, list: { id?: number; title?: string; goal?: string; outline_md?: string; done_when?: string }[], by: By): string[] {
+    const before = this.get(planId).phases;
+    for (const { id } of list) if (id !== undefined && !before.some((p) => p.id === id)) throw this.noPhase(id, before);
+    if (new Set(list.flatMap((x) => x.id ?? [])).size !== list.filter((x) => x.id !== undefined).length) throw new SessionError('A phase is in your list twice.');
+    const missing = before.filter((p) => !list.some((x) => x.id === p.id)).map((p) => `${p.position} "${p.title}"`);
+    if (missing.length) {
+      throw new SessionError(missing.length === 1
+        ? `Phase ${missing[0]} is not in your list. You cannot remove a phase: put it back, or use propose_phase_removal.`
+        : `Phases ${missing.join(', ')} are not in your list. You cannot remove a phase: put them back, or use propose_phase_removal.`);
+    }
+    return this.db.tx(() => {
+      const added = new Set<number>();
+      const reworded = new Set<number>();
+      const ids = list.map(({ id, ...given }) => {
+        if (id === undefined) {
+          const made = this.addPhase(planId, checked(phaseInput, given), by).id;
+          added.add(made);
+          return made;
+        }
+        const patch = checked(phasePatch, given);
+        const old = before.find((p) => p.id === id)!;
+        // a phase that has started may stand in the list, as it is
+        if ((Object.keys(patch) as (keyof typeof patch)[]).some((k) => patch[k] !== undefined && patch[k] !== old[k])) {
+          this.setPhase(id, patch, by);
+          reworded.add(id);
+        }
+        return id;
+      });
+      this.reorder(planId, ids, by);
+      const now = this.get(planId).phases;
+      const kept = now.filter((p) => !added.has(p.id));
+      return [
+        ...now.filter((p) => reworded.has(p.id)).map((p) => `Changed phase ${p.position}: ${p.title}`),
+        ...now.filter((p) => added.has(p.id)).map((p) => `Added phase ${p.position}: ${p.title}`),
+        ...(kept.some((p, i) => p.id !== before[i].id) ? ['Phases reordered.'] : []),
+      ];
+    });
+  }
+
+  private noPhase(id: unknown, phases: PlanPhase[]) {
+    return new SessionError(`No phase with id ${String(id)} in this plan. ${phases.length ? `There are: ${phases.map((p) => `phase ${p.position} (id ${p.id})`).join(', ')}.` : 'It has no phases yet.'}`);
+  }
+
+  /** A phase of this plan by its id, as the agent names one. */
+  phaseOf(planId: number, id: unknown): PlanPhase {
+    const { phases } = this.get(planId);
+    const p = phases.find((x) => x.id === Number(id));
+    if (!p) throw this.noPhase(id, phases);
+    return p;
+  }
+
   note(phaseId: number, text: string, by: By): PhaseNote {
     const p = this.open(phaseId, by, 'notes');
     const id = this.change(p.plan_id, () => this.db.run('INSERT INTO plan_phase_notes (phase_id, text, author) VALUES (?, ?, ?)', phaseId, text, by).lastId);
@@ -210,6 +273,38 @@ export class PlanRecords {
     this.change(at.plan_id, () => this.db.run('UPDATE plan_phase_notes SET done = ? WHERE id = ?', done ? 1 : 0, noteId));
   }
 
+  // ---------- removing a phase: the agent asks, the owner decides ----------
+
+  proposeRemoval(planId: number, phaseId: number, into: number | null, reason: string) {
+    if (this.get(planId).removal) throw new SessionError('The owner has not answered your last proposal yet: wait for that.');
+    if (phaseId === into) throw new SessionError('Merge the phase into another one.');
+    if (!reason.trim()) throw new SessionError('Say why.');
+    for (const id of [phaseId, ...(into === null ? [] : [into])]) this.open(id, 'agent', 'text');
+    this.change(planId, () => this.db.run('INSERT INTO phase_removals (plan_id, phase_id, into_phase_id, reason) VALUES (?, ?, ?, ?)', planId, phaseId, into, reason.trim()));
+  }
+
+  /** The owner's answer. Yes drops the phase, after the other one got what it says, its notes and its items. */
+  answerRemoval(removalId: number, accept: boolean): PlanPhase {
+    const r = this.db.get<{ plan_id: number; phase_id: number; into_phase_id: number | null; reason: string; state: string }>('SELECT * FROM phase_removals WHERE id = ?', removalId);
+    if (!r) throw new SessionError('Proposal not found', 404);
+    if (r.state !== 'open') throw new SessionError('This was answered already.', 409);
+    this.change(r.plan_id, () => {
+      this.db.run('UPDATE phase_removals SET state = ? WHERE id = ?', accept ? 'accepted' : 'declined', removalId);
+      if (!accept) return;
+      const p = this.phase(r.phase_id);
+      const into = r.into_phase_id === null ? null : this.phase(r.into_phase_id);
+      for (const x of into ? [p, into] : [p]) if (x.status !== 'outline' && x.status !== 'ready') throw new SessionError(`Phase ${x.position} is ${IS[x.status]} now: this cannot be done any more.`, 409);
+      if (into) {
+        const from = [`From "${p.title}":`, p.goal, p.outline_md, p.done_when && `Done when: ${p.done_when}`].filter(Boolean).join('\n\n');
+        this.db.run('UPDATE plan_phases SET outline_md = ? WHERE id = ?', [into.outline_md, from].filter(Boolean).join('\n\n'), into.id);
+        for (const n of p.notes.filter((x) => !x.done)) this.db.run('INSERT INTO plan_phase_notes (phase_id, text, author) VALUES (?, ?, ?)', into.id, n.text, n.author);
+        this.db.run('UPDATE plan_phase_items SET phase_id = ? WHERE phase_id = ?', into.id, p.id);
+      }
+      this.move(p.id, 'dropped', { reason: into ? `Merged into phase ${into.position}: ${r.reason}` : r.reason });
+    });
+    return this.phase(r.phase_id);
+  }
+
   // ---------- statuses ----------
 
   /** The one place where a phase gets a status. */
@@ -222,6 +317,9 @@ export class PlanRecords {
       const running = to === 'running' && this.phases(p.plan_id).find((x) => x.status === 'running');
       if (running) throw new SessionError(`Phase ${running.position} is still running.`, 409);
       this.db.run('UPDATE plan_phases SET status = ?, dropped_reason = ?, start_when_merged = 0 WHERE id = ?', to, to === 'dropped' ? reason! : null, phaseId);
+      // what the agent proposed about it is answered by this
+      if (to === 'dropped') this.db.run("UPDATE phase_removals SET state = 'accepted' WHERE phase_id = ? AND state = 'open'", phaseId);
+      if (to !== 'ready' && to !== 'outline') this.db.run("UPDATE phase_removals SET state = 'declined' WHERE (phase_id = ? OR into_phase_id = ?) AND state = 'open'", phaseId, phaseId);
       if (to === 'done' || (to === 'dropped' && p.status === 'ready')) this.advance(p.plan_id, p.position);
     });
     return this.phase(phaseId);
@@ -261,6 +359,7 @@ export class PlanRecords {
 
   /** The plan for the agent: every phase, what it is for, its status and its open notes. */
   text(plan: Plan): string {
+    const kept = this.db.all<{ phase_id: number }>("SELECT DISTINCT phase_id FROM phase_removals WHERE plan_id = ? AND state = 'declined'", plan.id).map((r) => r.phase_id);
     const main = plan.main_repo_id ? this.store.repo(plan.main_repo_id) : undefined;
     return [
       `Title: ${plan.title}`,
@@ -271,6 +370,8 @@ export class PlanRecords {
         p.goal && `  Goal: ${p.goal}`,
         p.outline_md && `  Outline: ${p.outline_md}`,
         p.done_when && `  Done when: ${p.done_when}`,
+        plan.removal?.phase_id === p.id && '  You proposed to drop this phase. The owner has not answered yet.',
+        kept.includes(p.id) && !over(p) && '  The owner kept this phase when you proposed to drop it.',
         ...p.items.map((i) => `  Item ${i.key}: ${i.title} [${i.status}]`),
         ...p.notes.filter((n) => !n.done).map((n) => `  Note ${n.id}${n.author === 'owner' ? ' (from the owner)' : ''}: ${n.text}`),
       ].filter(Boolean).join('\n')),

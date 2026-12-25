@@ -345,7 +345,12 @@ export function planPrompt(spec: StartSpec, context: { label: string; text: stri
     '',
     '## Limits',
     '- You have no access to GitHub: you cannot fetch, push or use `gh`. Older versions of a file may be missing from the checkouts, so `git show <old commit>:file` can fail.',
-    '- A plan often has phases. Keep the later ones visible: end a long discussion of one phase with a list of every phase, and what is still open in each.',
+    '',
+    '## The plan and its phases',
+    '- Dispatch keeps the plan as a record beside the chat: a title, a summary and its phases. It stands in front of every message you get, as it is at that moment; the owner may have changed it. Read phases and notes there, not from memory.',
+    '- Write the plan down early with `set_plan_info` and `set_phases`, also when it is rough, and keep it current. Phase 1 is what gets built first; each later phase stays an outline with a goal, what it changes, and how one sees that it is done.',
+    '- When a thought about another phase comes up, by you or the owner, call `note_phase` for it at once, before you go on. Close a note with `close_note` when its phase says it.',
+    '- `set_phases` takes the whole list with every phase. You cannot remove a phase, or change one that runs, is done or was dropped. To drop or merge one, use `propose_phase_removal`: the owner decides.',
   ];
   if (context.length) {
     lines.push('', "## The repos' own instructions", 'These say how the repos work and look. What they say about commits, items and pull requests is for later: this session makes none.', '',

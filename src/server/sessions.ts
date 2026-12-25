@@ -43,6 +43,7 @@ import { scrub } from '../shared/scrub.ts';
 import { searchTerms, snippetOf } from '../shared/search.ts';
 import type { Attachments } from './attachments.ts';
 import type { Plans } from './plans.ts';
+import { withPlan } from '../shared/planText.ts';
 import type { Bus } from './bus.ts';
 import type { ChildNoticeKind, Notice, Notifier } from './notify.ts';
 import { labelReleased } from './releases.ts';
@@ -244,7 +245,7 @@ export class Sessions {
    */
   orchestrationOf: ((s: Session) => { repos: Repo[]; first: Project | undefined; spec: NonNullable<StartSpec['orchestration']> } | null) | null = null;
   /** Planning sessions: their checkouts, their part of the start spec and their tools (set by app.ts; DISP-317). */
-  plans: Pick<Plans, 'repos' | 'spec' | 'rpc'> | null = null;
+  plans: Pick<Plans, 'repos' | 'spec' | 'rpc' | 'planText'> | null = null;
   /** As whom sessions act on GitHub (set by app.ts; without it, the env accounts as before users). */
   identity: IdentityResolver | null = null;
   /** Secrets a session's worker messages must not carry: its starter's token, the env accounts' (set by app.ts; DISP-63). */
@@ -1326,10 +1327,20 @@ export class Sessions {
     return (msg.status === 'idle' || msg.status === 'failed') && !!msg.ack && !!turn && msg.ack !== turn.id;
   }
 
+  /** What goes to a planning session's agent has the plan in front (DISP-317), also when it is sent again; the chat and the queue keep the message as it was. */
+  private withPlan(msg: TurnMsg): TurnMsg {
+    const s = msg.spec.kind === 'plan' ? this.store.session(msg.spec.session_id) : undefined;
+    const plan = s && this.plans?.planText(s);
+    if (!plan) return msg;
+    const front = (text: string) => withPlan(plan, text);
+    const spec = { ...msg.spec, prompt: front(msg.spec.prompt), resume_note: msg.spec.resume_note && front(msg.spec.resume_note) };
+    return msg.t === 'send' ? { ...msg, text: front(msg.text), spec } : { ...msg, spec };
+  }
+
   /** A start or send, named so the worker's statuses and hello can say whether it arrived. */
   private sendTurn(workerId: number | null | undefined, msg: TurnMsg) {
     const id = randomUUID();
-    if (!this.hub.send(workerId, { ...msg, turn_id: id })) return false;
+    if (!this.hub.send(workerId, { ...this.withPlan(msg), turn_id: id })) return false;
     this.turns.set(msg.spec.session_id, { id, worker: workerId!, msg });
     return true;
   }

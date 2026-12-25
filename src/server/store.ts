@@ -645,6 +645,10 @@ export class Store {
     return this.db.get<{ session_id: number }>('SELECT pl.session_id FROM plan_phase_notes n JOIN plan_phases p ON p.id = n.phase_id JOIN plans pl ON pl.id = p.plan_id WHERE n.id = ?', noteId)?.session_id;
   }
 
+  phaseRemovalSessionId(removalId: number): number | undefined {
+    return this.db.get<{ session_id: number }>('SELECT pl.session_id FROM phase_removals r JOIN plans pl ON pl.id = r.plan_id WHERE r.id = ?', removalId)?.session_id;
+  }
+
   // ---------- pages of a planning session ----------
   planPages(sessionId: number): PlanPage[] {
     const versions = this.db.all<Row>('SELECT v.* FROM plan_page_versions v JOIN plan_pages p ON p.id = v.page_id WHERE p.session_id = ? ORDER BY v.version DESC', sessionId);

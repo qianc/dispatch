@@ -16,6 +16,7 @@ const byTest = (store: Store, p: Params) => store.manualTest(id(p.id))?.session_
 const byPageVersion = (store: Store, p: Params) => store.pageVersion(id(p.id))?.session_id;
 const byPageComment = (store: Store, p: Params) => store.pageVersion(store.pageComment(id(p.id))?.version_id ?? 0)?.session_id;
 const byPlan = (store: Store, p: Params) => store.planSessionId(id(p.id));
+const byPhaseRemoval = (store: Store, p: Params) => store.phaseRemovalSessionId(id(p.id));
 const byPhaseNote = (store: Store, p: Params) => store.phaseNoteSessionId(id(p.id));
 
 export type SessionNeed = 'drive' | 'stop';
@@ -56,6 +57,7 @@ export const SESSION_ROUTES: Record<string, { find: (store: Store, params: Param
   'POST /api/plan-records/:id/phases/:phaseId/notes': { find: byPlan, need: 'drive' },
   'POST /api/plan-records/:id/phases/:phaseId/status': { find: byPlan, need: 'drive' },
   'PATCH /api/phase-notes/:id': { find: byPhaseNote, need: 'drive' },
+  'POST /api/phase-removals/:id': { find: byPhaseRemoval, need: 'drive' },
   // a PR sync may push to the upstream and auto-merge, as the starter
   'POST /api/sessions/:id/sync-prs': { find: bySessionParam, need: 'drive' },
   'POST /api/sessions/:id/interrupt': { find: bySessionParam, need: 'stop' },

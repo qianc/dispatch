@@ -7,7 +7,7 @@ import { intParam, notFound, type Ctx } from './ctx.ts';
 
 const seen = z.object({ version: z.number().int() });
 
-export function planRecordRoutes(app: FastifyInstance, { records }: Ctx) {
+export function planRecordRoutes(app: FastifyInstance, { records, plans }: Ctx) {
   const params = (req: FastifyRequest) => req.params as { id: string; phaseId: string };
   /** the plan of a write, by somebody who saw it as it is now */
   const mine = (req: FastifyRequest, planId = intParam(params(req).id)) => {
@@ -55,6 +55,12 @@ export function planRecordRoutes(app: FastifyInstance, { records }: Ctx) {
     const { to, reason } = z.object({ to: z.enum(PHASE_STATUSES), reason: z.string().max(2000).optional() }).parse(req.body);
     records.setStatus(p.id, to, { reason });
     return view(req, p.plan_id);
+  });
+
+  // the owner's yes or no to the agent's wish to drop a phase
+  app.post('/api/phase-removals/:id', async (req) => {
+    const { accept } = z.object({ accept: z.boolean() }).parse(req.body);
+    return view(req, plans.answerRemoval(intParam(params(req).id), accept));
   });
 
   app.patch('/api/phase-notes/:id', async (req) => {
