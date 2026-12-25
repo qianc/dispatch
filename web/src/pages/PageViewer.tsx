@@ -150,14 +150,15 @@ function FramedPage({ src, name, width, commenting, pins, onPick, onPin }: { src
   useEffect(() => { if (ready) tell(modeMessage(commenting)); }, [ready, commenting]);
   const pinText = JSON.stringify(pins);
   useEffect(() => { if (ready) tell(pinsMessage(pins)); }, [ready, pinText]);
-  // it loaded and says nothing: the server refused it, as this browser does not say what it loads a page for
+  // it loaded and says nothing: the server refused it, as this browser did not say what it loads a page for.
+  // An old one never does, and none does over plain http
   const loaded = () => setTimeout(() => setFailed(true), 1500);
 
   const w = WIDTHS[width];
   const scale = box.w ? Math.min(1, box.w / w) : 1;
   return (
     <div ref={box.ref} className="relative flex-1 min-h-0 overflow-hidden bg-raised">
-      {failed && !ready && <p role="alert" className="absolute inset-x-0 top-0 z-10 p-4 text-[14px] text-bad bg-panel">This page does not show. Reload, or open Dispatch in a newer browser.</p>}
+      {failed && !ready && <p role="alert" className="absolute inset-x-0 top-0 z-10 p-4 text-[14px] text-bad bg-panel">This page does not show. It needs Dispatch opened over https (or on localhost), and on an iPhone or iPad iOS 16.4 or newer. Another browser must be as new.</p>}
       <iframe
         ref={frame}
         title={name}

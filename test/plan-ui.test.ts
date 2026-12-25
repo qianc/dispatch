@@ -98,6 +98,25 @@ describe('starting one', () => {
     expect(text).toContain('Say what you want to plan.');
   });
 
+  it('says before Start that no connected worker can render, and offers none when no worker can at all', () => {
+    const form = (workers: { name: string; connected: boolean; caps: string[] | null }[]) => {
+      const qc = new QueryClient();
+      qc.setQueryData(['workers'], { workers: workers.map((w, i) => ({ id: i + 1, owner: 'local', ...w, facts: w.caps && { caps: w.caps } })), default_worker_id: 1 });
+      return textOf(renderPage(createElement(ui.PlanForm, { onDone() {} }), { qc }));
+    };
+    const able = ['plan', 'browser'];
+    expect(form([{ name: 'desk', connected: true, caps: able }])).toContain('Say what you want to plan.');
+    expect(form([{ name: 'desk', connected: true, caps: able }])).not.toMatch(/worker/i);
+    expect(form([{ name: 'old', connected: true, caps: [] }, { name: 'desk', connected: true, caps: able }])).not.toMatch(/worker/i);
+    // one that can, but is away: the session waits for it
+    expect(form([{ name: 'plain', connected: true, caps: ['plan'] }, { name: 'desk', connected: false, caps: able }])).toMatch(/No connected worker can show pages.*desk.*Say what you want to plan\./);
+    for (const none of [[], [{ name: 'plain', connected: true, caps: ['plan'] }], [{ name: 'new', connected: false, caps: null }], [{ name: 'old', connected: true, caps: ['github_cred'] }]]) {
+      const text = form(none);
+      expect(text).toMatch(/Chrome or Chromium.*BROWSER_PATH/);
+      expect(text).toMatch(/No worker can run it$/);
+    }
+  });
+
   it('is beside New orchestration in Activity, where planning sessions can be found too', () => {
     const html = renderPage(createElement(Activity));
     expect(textOf(html)).toMatch(/New orchestration[\s\S]*Plan a change/);

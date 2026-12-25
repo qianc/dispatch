@@ -204,7 +204,9 @@ started from Activity; the planning chat above picks the next batch and is somet
   One limit: a page can make the browser look up a host name of its choice, and such a name can carry a
   little data. So keep real data and passwords out of a page, as Claude is told to.
 - *It needs* a worker of this version with a Chrome or Chromium: `BROWSER_PATH`, or else the usual
-  places (see [Configuration](#configuration)). A worker without one is named when you press **Start**.
+  places (see [Configuration](#configuration)). The start form says when no connected worker has one.
+  To see the pages, open Dispatch over https (or on localhost) in a current browser; on an iPhone or
+  iPad, iOS 16.4 or newer. Over plain http, or in an older browser, a page does not show.
 
 **Orchestrator.** For a goal that takes several batches, also over several projects: **Activity →
 New orchestration**. You give the goal, the projects it may work in, how many batches may run at

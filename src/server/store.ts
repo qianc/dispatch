@@ -781,7 +781,11 @@ export class Store {
       where.push(`(ulower(s.title) LIKE ? ESCAPE '\\' OR ulower(s.initial_prompt) LIKE ? ESCAPE '\\' OR s.id IN (SELECT session_id FROM session_event_text WHERE session_event_text MATCH ?))`);
       params.push(likes[i], likes[i], inText(phrases[i]));
     });
-    if (f.project_id) { where.push('s.project_id = ?'); params.push(f.project_id); }
+    if (f.project_id) {
+      // a planning session has no project of its own, but a list of them (DISP-317)
+      where.push('(s.project_id = ? OR s.id IN (SELECT p.session_id FROM plan_sessions p, json_each(p.project_ids) j WHERE j.value = ?))');
+      params.push(f.project_id, f.project_id);
+    }
     if (f.kind) { where.push('s.kind = ?'); params.push(f.kind); }
     if (f.from) { where.push('s.created_at >= ?'); params.push(f.from); }
     if (f.to) { where.push('s.created_at < ?'); params.push(f.to); }

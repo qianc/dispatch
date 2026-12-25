@@ -38,8 +38,10 @@ export const PAGE_BRIDGE = `(() => {
       for (let b = at.previousElementSibling; b; b = b.previousElementSibling) if (b.localName === at.localName) n++;
       steps.unshift(CSS.escape(at.localName) + (at === document.body ? '' : ':nth-of-type(' + n + ')'));
     }
+    // the app takes 200 characters: of a longer way, the end that names no other element
+    while (steps.join(' > ').length > 200) steps.shift();
     const selector = steps.join(' > ');
-    return selector.length <= 500 && find(selector) === el ? selector : null;
+    try { return selector && document.querySelectorAll(selector).length === 1 && find(selector) === el ? selector : null; } catch { return null; }
   };
   const shown = (el) => el.getClientRects().length > 0;
   const viewOf = (el) => {

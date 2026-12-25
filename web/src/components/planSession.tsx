@@ -6,7 +6,8 @@ import type { OrchestratorDefaults, PageComment, PagePin, PlanPage } from '../..
 import { api, type ProjectSummary, type Session, type SessionPages } from '../api.ts';
 import { commentDraft, draft, editDraft, remarkDraft, setDraft, useDraft } from '../drafts.ts';
 import { ProjectChips, useOrchestratorDefaults } from './orchestration.tsx';
-import { opts } from './batch.tsx';
+import { opts, useOwnWorkers } from './batch.tsx';
+import type { WorkerRow } from '../workers.ts';
 import { Button, Chip, Empty, ErrorText, Field, Segmented, Sheet, cx, inputCls, loadingText, timeAgo } from './ui.tsx';
 
 /** On a phone every control in here is at least 44 px high. */
@@ -22,6 +23,15 @@ export function planProblem(topic: string, projectKeys: string[]): string | null
   if (!topic.trim()) return 'Say what you want to plan.';
   if (!projectKeys.length) return 'Pick at least one project.';
   return null;
+}
+
+/** What to know about the workers before Start; `blocks`: none of them can run a planning session at all. */
+function workerNote(workers: WorkerRow[] | null): { text: string; blocks: boolean } | null {
+  if (!workers) return null;
+  const able = workers.filter((w) => w.facts?.caps?.includes('plan') && w.facts.caps.includes('browser'));
+  if (able.some((w) => w.connected)) return null;
+  if (able.length) return { text: `No connected worker can show pages now. ${able[0].name} can: the session starts when it is connected again.`, blocks: false };
+  return { text: 'None of your workers can make and show pages. Connect one of the newest version with Chrome or Chromium on it (or set its BROWSER_PATH).', blocks: true };
 }
 
 /** "Plan a change": a topic, its projects, and the model that plans. */
@@ -56,10 +66,12 @@ export function PlanForm({ onDone }: { onDone: () => void }) {
       nav(`/s/${s.id}`);
     },
   });
-  const problem = planProblem(topic, keys);
+  const note = workerNote(useOwnWorkers().loaded);
+  const problem = note?.blocks ? 'No worker can run it' : planProblem(topic, keys);
   return (
     <form className={TOUCH} onSubmit={(e) => { e.preventDefault(); if (!problem) start.mutate(); }}>
       <p className="text-[13px] text-muted mb-3">Work out a change with Claude before anything is built. It reads the projects, asks you what is open, and shows you mockups that you can try and comment on. It changes no code.</p>
+      {note && <p role="status" className="text-[14px] text-wait mb-3">{note.text}</p>}
       <Field label="What do you want to plan?" hint="A few words are enough to start.">
         <textarea className={cx(inputCls, 'min-h-28')} value={topic} maxLength={10_000} onChange={(e) => setTopic(e.target.value)} placeholder="One sign-in for the app and the admin tool" />
       </Field>

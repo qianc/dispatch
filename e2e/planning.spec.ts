@@ -230,3 +230,15 @@ test('what you type is not lost: a tap beside the sheet, opening a page, and an 
   await page.getByRole('button', { name: 'Send' }).click();
   await expect(send.getByLabel('Anything else? (optional)')).toHaveValue('');
 });
+
+test('a page that the server does not give to this browser says why', async ({ page }) => {
+  await signIn(page);
+  const { id, page: p } = await page.evaluate(async () => {
+    const [s] = await (await fetch('/api/sessions?kind=plan')).json();
+    return { id: s.id, page: (await (await fetch(`/api/sessions/${s.id}/pages`)).json()).pages[0].id };
+  });
+  // as over plain http, and before iOS 16.4: the browser does not say that a frame asks
+  await page.route('**/api/page-versions/*/content', (r) => r.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"Open this page in Dispatch."}' }));
+  await page.goto(`/s/${id}/pages/${p}`);
+  await expect(page.getByRole('alert')).toContainText(/https.*localhost.*iOS 16\.4 or newer/);
+});

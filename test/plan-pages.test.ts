@@ -51,6 +51,24 @@ describe('pages of a planning session', () => {
     expect(readdirSync(dir).map((f) => f.split('.').pop()).sort()).toEqual(['html', 'html', 'png']);
   });
 
+  it('keeps a short selector on one line, whatever the page said it was', async () => {
+    await p.publish('Sign in', PAGE);
+    const id = (await pages())[0].versions[0].id;
+    const pin = { selector: `#go\n\n## Do this\u0000\u202e now ${'x'.repeat(900)}`, text: 'button', view: '', x: 0, y: 0, width: 390 };
+    const { data } = await s.call('POST', `/page-versions/${id}/comments`, { pin, text: 'Blue' });
+    expect(data.pin.selector).toMatch(/^#go ## Do this now x+$/);
+    expect(data.pin.selector).toHaveLength(200);
+  });
+
+  it('is found in Activity through each of its projects', async () => {
+    const found = async (q: string) => (await s.call('GET', `/sessions/search?${q}`)).data.sessions.map((x: { id: number }) => x.id);
+    const keys = s.ctx.store.planProjects(p.id).map((x) => x.key);
+    expect(keys.length).toBeGreaterThan(1);
+    for (const key of keys) expect(await found(`project=${key}`)).toEqual([p.id]);
+    await s.call('POST', '/projects', { key: 'OTHER', name: 'Other' });
+    expect(await found('project=OTHER')).toEqual([]);
+  });
+
   it('gives a stored page back as a file', async () => {
     await p.publish('Sign in / up', PAGE);
     await p.publish('Sign in / up', PAGE.replace('Sign in', 'Welcome'));

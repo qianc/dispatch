@@ -146,6 +146,16 @@ describe.skipIf(!exe)('comment mode in a page', () => {
     expect(await view('<p>x</p>')).toBe('');
   });
 
+  it('names a deep element in at most 200 characters', async () => {
+    await open(`${'<div>'.repeat(30)}<p>One</p><p>Two</p>${'</div>'.repeat(30)}<p>Three</p>`);
+    await mode('comment');
+    await frame.click('text=Two');
+    await expect.poll(picks).toHaveLength(1);
+    const { selector } = (await picks())[0];
+    expect(selector!.length).toBeLessThanOrEqual(200);
+    expect(await frame.evaluate((q) => document.querySelector(q)!.textContent, selector!)).toBe('Two');
+  });
+
   const pin = (id: number, selector: string | null) => ({ id, n: id, selector, x: 0.5, y: 0.5 });
   const tapAt = async (x: number, y: number) => {
     await page.waitForTimeout(100);

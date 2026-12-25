@@ -142,10 +142,12 @@ export function ownWorkers<W extends { owner: string | null }>(workers: W[], me:
 }
 
 /** The worker list for a form: only the caller's own workers. */
-function useOwnWorkers() {
+export function useOwnWorkers() {
   const { data } = useWorkers();
   const { data: me } = useQuery({ queryKey: ['me'], queryFn: () => api.get<Me>('/me') });
-  return { workers: ownWorkers(data?.workers ?? [], me), defaultId: data?.default_worker_id };
+  const workers = ownWorkers(data?.workers ?? [], me);
+  /** `loaded`: null until the server gave the list */
+  return { workers, loaded: data ? workers : null, defaultId: data?.default_worker_id };
 }
 
 /**

@@ -1297,7 +1297,7 @@ const share = z.number().transform((n) => Math.min(1, Math.max(0, n)));
  * `view`: the screen of the page, `x`, `y`: 0 to 1 in the element (on an image: in the image), `width`: the page's, in CSS pixels.
  */
 export const pagePin = z.object({
-  selector: z.string().transform((s) => s.slice(0, 500)).nullable(), text: pinText(200), view: pinText(100),
+  selector: pinText(200).nullable(), text: pinText(200), view: pinText(100),
   x: share, y: share, width: z.number().transform((n) => Math.round(Math.min(10_000, Math.max(1, n)))),
 });
 export type PagePin = z.infer<typeof pagePin>;
