@@ -2,7 +2,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { planEnv } from '../src/shared/accounts.ts';
 import type { Repo } from '../src/shared/types.ts';
@@ -142,6 +142,20 @@ describe('a planning session on its worker', () => {
     await send();
     await turns(4);
     expect(git(wt, 'rev-parse', 'HEAD')).toBe(sha);
+  });
+
+  it('keeps a checkout whose git entry points to it with a relative path', async () => {
+    await start();
+    const wt = dir(repos[0]);
+    // as git 2.48 and newer write it with worktree.useRelativePaths
+    const entry = git(wt, 'rev-parse', '--absolute-git-dir');
+    writeFileSync(join(entry, 'gitdir'), `${relative(entry, join(wt, '.git'))}\n`);
+    writeFileSync(join(entry, 'kept'), ''); // gone when the checkout is made again
+    writeFileSync(join(wt, 'page.txt'), 'edited\n');
+    await send();
+    await turns(2);
+    expect(git(wt, 'status', '--porcelain')).toBe('');
+    expect(existsSync(join(entry, 'kept'))).toBe(true);
   });
 
   it("never resets or removes another session's worktree that its agent linked to", async () => {

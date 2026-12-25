@@ -373,7 +373,8 @@ export class Workspaces {
     try {
       const path = join(realpathSync(this.root), relative(this.root, wt));
       const entry = execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: wt, encoding: 'utf8', env: procEnv(), stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-      return realpathSync(wt) === path && realpathSync(readFileSync(join(entry, 'gitdir'), 'utf8').trim()) === join(path, '.git');
+      // from git 2.48 the path can be relative, to the entry's folder (worktree.useRelativePaths)
+      return realpathSync(wt) === path && realpathSync(resolve(entry, readFileSync(join(entry, 'gitdir'), 'utf8').trim())) === join(path, '.git');
     } catch {
       return false;
     }
