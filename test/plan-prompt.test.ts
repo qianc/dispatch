@@ -31,6 +31,11 @@ describe('the prompt of a planning session', () => {
     expect(prompt).toContain('Use the house style.');
   });
 
+  it('says what a copy leaves out, and what does not work in a page', () => {
+    expect(prompt).toMatch(/copy that front end into `_plan`.*Leave out its `\.git`/);
+    expect(prompt).toMatch(/`document\.write`.*do not work in a page.*`publish_page` refuses/);
+  });
+
   it('works with no repos', () => {
     expect(planPrompt(planSpec([]))).toContain('Alpha');
   });

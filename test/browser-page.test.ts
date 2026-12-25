@@ -107,13 +107,43 @@ describe.skipIf(!exe)('a page in the app', () => {
     const rtc = `const c = new RTCPeerConnection({ iceServers: [{ urls: 'stun:127.0.0.1:${stun.address().port}' }] }); c.createDataChannel('x'); c.createOffer().then((o) => c.setLocalDescription(o));`;
     const inner = `<script>${rtc}</script>`;
     const made = (where: string) => `<div id="host"></div><script>Element.prototype.remove = () => {}; const f = document.createElement('iframe'); f.srcdoc = ${JSON.stringify(inner).replace('</', '<\\/')}; ${where}.append(f);</script>`;
-    const ways = {
+    // the markup is made in pieces, so that only the browser's own parser puts it together
+    const text = (v: string) => `atob('${btoa(v)}')`;
+    const frame = `<iframe srcdoc="${inner}"></iframe>`;
+    const declared = (mode: string, attr = 'shadowrootmode') => `<div><template ${attr}="${mode}">${frame}</template></div>`;
+    const script = (code: string) => `<div id="host"></div><script>const host = document.querySelector('#host'); const inner = ${text(inner)}; const f = document.createElement('iframe'); f.srcdoc = inner; ${code}</script>`;
+    const xsl = `<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="html"/><xsl:template match="/"><html><body><div><template shadowrootmode="open"><iframe srcdoc="{/a}"/></template></div></body></html></xsl:template></xsl:stylesheet>`;
+    const ways: Record<string, string> = {
       plain: `<script>${rtc}</script>`,
       old: `<script>${rtc.replace('new RTC', 'new webkitRTC')}</script>`,
-      nested: `<iframe srcdoc="${inner}"></iframe>`,
+      nested: frame,
       made: made('document.body'),
       shadow: made("document.querySelector('#host').attachShadow({ mode: 'closed' })"),
       early: `<!--><script>${rtc}</script><!-- --><!doctype html><h1>x</h1>`,
+      // shadow roots that the HTML parser makes: no script is asked, and no observer sees into them
+      'declared open': declared('open'),
+      'declared closed': declared('closed', 'ShadowRootMode'),
+      setHTMLUnsafe: script(`host.setHTMLUnsafe(${text(declared('open'))})`),
+      'setHTMLUnsafe in a shadow root': script(`host.attachShadow({ mode: 'open' }).setHTMLUnsafe(${text(declared('open'))})`),
+      parseHTMLUnsafe: script(`document.body.append(...Document.parseHTMLUnsafe(${text(declared('closed'))}).body.childNodes)`),
+      write: script(`document.write(${text(declared('closed'))})`),
+      writeln: script(`document.writeln(${text(declared('open'))})`),
+      'write after open': script(`setTimeout(() => { document.open(); document.write(${text(declared('closed'))}); document.close(); }, 50)`),
+      'frame after open': script(`setTimeout(() => { document.open(); document.append(document.createElement('html')); document.documentElement.append(f); }, 50)`),
+      xslt: script(`const x = new XSLTProcessor(); x.importStylesheet(new DOMParser().parseFromString(${text(xsl)}, 'text/xml')); const a = document.implementation.createDocument('', 'a'); a.documentElement.textContent = inner; document.body.append(...x.transformToDocument(a).body.childNodes)`),
+      setHTML: script(`host.setHTML(${text(declared('open'))}, { sanitizer: { elements: ['div', { name: 'template', attributes: ['shadowrootmode'] }, { name: 'iframe', attributes: ['srcdoc'] }] } })`),
+      // a copy of a shadow root is not made with attachShadow
+      cloned: script(`const h = document.createElement('div'); h.attachShadow({ mode: 'open', clonable: true }).append(f); document.body.append(h.cloneNode(true))`),
+      'another observer': script(`window.MutationObserver = class extends MutationObserver { constructor() { super(() => {}); } }; host.attachShadow({ mode: 'closed' }).append(f)`),
+      // a javascript: address that gives a string is a new page, with every constructor back
+      'javascript address': script(`location = 'javascript:' + encodeURIComponent("${text(inner).replaceAll("'", '`')}")`),
+      'javascript address with a comment': script(`location = 'javascript:' + encodeURIComponent("${text(inner).replaceAll("'", '`')}//")`),
+      'javascript address of its own policy': script(`const own = window.trustedTypes?.createPolicy('own', { createScript: (x) => x }); location = own?.createScript('javascript:' + encodeURIComponent("${text(inner).replaceAll("'", '`')}"))`),
+      'javascript link': script(`const a = document.createElement('a'); a.href = 'javascript:' + encodeURIComponent("${text(inner).replaceAll("'", '`')}"); document.body.append(a); a.click()`),
+      'javascript window': script(`open('javascript:' + encodeURIComponent("${text(inner).replaceAll("'", '`')}"), '_self')`),
+      'javascript frame': script(`const g = document.createElement('iframe'); g.src = 'javascript:' + encodeURIComponent("${text(inner).replaceAll("'", '`')}"); document.body.append(g)`),
+      use: `<svg><symbol id="s"><foreignObject width="9" height="9">${frame}</foreignObject></symbol><use href="#s"/></svg>`,
+      'busy page': script(`document.body.append(f); for (const t = Date.now(); Date.now() - t < 1000;);`),
     };
     for (const [name, body] of Object.entries(ways)) {
       const o = await open(name, body);
@@ -124,6 +154,12 @@ describe.skipIf(!exe)('a page in the app', () => {
     }
     stun.close();
     expect(out).toEqual([]);
+  }, 60_000);
+
+  it('still runs a javascript: link of the page', async () => {
+    const o = await open('Links', `<a href="javascript:go('done')">x</a><script>const go = (m) => { parent.postMessage(m, '*'); return 'a new page'; }; document.querySelector('a').click(); setTimeout(() => go(document.body ? 'here' : ''), 200)</script>`);
+    await expect.poll(async () => (await o.page.evaluate('got')) as unknown[]).toEqual(expect.arrayContaining(['done', 'here']));
+    await o.context.close();
   });
 
   it('opens in Dispatch only, also when the browser has seen it', async () => {
@@ -150,8 +186,22 @@ describe.skipIf(!exe)('the check before a page is published', () => {
     expect((await check('<img src="https://pics.example.com/a.png">')).join('\n')).toMatch(/pics\.example\.com/);
     expect((await check('<script>fetch("/api/items")</script>')).join('\n')).toMatch(/Content Security Policy|Failed to fetch/);
     expect((await check('<iframe srcdoc="x"></iframe>')).join('\n')).toMatch(/cannot hold another frame/);
+    expect((await check('<div><template shadowrootmode="open">x</template></div>')).join('\n')).toMatch(/cannot declare a shadow root.*attachShadow/);
+    expect((await check('<script>document.write("<p>x</p>")</script>')).join('\n')).toMatch(/document\.write is not a function/);
+    expect((await check('<script>document.open(); document.writeln("<p>x</p>")</script>')).join('\n')).toMatch(/document\.writeln is not a function/);
     expect((await check('<script>new RTCPeerConnection()</script>')).join('\n')).toMatch(/RTCPeerConnection is not defined/);
     expect((await check('<script>location = "https://www.example.com/"</script>')).join('\n')).toMatch(/www\.example\.com/);
+  });
+
+  it('lets a page set HTML, use shadow roots and add scripts', async () => {
+    expect(await check(`<div id="a"></div><div id="b"></div><script>
+      document.querySelector('#a').innerHTML = '<p onclick="1">x</p>';
+      const root = document.querySelector('#b').attachShadow({ mode: 'open', delegatesFocus: true });
+      root.innerHTML = '<p>y</p>';
+      if (!root.delegatesFocus) throw new Error('lost an option');
+      const s = document.createElement('script'); s.textContent = 'window.ran = 1'; document.body.append(s);
+      if (!window.ran) throw new Error('did not run');
+    </script>`)).toEqual([]);
   });
 
   it('comes back from a page that never ends', async () => {

@@ -201,6 +201,8 @@ started from Activity; the planning chat above picks the next batch and is somet
   session together, as one message. The next version answers each one: done, or not done and why.
 - *Pages are sealed.* A page is one file that loads nothing from elsewhere. It runs in a frame that
   cannot read Dispatch, act as you or load anything from the network, and it does not open outside Dispatch.
+  One limit: a page can make the browser look up a host name of its choice, and such a name can carry a
+  little data. So keep real data and passwords out of a page, as Claude is told to.
 - *It needs* a worker of this version with a Chrome or Chromium: `BROWSER_PATH`, or else the usual
   places (see [Configuration](#configuration)). A worker without one is named when you press **Start**.
 
