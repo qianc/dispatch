@@ -123,6 +123,50 @@ describe('tidying what finished sessions leave on disk', () => {
     });
   });
 
+  describe('a local repo with a separate clone, reopened after its merge (DISP-316)', () => {
+    const branch = 'dispatch/t-9-c';
+    /** a session whose pushed commit is on main, as a squash or as a merge */
+    const merged = async (how: 'squash' | 'merge') => {
+      const t = setup();
+      t.repo.worktree_from = 'clone';
+      const wt = await t.session(9, branch);
+      t.commit(wt, 'b.txt');
+      git(wt, 'push', '-u', 'origin', branch);
+      if (how === 'squash') git(t.dir, 'merge', '--squash', branch);
+      else git(t.dir, 'merge', '--no-ff', '--no-commit', branch);
+      git(t.dir, 'commit', '-m', 'the work');
+      const tidy = () => t.ws.tidy(9, [t.repo], branch, { deleteMerged: true, force: false, mergedHint: [1] });
+      return { ...t, wt, tidy };
+    };
+
+    it('starts from the newest default branch, also after a squash', async () => {
+      const t = await merged('squash');
+      expect(await t.tidy()).toEqual([{ repo: 'tpl', worktree: 'removed', branch: 'deleted' }]);
+      t.commit(t.dir, 'later.txt');
+      await t.session(9, branch);
+      expect(git(t.wt, 'branch', '--show-current')).toBe(branch);
+      expect(git(t.wt, 'rev-parse', 'HEAD')).toBe(git(t.dir, 'rev-parse', 'main'));
+    });
+
+    it('so does one cleaned up before the clone lost its copy of the branch too', async () => {
+      const t = await merged('merge');
+      git(t.ws.cacheDir(t.repo), 'worktree', 'remove', '--force', t.wt);
+      git(t.dir, 'branch', '-D', branch);
+      await t.session(9, branch);
+      expect(git(t.wt, 'rev-parse', 'HEAD')).toBe(git(t.dir, 'rev-parse', 'main'));
+    });
+
+    it('keeps commits that were never pushed', async () => {
+      const t = await merged('merge');
+      t.commit(t.wt, 'unpushed.txt');
+      const head = git(t.wt, 'rev-parse', 'HEAD');
+      await t.tidy();
+      expect(existsSync(t.wt)).toBe(false);
+      await t.session(9, branch);
+      expect(git(t.wt, 'rev-parse', 'HEAD')).toBe(head);
+    });
+  });
+
   it('a chat checkout goes; a stopped session keeps its branch', async () => {
     const t = setup();
     const chat = await t.session(8, null);
