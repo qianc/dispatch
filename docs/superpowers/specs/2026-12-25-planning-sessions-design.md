@@ -1,6 +1,6 @@
 # Planning sessions, pages and phased plans
 
-Status: proposal, waiting for the owner's approval (DISP-317). "My call" marks a choice the owner did not make.
+Status: approved by the owner on 2026-12-25 (DISP-317). "My call" marks a choice the owner did not make.
 
 ## Why
 
