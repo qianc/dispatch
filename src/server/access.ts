@@ -87,6 +87,7 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'POST /api/schedules/:id/run': 'sessions',
   // an orchestration starts agent work on its own, as its plan says
   'POST /api/orchestrations': 'sessions',
+  'POST /api/plans': 'sessions',
   'PATCH /api/orchestrations/:id': 'sessions',
   'POST /api/orchestrations/:id/approve': 'sessions',
   'POST /api/orchestrations/:id/decline': 'sessions',

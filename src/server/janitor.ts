@@ -67,7 +67,11 @@ export class Janitor {
   /** The repos an orchestrator spans (app.ts wires it to the orchestration, as for sessions). */
   orchestrationOf: ((s: Session) => { repos: Repo[] } | null) | null = null;
 
+  /** A planning session's checkouts (set by app.ts, DISP-317). */
+  planRepos: ((s: Session) => Repo[]) | null = null;
+
   private reposOf(s: Session) {
+    if (s.kind === 'plan') return this.planRepos?.(s) ?? [];
     // an orchestrator has no project: its read-only checkouts are those of its span (DISP-167)
     if (s.kind === 'orchestrator') return orchestratorCheckouts(this.store, this.orchestrationOf?.(s)?.repos ?? [], s.worker_id);
     return s.project_id ? this.store.repos(s.project_id) : [];
@@ -99,7 +103,7 @@ export class Janitor {
       r.worktree !== 'none' ? `${r.repo}: worktree ${r.worktree}` : '',
       r.branch !== 'none' ? `${r.repo}: branch ${r.branch}` : '',
     ]).filter(Boolean);
-    if (said.length && !CHAT_KINDS.includes(s.kind) && s.kind !== 'planner' && s.kind !== 'orchestrator') {
+    if (said.length && !CHAT_KINDS.includes(s.kind) && s.kind !== 'planner' && s.kind !== 'orchestrator' && s.kind !== 'plan') {
       const ev = this.store.addEvent(s.id, { kind: 'system', text: `Cleaned up. ${said.join('; ')}.` });
       this.bus.emit({ t: 'session_event', event: ev });
     }
@@ -169,9 +173,10 @@ export class Janitor {
         offer.checked_out! += checked_out.length;
       }
     }
-    // chats keep a read-only checkout while open; after a week unused it goes (a new message brings it back)
+    // chats keep a read-only checkout while open; after a week unused it goes (a new message brings it back).
+    // Not a planning session's: the pages and notes in its folder are what it made (DISP-317)
     const weekAgo = new Date(Date.now() - 7 * DAY).toISOString();
-    const stale = this.store.sessions({ statuses: ['idle'], all_kinds: true, updated_before: weekAgo, limit: null }).filter((s) => s.kind !== 'work');
+    const stale = this.store.sessions({ statuses: ['idle'], all_kinds: true, updated_before: weekAgo, limit: null }).filter((s) => s.kind !== 'work' && s.kind !== 'plan');
     for (const s of stale) await this.tidy(s, { deleteMerged: false, force: true }).catch(() => undefined);
     this.checked = offer.sessions.length ? offer : null;
   }

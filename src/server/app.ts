@@ -50,10 +50,12 @@ import { HostedGit } from './hosted.ts';
 import { gitRoutes } from './routes/git.ts';
 import { scheduleRoutes } from './routes/schedules.ts';
 import { orchestrationRoutes } from './routes/orchestrations.ts';
+import { planRoutes } from './routes/plans.ts';
 import { manualTestRoutes } from './routes/manualTests.ts';
 import { costRoutes } from './routes/costs.ts';
 import { Scheduler } from './scheduler.ts';
 import { Orchestrator } from './orchestrator.ts';
+import { Plans } from './plans.ts';
 import { disabledMessage, refusedWrite } from './projectLock.ts';
 import { readOnlyMessage, refusedSession } from './sessionGuard.ts';
 import { runningVersion } from '../update/version.ts';
@@ -239,7 +241,10 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   sessions.orchestratorRpc = (s, method, params) => orchestrator.rpc(s, method, params);
   sessions.orchestrationOf = (s) => orchestrator.spans(s);
   janitor.orchestrationOf = (s) => orchestrator.spans(s);
-  const ctx: Ctx = { cfg, store, auth, access, devices, users, identities, secretKeyFile: secretKey.generatedFile, bus, hub, workers, hosted, sessions, github, notifier, attachments, janitor, scheduler, orchestrator, version, updates };
+  const plans = new Plans({ store, sessions, orchestrator: () => ctx.orchestrator });
+  sessions.plans = plans;
+  janitor.planRepos = (s) => plans.repos(s);
+  const ctx: Ctx = { cfg, store, auth, access, devices, users, identities, secretKeyFile: secretKey.generatedFile, bus, hub, workers, hosted, sessions, github, notifier, attachments, janitor, scheduler, orchestrator, plans, version, updates };
   if (!opts.dbFile || opts.dbFile !== ':memory:') {
     janitor.start();
     scheduler.start();
@@ -384,6 +389,7 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   imageRoutes(app, ctx);
   scheduleRoutes(app, ctx);
   orchestrationRoutes(app, ctx);
+  planRoutes(app, ctx);
   manualTestRoutes(app, ctx);
   costRoutes(app, ctx);
   githubRoutes(app, ctx);

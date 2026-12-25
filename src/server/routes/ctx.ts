@@ -16,6 +16,7 @@ import type { Identities } from '../identities.ts';
 import type { HostedGit } from '../hosted.ts';
 import type { Scheduler } from '../scheduler.ts';
 import type { Orchestrator } from '../orchestrator.ts';
+import type { Plans } from '../plans.ts';
 import type { VersionInfo } from '../../update/version.ts';
 import type { Updates } from '../updates.ts';
 
@@ -41,6 +42,7 @@ export interface Ctx {
   janitor: Janitor;
   scheduler: Scheduler;
   orchestrator: Orchestrator;
+  plans: Plans;
   /** the commit this server runs (DISP-112) */
   version: VersionInfo;
   /** new versions of Dispatch itself, and installing them (DISP-112) */

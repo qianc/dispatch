@@ -127,6 +127,8 @@ export const PROJECT_WRITES: Record<string, ((store: Store, params: Params) => n
   'POST /api/orchestration-steps/:id/skip': null,
   'POST /api/orchestration-steps/:id/retry': null,
   'POST /api/orchestration-steps/:id/worker': null,
+  // spans projects: a disabled one is refused at the start (plans.ts)
+  'POST /api/plans': null,
   'POST /api/chat-images': null,
   'POST /api/cleanup': null,
   'POST /api/cleanup/check': null,

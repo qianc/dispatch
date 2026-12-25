@@ -624,6 +624,16 @@ export class Store {
     this.db.run('DELETE FROM manual_tests WHERE id = ?', id);
   }
 
+  // ---------- planning sessions (DISP-317) ----------
+  createPlanSession(sessionId: number, projectIds: number[]): void {
+    this.db.run('INSERT INTO plan_sessions (session_id, project_ids) VALUES (?, ?)', sessionId, JSON.stringify(projectIds));
+  }
+  /** The projects a planning session plans for, in the order they were picked. */
+  planProjects(sessionId: number): Project[] {
+    const r = this.db.get<{ project_ids: string }>('SELECT project_ids FROM plan_sessions WHERE session_id = ?', sessionId);
+    return r ? (JSON.parse(r.project_ids) as number[]).flatMap((id) => this.project(id) ?? []) : [];
+  }
+
   /** The default worker: the setting, if it names a live worker, else the legacy one (no hash). */
   defaultWorkerId(): number {
     return new Workers(this.db).defaultId();

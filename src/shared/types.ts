@@ -10,7 +10,7 @@ export const ITEM_STATUSES = ['triage', 'backlog', 'todo', 'in_progress', 'in_re
 /** Items still to be done or under way: what agents and project counts list as open. */
 export const OPEN_ITEM_STATUSES: ItemStatus[] = ['triage', 'backlog', 'todo', 'in_progress', 'in_review'];
 export const SOURCE_KINDS = ['manual', 'retro', 'skill_run', 'user_report', 'agent_session'] as const;
-export const SESSION_KINDS = ['work', 'planner', 'assistant', 'discuss', 'release', 'orchestrator'] as const;
+export const SESSION_KINDS = ['work', 'planner', 'assistant', 'discuss', 'release', 'orchestrator', 'plan'] as const;
 /** Light read-only chats: no worker slot, not listed as agent work, no push when a reply is ready. */
 export const CHAT_KINDS: SessionKind[] = ['assistant', 'discuss'];
 export const SESSION_STATUSES = ['queued', 'running', 'waiting_input', 'idle', 'completed', 'failed', 'stopped'] as const;
@@ -480,7 +480,8 @@ export interface WorkerFacts {
   optional_plugins?: string[];
   /**
    * what it can do; 'github_cred': runs a session as its user's own GitHub account (DISP-63);
-   * 'self_update': knows the update messages (DISP-112). Missing from older workers.
+   * 'self_update': knows the update messages (DISP-112); 'plan': runs planning sessions, 'browser': has
+   * a Chrome or Chromium for them (DISP-317). Missing from older workers.
    */
   caps?: string[];
   /** the commit of Dispatch it runs, and whether it can update itself (DISP-112; missing from older workers) */
@@ -1152,6 +1153,15 @@ export const orchestrationInput = z.object({
   model: z.enum(ORCHESTRATOR_MODELS).optional(),
   effort: z.enum(EFFORTS).optional(),
   options: runOptions.default(DEFAULT_RUN_OPTIONS),
+});
+
+/** Starts a planning session (kind 'plan', DISP-317) over these projects. */
+export const planSessionInput = z.object({
+  topic: z.string().trim().min(1, 'Say what you want to plan.').max(10_000),
+  project_keys: z.array(z.string()).min(1, 'Pick at least one project.'),
+  /** left out: the starter's default for orchestrators (Settings) */
+  model: z.enum(ORCHESTRATOR_MODELS).optional(),
+  effort: z.enum(EFFORTS).optional(),
 });
 
 /** A person's default model and effort for the orchestrators they start. */

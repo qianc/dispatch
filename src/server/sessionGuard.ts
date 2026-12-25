@@ -70,6 +70,7 @@ export const SESSION_ROUTES: Record<string, { find: (store: Store, params: Param
   'PATCH /api/schedules/:id': null,
   'DELETE /api/schedules/:id': null,
   'POST /api/schedules/:id/run': null,
+  'POST /api/plans': null,
   // orchestrations check their starter in the route (routes/orchestrations.ts)
   'POST /api/orchestrations': null,
   'PATCH /api/orchestrations/:id': null,

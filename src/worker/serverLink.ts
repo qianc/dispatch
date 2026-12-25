@@ -11,6 +11,7 @@ import type { GithubCred, RpcMethod, SelfUpdateAnswer, ServerToWorker, StartSpec
 import { CHAT_KINDS, repoFolder, type Repo, type WorkerFacts, type WorkerVersion } from '../shared/types.ts';
 import { serverAppUrl, serverGithubAccount, type ServerEntry } from './config.ts';
 import { FakeRunner } from './fakeRunner.ts';
+import { findBrowser } from './browser.ts';
 import { serverRoot } from './layout.ts';
 import { Secrets } from './secrets.ts';
 import { ClaudeRunner, insideDirs, type AgentRunner, type RunnerDeps, type RunnerOptions } from './runner.ts';
@@ -230,8 +231,9 @@ export class ServerLink {
       releases: this.entry.releases,
       repo_envs: await this.workspaces.overlays().catch(() => []),
       optional_plugins: (this.shared.opts.optionalPlugins ?? []).map((p) => p.name),
-      // runs a session as its user's own GitHub account (DISP-63); knows the update messages (DISP-112)
-      caps: ['github_cred', 'self_update'],
+      // runs a session as its user's own GitHub account (DISP-63); knows the update messages (DISP-112);
+      // runs planning sessions, and has a browser for them (DISP-317; the fake runner needs none)
+      caps: ['github_cred', 'self_update', 'plan', ...(this.shared.fake || findBrowser(process.env) ? ['browser'] : [])],
       signing: await workerSigning(this.workspaces.root).catch(() => []),
       ...(this.version() ? { version: this.version() } : {}),
     };

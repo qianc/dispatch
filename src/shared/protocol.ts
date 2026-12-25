@@ -61,6 +61,8 @@ export interface StartSpec {
     /** a scheduled run nobody watches (DISP-307): its first plan approves itself */
     unattended?: boolean;
   };
+  /** a planning session's projects, and the folder and setup command of each of their repos (DISP-317) */
+  plan?: { projects: { key: string; name: string; description: string; repos: { dir: string; setup_command: string | null }[] }[] };
 }
 
 /** A user's own GitHub credential, sent for the sessions they started (DISP-63). */
