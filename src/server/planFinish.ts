@@ -318,11 +318,11 @@ export class PlanFinishes {
     if (this.records.making.has(planId)) throw new SessionError('Dispatch is making it already.', 409);
     this.records.making.add(planId);
     try {
-      this.asked(id, input);
+      const { writes } = this.asked(id, input);
       // a phase may wait for these documents: they do not merge in the middle of this
       this.mergeByItself(planId, false, HALF);
       // which batch a document goes to depends on them, and whether a phase may start
-      await this.readReviews(planId);
+      if (writes || input.start) await this.readReviews(planId);
       const { plan, open, phase } = this.asked(id, input);
       this.db.tx(() => {
         for (const x of open) this.db.run('UPDATE plan_finish_steps SET state = ?, error = NULL WHERE finish_id = ? AND ref = ?', input.leave_out.includes(x.ref) ? 'left_out' : 'waiting', id, x.ref);
@@ -359,7 +359,7 @@ export class PlanFinishes {
     if (input.start && !phase) throw new SessionError('There is no phase that can start now.', 409);
     if (!steps.length && !input.start && proposal.steps.every((x) => x.state !== 'made') && proposal.steps.length) throw new SessionError('Everything is left out: there is nothing to make.');
     this.check(plan, proposal, steps, input.start);
-    return { plan, open, phase };
+    return { plan, open, phase, writes: steps.some((x) => x.kind === 'documents') };
   }
 
   /** Everything that can be known before the first step: a refusal makes nothing. */

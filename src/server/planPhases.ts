@@ -162,7 +162,8 @@ export class PlanPhases {
     const phase = this.records.phase(id);
     const open = this.open(this.records.get(plan_id));
     const closed = this.finishes.closedDocuments(plan_id);
-    const not = closed.length ? this.closedReview(closed) : this.changedText(id);
+    const half = this.finishes.halfWritten(plan_id);
+    const not = closed.length ? this.closedReview(closed) : half.length ? `The documents in ${half.join(' and ')} are not written to the end.` : this.changedText(id);
     if (not) {
       made();
       return this.giveUp(phase, not);

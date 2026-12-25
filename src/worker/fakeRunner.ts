@@ -322,7 +322,7 @@ export class FakeRunner implements AgentRunner {
         documents: repos.map((repo, i) => ({ repo, body: i ? '## What changes here\n\nThis app sends people to the sign-in service.' : '## Why\n\nEvery app has its own sign-in today.\n\n## Decisions\n\n- One service, because two login pages drift apart.', ...(page && !i ? { pages: [{ name: page }] } : {}) })),
         items: [
           { project_key: first, type: 'backlog', title: 'Sign-in page', description: 'Show the page, and sign a person in.', importance: 3, ...(page ? { page } : {}) },
-          { project_key: last, type: 'backlog', title: 'Check the token', description: 'Accept a token of the service.', importance: 2 },
+          { project_key: last, type: 'backlog', title: 'Check the token', description: 'Accept a token of the service.', importance: 2, effort: 0 },
         ],
       }).catch((e: Error) => `refused: ${e.message}`))}`);
       return this.finishTurn();

@@ -332,6 +332,11 @@ describe('Create', () => {
       expect(r).toMatchObject({ status: 502, data: { error: expect.stringMatching(/^The reviews of the documents could not be read/) } });
       expect(files('aa')).toEqual([[1, false]]);
       expect(p.plan().proposal!.running).toBe(false);
+      // items alone do not need it
+      const [item] = p.proposal().items;
+      await p.propose({ items: [...p.proposal().items, { ...item, title: 'Third' }] });
+      expect((await p.create()).status).toBe(200);
+      expect(p.items('AA')).toHaveLength(2);
     });
   });
 

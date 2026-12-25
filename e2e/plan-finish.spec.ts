@@ -44,6 +44,8 @@ test('Finish shows what it makes, stops where it cannot go on, and Continue make
   await expect(sheet.getByRole('heading', { name: '3. Remove the old path' })).toBeVisible();
   await sheet.locator('summary', { hasText: 'Check the token' }).click();
   await expect(sheet.getByText('Accept a token of the service.')).toBeVisible();
+  // the smallest effort there is, in the project's own word
+  await expect(sheet.getByText('Effort XS', { exact: true })).toBeVisible();
   await shot(page, 'finish-opened');
   expect(await tooSmall(page)).toEqual([]);
 

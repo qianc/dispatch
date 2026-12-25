@@ -152,6 +152,19 @@ describe('Create and start', () => {
     expect([orchestrations().length, statuses()[0], phase(1).start_note]).toEqual([0, 'ready', expect.stringMatching(/me\/bb was closed without a merge/)]);
   });
 
+  it('nor when the documents were not written to the end, and are left out then', async () => {
+    await setup();
+    await p.onGitHub('merge', 'aa');
+    await p.onGitHub('close', 'bb');
+    await p.propose();
+    p.world.trip = (o) => (o === 'commit_docs bb' ? 'before' : null);
+    await p.create({ start: true });
+    const doc = p.plan().proposal!.steps[0];
+    expect(doc.state).toBe('failed');
+    await p.create({ start: true, leave_out: [doc.ref] });
+    expect([orchestrations().length, statuses()[0], phase(1).start_note]).toEqual([0, 'ready', expect.stringMatching(/The documents in me\/bb are not written to the end/)]);
+  });
+
   it('starts at once when the reviews were merged on GitHub and Dispatch had not seen that yet', async () => {
     await setup({ mergeable: null });
     for (const repo of ['aa', 'bb']) p.unseen('merge', repo);

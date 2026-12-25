@@ -1,4 +1,5 @@
 // DISP-317: a phase starts once the plan's documents are merged, and the next one is in Needs you when it is done.
+import { writeFileSync } from 'node:fs';
 import { expect, test } from './fixtures.ts';
 import { git, mergeDocuments, planRepos, proposedPlan, signIn, startPlan, tooSmall } from './plan-seed.ts';
 import { shot } from './shots.ts';
@@ -72,6 +73,10 @@ test('Create and start waits for the documents, and starts by itself once they a
   test.setTimeout(60_000);
   await signIn(page);
   const [dir] = await planRepos(page, { STC: 'Shop' });
+  // the repo keeps its docs out of git: the plan says that its documents are there anyway
+  writeFileSync(`${dir}/.gitignore`, 'docs/\n');
+  git(dir, 'add', '.');
+  git(dir, 'commit', '--quiet', '-m', 'ignore');
   const { repos } = await (await page.request.get('/api/projects/STC')).json() as { repos: { id: number }[] };
   // the check of this repo is red: the documents do not merge by themselves
   expect((await page.request.patch(`/api/repos/${repos[0].id}`, { data: { check_command: 'echo "the check is red"; exit 1' } })).ok()).toBe(true);
@@ -79,6 +84,8 @@ test('Create and start waits for the documents, and starts by itself once they a
   const sheet = page.getByRole('dialog', { name: 'Finish plan' });
   await sheet.getByRole('button', { name: 'Create and start phase 1' }).click();
   await expect(sheet.getByText('Everything is made')).toBeVisible();
+  await expect(sheet.getByText(/^This repo ignores docs\/plans\/.*; the documents are added anyway\.$/)).toBeVisible();
+  await shot(page, 'finish-made-ignored');
   await sheet.getByRole('button', { name: 'Close' }).last().click();
   await expect(page.getByText('It starts by itself once this is merged:')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Do not start by itself' })).toBeVisible();
