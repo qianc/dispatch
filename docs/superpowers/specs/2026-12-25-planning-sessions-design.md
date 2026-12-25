@@ -103,11 +103,17 @@ away (tested in Chrome and WebKit). That needs a browser that says what it loads
 16.4 or newer), and https or localhost. Today every response forbids being framed; only the route
 that serves these pages may be framed, and only by Dispatch itself.
 
-**Known limit, pending the owner's acceptance.** A page can still make the browser look up a host name
-of its choice (`dns-prefetch`, `preconnect`; in Safari a `preconnect` also opens a connection). No
-request is sent, but the name itself can carry a little data, such as what was typed in the page, to
-whoever runs that name's DNS. This holds in Chrome and in WebKit, no policy forbids it, and we know of
-no full fix. So "send anything anywhere" above holds but for this.
+**Known limits, pending the owner's acceptance.**
+
+1. A page can still make the browser look up a host name of its choice (`dns-prefetch`, `preconnect`;
+   in Safari a `preconnect` also opens a connection). No request is sent, but the name itself can carry
+   a little data, such as what was typed in the page, to whoever runs that name's DNS. This holds in
+   Chrome and in WebKit, no policy forbids it, and we know of no full fix.
+2. WebRTC can send to any server, and no browser has a policy against it. It is closed by a block list
+   in a script that runs before the page. Every way we know of is tested, but a page written to attack
+   may find another. What it could send is what is in the page or typed into it.
+
+So "send anything anywhere" above holds but for these.
 
 **The Pages tab** of the session lists them with version and time. A page opens full screen, with a
 phone/desktop width switch, the earlier versions, and Comment.

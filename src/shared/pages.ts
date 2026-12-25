@@ -55,9 +55,13 @@ export const PAGE_CSP = [
  *   (require-trusted-types-for in PAGE_CSP asks our policy first). WebKit refuses these addresses.
  * The page may change every global after this, so it keeps the functions it uses.
  *
+ * This is a block list in a script, not a policy of the browser: every way we know of is tested
+ * (test/browser-page.test.ts), but a page written to attack may find another. What it could send then is
+ * what is in the page or typed into it.
  * Not closed, and we know of no full fix: a page can make the browser look up a host name of its choice
  * (<link rel=dns-prefetch> or preconnect; in Safari a preconnect also connects). Nothing is asked of that
  * host, but the name itself can carry a little data, such as what was typed in the page.
+ * Both limits are pending the owner's acceptance (the design, "Known limits").
  * A nuisance only: in Safari a page can call history.back(), which takes the app a page back.
  */
 const PAGE_SEAL = `(() => {
@@ -79,19 +83,29 @@ const PAGE_SEAL = `(() => {
   const remove = bound(Element.prototype.remove), error = console.error.bind(console), is = bound(Element.prototype.matches);
   const watch = (root, find) => {
     const clear = () => {
-      const found = find(root, 'iframe, frame, template[shadowroot-mode]');
+      const found = find(root, 'iframe, frame, template[shadowroot_mode]');
       for (let i = 0; found[i]; i++) {
         remove(found[i]);
         error(is(found[i], 'template') ? 'A page cannot declare a shadow root in its HTML (shadowrootmode): make it in a script, with attachShadow.' : 'A page cannot hold another frame.');
       }
     };
-    observe(new Observer(clear), root, { childList: true, subtree: true });
+    observe(new Observer(clear), root, { __proto__: null, childList: true, subtree: true });
   };
   const observe = bound(Observer.prototype.observe);
   const inShadow = bound(DocumentFragment.prototype.querySelectorAll);
   const attach = bound(Element.prototype.attachShadow);
+  // a root that is made and then not watched stays with the page. So what watch does is done first, on
+  // nothing and with less stack left: a full stack throws while there is no root yet. No options here
+  // have a prototype, which the page could give a value that makes observe throw
+  const Spare = DocumentFragment;
+  const rehearse = (deeper) => {
+    if (deeper) rehearse(deeper - 1);
+    else watch(new Spare(), inShadow);
+  };
   Object.defineProperty(Element.prototype, 'attachShadow', { value(init) {
-    const root = attach(this, { ...init, clonable: false });
+    const own = { __proto__: null, ...init, clonable: false };
+    rehearse(50);
+    const root = attach(this, own);
     watch(root, inShadow);
     return root;
   } });
@@ -102,6 +116,7 @@ const PAGE_SEAL = `(() => {
 /**
  * The HTML as a browser gets it: our script (and `more`) first, whatever the page starts with. The browser
  * ignores a second doctype, and gives the attributes of a late <html> to the document all the same.
- * An attribute name has no escapes in HTML, so the text itself finds every declared shadow root.
+ * An attribute name has no escapes in HTML, so the text itself finds every declared shadow root. The new
+ * name is a valid one in a script too: libraries have `shadowRootMode` as a key, and still agree with themselves.
  */
-export const sealed = (html: string, more = '') => `<!doctype html><script>${PAGE_SEAL}${more}</script>${html.replace(/shadowrootmode/gi, 'shadowroot-mode')}`;
+export const sealed = (html: string, more = '') => `<!doctype html><script>${PAGE_SEAL}${more}</script>${html.replace(/shadowrootmode/gi, 'shadowroot_mode')}`;

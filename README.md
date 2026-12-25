@@ -204,8 +204,10 @@ started from Activity; the planning chat above picks the next batch and is somet
   session together, as one message. The next version answers each one: done, or not done and why.
 - *Pages are sealed.* A page is one file that loads nothing from elsewhere. It runs in a frame that
   cannot read Dispatch, act as you or load anything from the network, and it does not open outside Dispatch.
-  One limit: a page can make the browser look up a host name of its choice, and such a name can carry a
-  little data. So keep real data and passwords out of a page, as Claude is told to.
+  Two limits, which the owner has not accepted yet. A page can make the browser look up a host name of
+  its choice, and such a name can carry a little data. And no browser has a policy against WebRTC, so a
+  script in front of the page blocks it by a list: every way we know of is tested, but a page written to
+  attack may find another, and send what is in it or typed into it. So keep real data and passwords out of a page, as Claude is told to.
 - *It needs* a worker of this version with a Chrome or Chromium: `BROWSER_PATH`, or else the usual
   places (see [Configuration](#configuration)). The start form says when no connected worker has one.
   To see the pages, open Dispatch over https (or on localhost) in a current browser; on an iPhone or

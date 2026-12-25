@@ -113,6 +113,15 @@ describe.skipIf(!exe)('a page in the app', () => {
     const declared = (mode: string, attr = 'shadowrootmode') => `<div><template ${attr}="${mode}">${frame}</template></div>`;
     const script = (code: string) => `<div id="host"></div><script>const host = document.querySelector('#host'); const inner = ${text(inner)}; const f = document.createElement('iframe'); f.srcdoc = inner; ${code}</script>`;
     const xsl = `<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="html"/><xsl:template match="/"><html><body><div><template shadowrootmode="open"><iframe srcdoc="{/a}"/></template></div></body></html></xsl:template></xsl:stylesheet>`;
+    // attachShadow that throws once the root is there: the page would have a root that nobody watches
+    const unwatched = (code: string) => script(`const pool = Array.from({ length: 4000 }, () => { const h = document.createElement('div'); document.body.append(h); return h; }); const made = new Set();
+      const attach = (h, init) => { try { h.attachShadow(init); made.add(h); } catch {} };
+      const inherit = (all) => { for (const [k, d] of Object.entries(all)) Object.defineProperty(Object.prototype, k, { configurable: true, ...d }); };
+      ${code}
+      for (const h of pool.filter((x) => !made.has(x) && x.shadowRoot).slice(0, 3)) { const g = document.createElement('iframe'); g.srcdoc = inner; h.shadowRoot.append(g); }`);
+    // at every depth on the way back from a full stack, in frames of several sizes
+    const full = `let k = 0, end = 0; const go = (...a) => { try { go(...a); } catch {} if (k < end) { const h = pool[k++]; try { h.attachShadow({ mode: 'open' }); made.add(h); } catch {} } };
+      for (let n = 0; n < 16; n++) { end += 250; go(...Array(n)); k = end; }`;
     const ways: Record<string, string> = {
       plain: `<script>${rtc}</script>`,
       old: `<script>${rtc.replace('new RTC', 'new webkitRTC')}</script>`,
@@ -143,6 +152,13 @@ describe.skipIf(!exe)('a page in the app', () => {
       'javascript window': script(`open('javascript:' + encodeURIComponent("${text(inner).replaceAll("'", '`')}"), '_self')`),
       'javascript frame': script(`const g = document.createElement('iframe'); g.src = 'javascript:' + encodeURIComponent("${text(inner).replaceAll("'", '`')}"); document.body.append(g)`),
       use: `<svg><symbol id="s"><foreignObject width="9" height="9">${frame}</foreignObject></symbol><use href="#s"/></svg>`,
+      'inherited filter': unwatched(`inherit({ attributeFilter: { value: 1 } }); attach(pool[0], { mode: 'open' })`),
+      'inherited getter': unwatched(`inherit({ attributeFilter: { get() { throw 1; } } }); attach(pool[0], { mode: 'open' })`),
+      'inherited old value': unwatched(`inherit({ attributes: { value: false }, attributeOldValue: { value: true } }); attach(pool[0], { mode: 'open' })`),
+      'inherited while the root is made': unwatched(`attach(pool[0], { mode: { toString() { inherit({ attributeFilter: { value: 1 } }); return 'open'; } } })`),
+      'inherited clonable': script(`Object.defineProperty(Object.prototype, 'clonable', { get: () => true, set() {} }); const h = document.createElement('div'); h.attachShadow({ mode: 'open', get clonable() { return true; } }).append(f); document.body.append(h.cloneNode(true))`),
+      'full stack': unwatched(full),
+      'full stack of compiled code': unwatched(`for (let i = 0; i < 20000; i++) document.createElement('div').attachShadow({ mode: 'open' }); ${full}`),
       'busy page': script(`document.body.append(f); for (const t = Date.now(); Date.now() - t < 1000;);`),
     };
     for (const [name, body] of Object.entries(ways)) {
@@ -201,6 +217,16 @@ describe.skipIf(!exe)('the check before a page is published', () => {
       if (!root.delegatesFocus) throw new Error('lost an option');
       const s = document.createElement('script'); s.textContent = 'window.ran = 1'; document.body.append(s);
       if (!window.ran) throw new Error('did not run');
+    </script>`)).toEqual([]);
+  });
+
+  // hast-util-to-jsx-runtime, by way of property-information, has such a table
+  it('leaves a script alone that knows the attribute for declared shadow roots', async () => {
+    expect(await check(`<script>
+      const table = { shadowRootMode: null, shadowRootClonable: true };
+      const t = document.createElement('template');
+      const { shadowRootMode } = { ...table, shadowRootMode: 'open' };
+      if (table.shadowRootMode !== null || shadowRootMode !== 'open' || t.shadowRootMode) throw new Error('changed');
     </script>`)).toEqual([]);
   });
 
