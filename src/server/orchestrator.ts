@@ -358,7 +358,8 @@ export class Orchestrator {
 
   // ---------- starting ----------
 
-  start(input: Omit<z.infer<typeof orchestrationInput>, 'notify_owner'> & { notify_owner?: NotifyOwner }, startedBy: string | null, scheduled?: Schedule): Orchestration {
+  /** `also`: what is kept with it, in the transaction that makes it. */
+  start(input: Omit<z.infer<typeof orchestrationInput>, 'notify_owner'> & { notify_owner?: NotifyOwner }, startedBy: string | null, scheduled?: Schedule, also?: (s: Session) => void): Orchestration {
     const keys = [...new Set(input.project_keys.map((k) => k.trim().toUpperCase()))];
     const projects = keys.map((k) => {
       const p = this.store.projectByKey(k);
@@ -372,8 +373,10 @@ export class Orchestrator {
       : `${input.goal}\n\nRead the trackers and the code of the projects in your instructions, ask me what is unclear, and then propose the plan with set_plan.`;
     // its own model and effort: what was picked, else the starter's default
     const mine = this.defaults(startedBy);
-    const session = this.sessions.startOrchestrator({ title, prompt, first: projects[0], model: input.model ?? mine.model, effort: input.effort ?? mine.effort, schedule_id: scheduled?.id }, startedBy, (s) =>
-      this.store.createOrchestration({ session_id: s.id, goal: input.goal, project_ids: projects.map((p) => p.id), max_children: input.max_children, options: input.options, answer_children: input.answer_children, notify_owner: input.notify_owner, cost_limit_usd: input.cost_limit_usd, unattended: !!scheduled }));
+    const session = this.sessions.startOrchestrator({ title, prompt, first: projects[0], model: input.model ?? mine.model, effort: input.effort ?? mine.effort, schedule_id: scheduled?.id }, startedBy, (s) => {
+      this.store.createOrchestration({ session_id: s.id, goal: input.goal, project_ids: projects.map((p) => p.id), max_children: input.max_children, options: input.options, answer_children: input.answer_children, notify_owner: input.notify_owner, cost_limit_usd: input.cost_limit_usd, unattended: !!scheduled });
+      also?.(s);
+    });
     this.emit(session.id);
     // a model names it, once, and nothing waits for that: no title given means the owner wrote none
     if (!input.title?.trim()) void this.nameIt(session, title, input.goal, projects.map((p) => `${p.key} (${p.name})`));

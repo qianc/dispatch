@@ -35,6 +35,26 @@ const PROJECT_TOOLS = ['create_project', 'update_project', 'set_project_state', 
 /** How much of a transcript read_session gives back, in characters. */
 const TRANSCRIPT_MAX = 60_000;
 
+/** Importance as 1–4 or one of the project's labels. */
+export function importanceLevel(p: Project, v: unknown): number {
+  if (v === undefined || v === null || v === '') return 2;
+  const n = Number(v);
+  if (Number.isInteger(n) && n >= 1 && n <= 4) return n;
+  const i = p.importance_scale.findIndex((l) => l.toLowerCase() === String(v).toLowerCase());
+  if (i < 0) throw new Error(`Importance "${String(v)}" is not one of ${p.importance_scale.join(', ')} (or 1–4)`);
+  return i + 1;
+}
+
+/** Effort as one of the project's labels, or an index into the scale. */
+export function effortLevel(p: Project, v: unknown): number | null {
+  if (v === undefined || v === null || v === '') return null;
+  const i = p.effort_scale.findIndex((l) => l.toLowerCase() === String(v).toLowerCase());
+  if (i >= 0) return i;
+  const n = Number(v);
+  if (Number.isInteger(n) && n >= 0 && n < p.effort_scale.length) return n;
+  throw new Error(`Effort "${String(v)}" is not one of ${p.effort_scale.join(', ')}`);
+}
+
 export class AssistantTools {
   private store: Store;
   private bus: Bus;
@@ -70,26 +90,6 @@ export class AssistantTools {
     const p = this.project(key);
     assertWritable(this.store, p);
     return p;
-  }
-
-  /** Importance as 1–4 or one of the project's labels. */
-  private importance(p: Project, v: unknown): number {
-    if (v === undefined || v === null || v === '') return 2;
-    const n = Number(v);
-    if (Number.isInteger(n) && n >= 1 && n <= 4) return n;
-    const i = p.importance_scale.findIndex((l) => l.toLowerCase() === String(v).toLowerCase());
-    if (i < 0) throw new Error(`Importance "${String(v)}" is not one of ${p.importance_scale.join(', ')} (or 1–4)`);
-    return i + 1;
-  }
-
-  /** Effort as one of the project's labels, or an index into the scale. */
-  private effort(p: Project, v: unknown): number | null {
-    if (v === undefined || v === null || v === '') return null;
-    const i = p.effort_scale.findIndex((l) => l.toLowerCase() === String(v).toLowerCase());
-    if (i >= 0) return i;
-    const n = Number(v);
-    if (Number.isInteger(n) && n >= 0 && n < p.effort_scale.length) return n;
-    throw new Error(`Effort "${String(v)}" is not one of ${p.effort_scale.join(', ')}`);
   }
 
   private item(key: unknown) {
@@ -325,7 +325,7 @@ export class AssistantTools {
           try {
             return {
               type: it.type, title: it.title, body_md: it.body_md, status: it.type === 'bug' ? 'triage' as const : 'backlog' as const,
-              importance: this.importance(project, it.importance), effort: this.effort(project, it.effort), source_id: sourceId,
+              importance: importanceLevel(project, it.importance), effort: effortLevel(project, it.effort), source_id: sourceId,
               labels: it.tags, modules: it.modules,
             };
           } catch (e) {
@@ -348,8 +348,8 @@ export class AssistantTools {
           if (!(ITEM_STATUSES as readonly string[]).includes(String(p.status))) throw new Error(`Status must be one of ${ITEM_STATUSES.join(', ')}`);
           patch.status = p.status as never;
         }
-        if (p.importance !== undefined) patch.importance = this.importance(project, p.importance);
-        if (p.effort !== undefined) patch.effort = this.effort(project, p.effort);
+        if (p.importance !== undefined) patch.importance = importanceLevel(project, p.importance);
+        if (p.effort !== undefined) patch.effort = effortLevel(project, p.effort);
         if (p.tags !== undefined) patch.labels = tagList.parse(p.tags);
         if (p.modules !== undefined) patch.modules = tagList.parse(p.modules);
         const updated = this.store.updateItem(it.id, patch);

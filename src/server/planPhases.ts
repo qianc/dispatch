@@ -1,0 +1,273 @@
+// The phases of a plan at work (DISP-317): one starts as an orchestration once the plan's documents are
+// merged, it ends when its owner says so, and the next one is then in Needs you. What happens is read
+// from the database each time (`settle`), so an event that was missed, or a restart, loses nothing.
+import type { z } from 'zod';
+import { finishState } from '../shared/planState.ts';
+import { DEFAULT_RUN_OPTIONS, type InboxPhase, type Orchestration, type Plan, type PlanPhase, type Session, type orchestrationInput } from '../shared/types.ts';
+import type { Attachments } from './attachments.ts';
+import type { Bus } from './bus.ts';
+import type { GitHub } from './github.ts';
+import type { Notifier } from './notify.ts';
+import type { Orchestrator } from './orchestrator.ts';
+import { HALF, type PlanFinishes } from './planFinish.ts';
+import type { PlanRecords } from './planRecord.ts';
+import { SessionError, type Sessions } from './sessions.ts';
+import type { Store } from './store.ts';
+
+type Input = z.infer<typeof orchestrationInput>;
+
+const line = (s: string) => s.replace(/\s+/g, ' ').trim();
+
+/** The goal of the orchestration that builds a phase: all that the plan says about it, and where its documents are. */
+export function phaseGoal(plan: Plan, phase: PlanPhase, documents: string[]): string {
+  const notes = phase.notes.filter((n) => !n.done);
+  const later = plan.phases.filter((p) => p.position > phase.position && p.status !== 'dropped' && p.status !== 'done');
+  return [
+    `Phase ${phase.position} of ${plan.phases.length} of the plan "${line(plan.title)}": ${line(phase.title)}`,
+    phase.goal && `Goal: ${phase.goal}`,
+    phase.outline_md && `What it changes:\n${phase.outline_md}`,
+    phase.done_when && `Done when: ${phase.done_when}`,
+    notes.length && `Notes from the planning:\n${notes.map((n) => `- ${line(n.text)}`).join('\n')}`,
+    phase.items.length && `Its items are in the trackers already; plan with these:\n${phase.items.map((i) => `- ${i.key} ${line(i.title)}`).join('\n')}`,
+    documents.length && `Read the plan's documents first. They have the reasons, the decisions and the approved pages:\n${documents.map((d) => `- ${d}`).join('\n')}`,
+    later.length && `Build this phase only. These come later: tell me when something belongs to one of them, and do not build it now.\n${later.map((p) => `- ${p.position}. ${line(p.title)}`).join('\n')}`,
+  ].filter(Boolean).join('\n\n');
+}
+
+export class PlanPhases {
+  private store: Store;
+  private sessions: Sessions;
+  private github: GitHub;
+  private orchestrator: Pick<Orchestrator, 'start'>;
+  private notifier: Notifier;
+  private records: PlanRecords;
+  private finishes: PlanFinishes;
+  private attachments: Attachments;
+  private off: () => void;
+
+  constructor(deps: { store: Store; bus: Bus; sessions: Sessions; github: GitHub; orchestrator: Pick<Orchestrator, 'start'>; notifier: Notifier; records: PlanRecords; finishes: PlanFinishes; attachments: Attachments }) {
+    this.store = deps.store;
+    this.sessions = deps.sessions;
+    this.github = deps.github;
+    this.orchestrator = deps.orchestrator;
+    this.notifier = deps.notifier;
+    this.records = deps.records;
+    this.finishes = deps.finishes;
+    this.attachments = deps.attachments;
+    this.off = deps.bus.on((e) => {
+      if (e.t === 'plan') this.later(e.plan_id);
+      if (e.t === 'orchestration' && e.orchestration.phase === 'stopped') this.later(this.records.planOfOrchestration(e.orchestration.session_id));
+    });
+  }
+
+  private stopped = false;
+  stop() {
+    this.stopped = true;
+    this.off();
+  }
+
+  private get db() {
+    return this.store.db;
+  }
+
+  /** After a server start: what happened to the plans while it was down. */
+  resume() {
+    for (const { id } of this.db.all<{ id: number }>('SELECT id FROM plans')) this.safely(id);
+  }
+
+  /** A review of this batch changed, or its turn ended: the plan may have waited for that. */
+  documentsChanged(s: Pick<Session, 'id'>) {
+    this.later(this.store.documentsPlan(s.id));
+  }
+
+  /** Once what is running now, a transaction perhaps, is through; however often it is asked meanwhile. */
+  private queued = new Set<number>();
+  private later(planId: number | undefined) {
+    if (planId === undefined || this.queued.has(planId)) return;
+    this.queued.add(planId);
+    queueMicrotask(() => {
+      this.queued.delete(planId);
+      if (!this.stopped) this.safely(planId);
+    });
+  }
+
+  private safely(planId: number) {
+    try {
+      this.settle(planId);
+    } catch (e) {
+      console.warn('plan %s: %s', planId, (e as Error).message);
+    }
+  }
+
+  /** Bring a plan in line with what happened to its orchestrations and reviews. Doing it again changes nothing. */
+  private settle(planId: number) {
+    this.closeBatches(planId);
+    for (const p of this.records.get(planId).phases) {
+      if (p.status === 'running' && this.records.orchestrationOver(p) === 'stopped') this.records.move(p.id, 'ready');
+    }
+    this.startMerged(planId);
+    this.announce(planId);
+    if (this.records.get(planId).state === 'closed') this.prune(planId);
+  }
+
+  // ---------- starting ----------
+
+  /** What the start of the ready phase says; null when none is ready. */
+  form(plan: Plan): Plan['start'] {
+    const phase = plan.phases.find((p) => p.status === 'ready');
+    return phase && plan.state === 'open' ? { phase_id: phase.id, goal: phaseGoal(plan, phase, this.finishes.addresses(plan)), documents_behind: this.finishes.behind(plan) } : null;
+  }
+
+  /** The owner starts the phase that is ready. */
+  start(phaseId: number, input: Input, startedBy: string): Orchestration {
+    const phase = this.records.phase(phaseId);
+    const plan = this.records.get(phase.plan_id);
+    const state = finishState(plan);
+    if (state === 'running') throw new SessionError("Dispatch is making the plan's documents and items now: wait until that is done.", 409);
+    if (state === 'stopped' || state === 'stopped_old') throw new SessionError('Finishing the plan stopped halfway: go on with that first, or put it away.', 409);
+    const open = this.open(plan).map((x) => x.repo);
+    if (open.length) throw new SessionError(`Merge the plan's documents first: ${open.join(', ')}.`, 409);
+    return this.begin(phase, input, startedBy);
+  }
+
+  /** The phase runs, and its orchestration is made, in one transaction; `also` goes with it. */
+  private begin(phase: PlanPhase, input: Input, startedBy: string | null, also?: () => void): Orchestration {
+    this.records.mayMove(phase.id, 'running');
+    return this.orchestrator.start(input, startedBy, undefined, (s) => {
+      this.records.run(phase.id, s.id);
+      also?.();
+    });
+  }
+
+  /** Start it without its owner at the form: with what they start every orchestration with. */
+  private beginByItself(phase: PlanPhase, also?: () => void) {
+    const plan = this.records.get(phase.plan_id);
+    const { started_by } = this.store.session(plan.session_id)!;
+    const removed = this.sessions.removedStarter(started_by);
+    if (removed) throw new SessionError(removed.message, 403);
+    this.begin(phase, {
+      goal: phaseGoal(plan, phase, this.finishes.addresses(plan)), title: line(phase.title).slice(0, 80), project_keys: plan.project_keys,
+      max_children: 2, answer_children: true, notify_owner: 'needs_you', cost_limit_usd: null, options: DEFAULT_RUN_OPTIONS,
+    }, started_by, also);
+  }
+
+  /** The reviews of the plan's documents that nobody merged or closed yet. */
+  private open(plan: Plan) {
+    return plan.documents.flatMap((d) => d.prs.filter((x) => x.state === 'open'));
+  }
+
+  /** "Create and start": now, or once the documents are merged. `made` is kept in the transaction that does it. */
+  async startAfterCreate({ id, plan_id }: PlanPhase, made: () => void) {
+    await this.finishes.readReviews(plan_id);
+    const phase = this.records.phase(id);
+    const open = this.open(this.records.get(plan_id));
+    const closed = this.finishes.closedDocuments(plan_id);
+    const half = this.finishes.halfWritten(plan_id);
+    const not = closed.length ? this.closedReview(closed) : half.length ? this.notWritten(half) : this.changedText(id);
+    if (not) {
+      made();
+      return this.giveUp(phase, not);
+    }
+    if (!open.length) return this.beginByItself(phase, made);
+    this.records.wait(id, open.map((x) => x.id), made);
+  }
+
+  /** The owner is not to be asked about this phase, and it does not start by itself. */
+  putOff(phaseId: number) {
+    this.records.later(phaseId);
+  }
+
+  /** A phase that waits for the documents: it starts at the last merge, and not when one was closed. */
+  private startMerged(planId: number) {
+    const plan = this.records.get(planId);
+    const phase = plan.phases.find((p) => p.start_when_merged);
+    if (!phase) return this.finishes.mergeByItself(planId, false);
+    // while the documents are being written, or that stopped halfway, nothing of them is merged
+    if (['running', 'stopped', 'stopped_old'].includes(finishState(plan))) return this.finishes.mergeByItself(planId, false, HALF);
+    const open = this.open(plan);
+    const waits = this.records.waitsFor(phase.id);
+    const closed = waits.map((id) => this.store.pr(id)).filter((x) => x?.state !== 'merged' && x?.state !== 'open');
+    if (closed.length) {
+      return this.giveUp(phase, this.closedReview(closed.flatMap((x) => (x ? [x.repo_full_name] : []))));
+    }
+    if (open.length) {
+      // the documents changed meanwhile, in a new review: that one counts too
+      if (open.some((x) => !waits.includes(x.id))) this.records.wait(phase.id, [...new Set([...waits, ...open.map((x) => x.id)])]);
+      return this.finishes.mergeByItself(planId, true);
+    }
+    // put away halfway: what was merged of them is not what the owner approved
+    const half = this.finishes.halfWritten(planId);
+    const not = half.length ? this.notWritten(half) : this.changedText(phase.id);
+    if (not) return this.giveUp(phase, not);
+    try {
+      this.beginByItself(phase);
+    } catch (e) {
+      this.giveUp(phase, (e as Error).message);
+    }
+  }
+
+  /** Claude can still change the text of a phase that waits: that starts nothing the owner has not read. Null: it is as approved. */
+  private changedText(phaseId: number): string | null {
+    const parts = this.records.notApproved(phaseId);
+    return parts.length ? `Claude changed its ${parts.join(' and ')} after you pressed "Create and start". Read it, then start it.` : null;
+  }
+
+  private notWritten = (repos: string[]) => `The documents in ${repos.join(' and ')} are not written to the end.`;
+
+  private closedReview = (repos: string[]) => `The review of the documents in ${repos.join(' and ') || 'a repo'} was closed without a merge.`;
+
+  /** It does not start by itself: the plan says why, and one push does. */
+  private giveUp(phase: PlanPhase, why: string) {
+    const plan = this.records.get(phase.plan_id);
+    this.records.gaveUp(phase.id, `Phase ${phase.position} did not start by itself. ${why}`);
+    this.tell(plan, phase, 'planPhases.notStarted', `${line(plan.title)}: phase ${phase.position} did not start`, why);
+  }
+
+  /** A batch whose reviews are all merged is through; one that an agent works in ends its turn first. */
+  private closeBatches(planId: number) {
+    for (const d of this.records.get(planId).documents) {
+      if (d.prs.length && d.prs.every((x) => x.state === 'merged') && this.store.session(d.session_id)!.status === 'idle') this.sessions.finish(d.session_id, 'completed');
+    }
+  }
+
+  // ---------- the next phase ----------
+
+  private tell(plan: Plan, phase: PlanPhase, source: string, title: string, body: string) {
+    void this.notifier.send({ title, body, url: `/plans/${plan.id}`, tag: `phase-${phase.id}`, session_id: plan.session_id, source }, this.store.session(plan.session_id)!.started_by);
+  }
+
+  /** One push for a phase that became ready after another one ended. Kept as told before it is sent. */
+  private announce(planId: number) {
+    for (const id of this.records.news(planId)) {
+      const phase = this.records.phase(id);
+      const plan = this.records.get(planId);
+      this.tell(plan, phase, 'planPhases.ready', `${line(plan.title)}: next phase`, `Phase ${phase.position} is ready: ${line(phase.title)}`);
+    }
+  }
+
+  /** The phases in Needs you, of the plans whose session `mine` says yes to. */
+  inbox(mine: (s: Session | undefined) => boolean): InboxPhase[] {
+    return this.db.all<{ plan_id: number }>("SELECT DISTINCT plan_id FROM plan_phases WHERE status = 'ready' AND next_up IN ('new', 'shown') ORDER BY plan_id").flatMap((r) => {
+      const plan = this.records.get(r.plan_id);
+      if (!mine(this.store.session(plan.session_id))) return [];
+      return plan.phases.filter((p) => p.next_up).map((p) => ({ plan_id: plan.id, phase_id: p.id, plan_title: plan.title, position: p.position, title: p.title, note: p.start_note, project_keys: plan.project_keys }));
+    });
+  }
+
+  // ---------- a plan that is closed ----------
+
+  /** Of each page the newest version stays, and those with a comment or in a document. */
+  private prune(planId: number) {
+    const { session_id } = this.records.get(planId);
+    const commented = new Set(this.store.pageComments(session_id).map((c) => c.version_id));
+    const inDocuments = this.finishes.pagesWritten(planId);
+    for (const page of this.store.planPages(session_id)) {
+      for (const v of page.versions.slice(1)) {
+        if (commented.has(v.id) || inDocuments.some((x) => x.name === page.name && x.version === v.version)) continue;
+        const { file } = this.store.pageVersion(v.id)!;
+        this.store.deletePageVersion(v.id);
+        this.attachments.deletePage(session_id, file);
+      }
+    }
+  }
+}

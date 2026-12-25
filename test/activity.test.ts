@@ -55,6 +55,12 @@ describe('Activity grouping (DISP-31)', () => {
   });
 });
 
+it('the next phase of a plan needs you, and leads to its plan (DISP-317)', () => {
+  const data = { ...inbox([]), phases: [{ plan_id: 3, phase_id: 32, plan_title: 'Shared sign-in', position: 2, title: 'Move both apps', note: null, project_keys: ['AA'] }] };
+  expect(liveGroups([], data).needs).toEqual([{ id: 32, to: '/plans/3', key: null, title: 'Shared sign-in: phase 2', tone: 'wait' }]);
+  expect(waitingCount(data)).toBe(1);
+});
+
 describe('a batch whose question is with its orchestrator (DISP-164)', () => {
   const asking = (reason: string) => ({ ...session(6, 'waiting_input'), waiting_reason: reason }) as Session;
   const delegated = asking('Asked the orchestrator: which port?');

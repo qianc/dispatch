@@ -96,6 +96,10 @@ export class Attachments {
     return file;
   }
 
+  deletePage(sessionId: number, file: string) {
+    if (PAGE_FILE.test(file)) rmSync(join(this.dir, 'pages', String(sessionId), file), { force: true });
+  }
+
   async readPage(sessionId: number, file: string): Promise<{ type: string; data: Buffer } | null> {
     if (!PAGE_FILE.test(file)) return null;
     try {

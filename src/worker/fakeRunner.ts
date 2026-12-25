@@ -6,6 +6,7 @@ import { releaseCommand } from './prompts.ts';
 import type { AgentRunner, RunnerDeps, RunnerOptions } from './runner.ts';
 import { loginNotice } from './login.ts';
 import { imageMarkers } from '../shared/chatImages.ts';
+import { withoutPlan } from '../shared/planText.ts';
 
 const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
@@ -287,8 +288,45 @@ export class FakeRunner implements AgentRunner {
     this.finishTurn();
   }
 
-  /** A planning session: it says back what it got. */
-  private async planTurn(text: string) {
+  /** A planning session: it says back what it got, or does what the message asks for with the plan's tools. */
+  private async planTurn(full: string) {
+    const text = withoutPlan(full);
+    /** the id of a phase, as the plan in front of the message says it */
+    const phase = (n: string) => Number([...full.matchAll(/^Phase (\d+) \(id (\d+)\)/gm)].find((m) => m[1] === n)?.[2]);
+    if (/write the phases/i.test(text)) {
+      await this.deps.rpc('set_plan_info', { title: 'Shared sign-in', summary: 'One place to sign in, for every app.', main_repo: this.spec.plan!.projects[0].repos[0]?.dir });
+      await this.deps.rpc('set_phases', { phases: [
+        { title: 'Sign-in service', goal: 'One service signs people in.', outline: '- A service with a login page\n- Tokens that every app can check', done_when: 'A person signs in on a test page.' },
+        { title: 'Move both apps', goal: 'Both apps use the service.', outline: '- Replace the login pages', done_when: 'Nobody sees an old login page.' },
+        { title: 'Remove the old path', goal: 'The old sign-in is gone.', outline: '- Remove the code and its tables', done_when: 'The old tables are gone.' },
+      ] });
+      this.say('(fake) The plan has three phases.');
+      return this.finishTurn();
+    }
+    const note = text.match(/note on phase (\d+): (.+)/i);
+    if (note) {
+      this.say(`(fake) ${String(await this.deps.rpc('note_phase', { phase: phase(note[1]), text: note[2] }))}`);
+      return this.finishTurn();
+    }
+    const drop = text.match(/ask to drop phase (\d+)/i);
+    if (drop) {
+      this.say(`(fake) ${String(await this.deps.rpc('propose_phase_removal', { phase: phase(drop[1]), reason: 'Nobody uses it' }))}`);
+      return this.finishTurn();
+    }
+    if (/pressed "Finish plan"/.test(text)) {
+      // a document for the first repo of each project, and two items for the next phase
+      const repos = this.spec.plan!.projects.flatMap((p) => p.repos.slice(0, 1).map((r) => r.dir));
+      const [first, last] = [this.spec.plan!.projects[0].key, this.spec.plan!.projects.at(-1)!.key];
+      const page = await this.deps.rpc('page_content', { name: 'Sign in' }).then(() => 'Sign in', () => undefined);
+      this.say(`(fake) ${String(await this.deps.rpc('propose_finish', {
+        documents: repos.map((repo, i) => ({ repo, body: i ? '## What changes here\n\nThis app sends people to the sign-in service.' : '## Why\n\nEvery app has its own sign-in today.\n\n## Decisions\n\n- One service, because two login pages drift apart.', ...(page && !i ? { pages: [{ name: page }] } : {}) })),
+        items: [
+          { project_key: first, type: 'backlog', title: 'Sign-in page', description: 'Show the page, and sign a person in.', importance: 3, ...(page ? { page } : {}) },
+          { project_key: last, type: 'backlog', title: 'Check the token', description: 'Accept a token of the service.', importance: 2, effort: 0 },
+        ],
+      }).catch((e: Error) => `refused: ${e.message}`))}`);
+      return this.finishTurn();
+    }
     if (/mockup/i.test(text)) {
       const { page, version } = (await this.deps.rpc('publish_page', { name: 'Sign in', data: Buffer.from(FAKE_PAGE).toString('base64'), note: 'A first try' })) as { page: string; version: number };
       this.say(`(fake) I published "${page}" version ${version}.`);

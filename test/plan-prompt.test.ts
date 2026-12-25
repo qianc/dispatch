@@ -36,6 +36,18 @@ describe('the prompt of a planning session', () => {
     expect(prompt).toMatch(/`document\.write`.*do not work in a page.*`publish_page` refuses/);
   });
 
+  it('says that Dispatch keeps the plan, and that a thought on another phase is noted at once', () => {
+    expect(prompt).toMatch(/note_phase` for it at once/);
+    expect(prompt).toMatch(/You cannot remove a phase.*`propose_phase_removal`: the owner decides/);
+    // the phases no longer hang on what the chat repeats
+    expect(prompt).not.toContain('end a long discussion of one phase with a list');
+  });
+
+  it('says how a plan is finished: proposed by the agent, made by the owner', () => {
+    expect(prompt).toMatch(/## Finishing the plan[\s\S]*`propose_finish`[\s\S]*Nothing is made until the owner presses Create/);
+    expect(prompt).toMatch(/Later phases stay outlines/);
+  });
+
   it('works with no repos', () => {
     expect(planPrompt(planSpec([]))).toContain('Alpha');
   });

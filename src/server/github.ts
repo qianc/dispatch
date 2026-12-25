@@ -1,7 +1,7 @@
 // GitHub: link PRs to sessions by branch, sync item status, show diffs, merge.
 import { Octokit } from '@octokit/rest';
 import { createHash } from 'node:crypto';
-import type { GithubCred } from '../shared/protocol.ts';
+import type { DocFile, DocsAnswer, GithubCred } from '../shared/protocol.ts';
 import { pickGithub, type GithubAccount } from '../shared/accounts.ts';
 import type { BranchFile, BranchStatus, CiState, MergeEvent, Project, PullRequest, Repo, Session } from '../shared/types.ts';
 import type { Bus } from './bus.ts';
@@ -202,6 +202,11 @@ export class GitHub {
 
   private repoSummary(repo: Repo): PrDetail['repo'] {
     return { kind: repo.kind ?? 'github', upstream: repo.upstream_owner ? `${repo.upstream_owner}/${repo.upstream_name}` : null, check_command: repo.check_command };
+  }
+
+  /** The GitHub repo of a repo, when it has one that people read it at. */
+  gitHubOf(repo: Repo) {
+    return this.target(repo);
   }
 
   private mustTarget(repo: Repo) {
@@ -450,52 +455,56 @@ export class GitHub {
     if (!s.branch || !s.project_id) return [];
     const out: PullRequest[] = [];
     try {
-      for (const repo of this.store.repos(s.project_id)) {
-        if (repo.local_path) {
-          const pr = await this.syncLocal(s, repo);
-          if (pr) out.push(pr);
-          continue;
-        }
-        if (repo.kind === 'hosted') {
-          // a PR the owner chose to open on the upstream, then the review in Dispatch
-          const t = this.target(repo);
-          const reader = t ? this.as(s, repo, 'read').octo : null;
-          if (t && reader) {
-            const { data } = await reader.pulls.list({ owner: t.owner, repo: t.repo, head: `${t.owner}:${s.branch}`, state: 'all', per_page: 5 });
-            for (const p of data) out.push(await this.record(s, repo, p as GhPull));
-            // the review moved to GitHub, but sessions push to Dispatch's repo: bring new commits over
-            const open = out.find((p) => p.repo_id === repo.id && p.number > 0 && p.state === 'open');
-            if (open) {
-              const st = await this.hosted!.branchStatus(repo, s.branch);
-              if (st.exists && st.head_sha !== open.head_sha) {
-                let env: Record<string, string> | null = null;
-                try {
-                  env = this.as(s, repo, 'write').gitEnv; // the starter's push, or none
-                } catch (e) {
-                  console.warn(`not updating ${t.owner}/${t.repo} ${s.branch}:`, (e as Error).message);
-                }
-                const pushed = env && await this.hosted!.pushUpstream(repo, this.gitUrl(t.owner, t.repo), [`refs/heads/${s.branch}`], env);
-                if (pushed && !pushed.ok) console.warn(`could not update ${t.owner}/${t.repo} ${s.branch}:`, pushed.output.slice(0, 200));
-              }
-            }
-          }
-          const pr = await this.syncHosted(s, repo);
-          if (pr) out.push(pr);
-          continue;
-        }
-        const reader = this.as(s, repo, 'read').octo;
-        if (!reader) continue;
-        const { data } = await reader.pulls.list({ owner: repo.github_owner, repo: repo.github_name, head: `${repo.github_owner}:${s.branch}`, state: 'all', per_page: 5 });
-        for (const p of data) out.push(await this.record(s, repo, p as GhPull));
-      }
+      for (const repo of this.store.repos(s.project_id)) out.push(...await this.syncRepo(s, repo));
     } finally {
       this.flushMergeNotice(s.id); // every repo of the session is through: one notice for all
     }
     return out;
   }
 
+  /** The reviews of a session's branch in one of its repos, as they are there now. */
+  private async syncRepo(s: Session, repo: Repo): Promise<PullRequest[]> {
+    const out: PullRequest[] = [];
+    if (repo.local_path) {
+      const pr = await this.syncLocal(s, repo);
+      return pr ? [pr] : [];
+    }
+    if (repo.kind === 'hosted') {
+      // a PR the owner chose to open on the upstream, then the review in Dispatch
+      const t = this.target(repo);
+      const reader = t ? this.as(s, repo, 'read').octo : null;
+      if (t && reader) {
+        const { data } = await reader.pulls.list({ owner: t.owner, repo: t.repo, head: `${t.owner}:${s.branch}`, state: 'all', per_page: 5 });
+        for (const p of data) out.push(await this.record(s, repo, p as GhPull));
+        // the review moved to GitHub, but sessions push to Dispatch's repo: bring new commits over
+        const open = out.find((p) => p.repo_id === repo.id && p.number > 0 && p.state === 'open');
+        if (open) {
+          const st = await this.hosted!.branchStatus(repo, s.branch!);
+          if (st.exists && st.head_sha !== open.head_sha) {
+            let env: Record<string, string> | null = null;
+            try {
+              env = this.as(s, repo, 'write').gitEnv; // the starter's push, or none
+            } catch (e) {
+              console.warn(`not updating ${t.owner}/${t.repo} ${s.branch}:`, (e as Error).message);
+            }
+            const pushed = env && await this.hosted!.pushUpstream(repo, this.gitUrl(t.owner, t.repo), [`refs/heads/${s.branch}`], env);
+            if (pushed && !pushed.ok) console.warn(`could not update ${t.owner}/${t.repo} ${s.branch}:`, pushed.output.slice(0, 200));
+          }
+        }
+      }
+      const pr = await this.syncHosted(s, repo);
+      if (pr) out.push(pr);
+      return out;
+    }
+    const reader = this.as(s, repo, 'read').octo;
+    if (!reader) return out;
+    const { data } = await reader.pulls.list({ owner: repo.github_owner, repo: repo.github_name, head: `${repo.github_owner}:${s.branch}`, state: 'all', per_page: 5 });
+    for (const p of data) out.push(await this.record(s, repo, p as GhPull));
+    return out;
+  }
+
   /** A PR changed state (merged, closed, opened): queued batches may now start. */
-  onPrChange: (() => void) | null = null;
+  onPrChange: ((s: Session) => void) | null = null;
   /** A deploy after a merge was sent to the worker, or could not be (app.ts wires both to the orchestration). */
   onDeployStarted: ((s: Session, repo: Repo) => void) | null = null;
   /** True: the session is a step's batch and its orchestration tells the failure (DISP-103). */
@@ -1064,7 +1073,7 @@ export class GitHub {
     this.bus.emit({ t: 'pr', pr });
     // a hosted repo's PR merged on GitHub: its default branch here follows
     if (repo.kind === 'hosted' && row.number > 0 && state === 'merged' && before?.state !== 'merged') await this.pullUpstream(repo, s);
-    if (before?.state !== state) queueMicrotask(() => this.onPrChange?.());
+    if (before?.state !== state) queueMicrotask(() => this.onPrChange?.(s));
     if (before?.state !== state) this.onStateChange(s, pr, before?.state ?? null);
     if (state === 'open' && s.options.auto_merge !== 'off') {
       await this.maybeAutoMerge(this.store.session(s.id)!, pr).catch((e) => console.warn('auto-merge failed:', (e as Error).message));
@@ -1383,6 +1392,56 @@ export class GitHub {
     const body = [`Opened from Dispatch session #${s.id}.`, '', ...items.map((i) => `- ${i.key}: ${i.title}`)].join('\n');
     const { data } = await this.mustClient(acting!.octo, repo).pulls.create({ owner: repo.github_owner, repo: repo.github_name, head: s.branch, base: repo.default_branch, title: s.title, body });
     return this.record(s, repo, data as GhPull);
+  }
+
+  // ---------- a plan's documents (DISP-317) ----------
+
+  /** Throws when `user` cannot write to this repo's GitHub: not connected, or no account for it. Nothing is asked of GitHub. */
+  assertWrites(user: string | null, repo: Repo) {
+    if (this.target(repo) && repo.kind !== 'hosted') this.mustClient(this.actingAs(this.callerIdentity?.(user, repo) ?? null, repo, 'write').octo, repo);
+  }
+
+  /** Write documents on the branch of this batch, as its starter (the worker's `commit_docs`). */
+  async commitDocs(s: Session, repo: Repo, docs: { folder: string; files: DocFile[]; replaces: string[]; fixed: boolean; message: string }): Promise<DocsAnswer> {
+    const acting = repo.local_path || repo.kind === 'hosted' ? null : this.as(s, repo, 'write');
+    const signed = !!acting && await this.requiresSignatures(repo, s).ask;
+    return this.hub.cmd<DocsAnswer>(s.worker_id, { c: 'commit_docs', spec: { session_id: s.id, branch: s.branch!, project_key: s.project_key! }, repo, ...docs, github: acting?.cred ?? this.credOf(s), ...(signed ? { signed } : {}) });
+  }
+
+  /** Did this merged pull request hold a commit below its last one? */
+  private async mergedWith(s: Session, repo: Repo, pr: PullRequest, sha: string): Promise<boolean> {
+    const t = this.target(repo);
+    const octo = t && pr.number > 0 && pr.head_sha ? this.as(s, repo, 'read').octo : null;
+    return !!octo && this.within(octo, { owner: t!.owner, repo: t!.repo }, sha, [pr.head_sha!]);
+  }
+
+  /** Is this commit of a batch in the repo's default branch, whatever merged it? No when that cannot be told. */
+  async landed(s: Session, repo: Repo, sha: string): Promise<boolean> {
+    if (repo.kind === 'hosted') return (await this.hosted!.branchStatus(repo, s.branch!, sha)).merged;
+    if (repo.local_path) return (await this.hub.cmd<BranchStatus>(s.worker_id, { c: 'branch_status', repo, branch: s.branch!, last_sha: sha }, 120_000)).merged;
+    const octo = this.as(s, repo, 'read').octo;
+    return !!octo && this.within(octo, { owner: repo.github_owner, repo: repo.github_name }, sha, [repo.default_branch]);
+  }
+
+  /**
+   * The review of this batch's branch in a repo, with its commit `head`: the one that is there, else a
+   * new one. Null: the branch has nothing to review. 'over': its review was closed, or merged without
+   * this commit, so nobody would see it.
+   */
+  async review(s: Session, repo: Repo, head: string): Promise<PullRequest | 'over' | null> {
+    const there = await this.syncRepo(s, repo);
+    this.flushMergeNotice(s.id);
+    const open = there.find((p) => p.state === 'open');
+    if (open) return open;
+    for (const p of there) if (p.state === 'merged' && (p.head_sha === head || await this.mergedWith(s, repo, p, head))) return p;
+    if (there.length) return 'over';
+    try {
+      return await this.createPr(s, repo.id);
+    } catch (e) {
+      // the default branch has these documents already (GitHub's words, and Dispatch's own for a local branch)
+      if (/no commits (between|beyond)/i.test((e as Error).message)) return null;
+      throw e;
+    }
   }
 
   /**

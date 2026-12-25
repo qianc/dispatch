@@ -50,7 +50,7 @@ function seeded(comments: PageComment[] = [], drive = true) {
   qc.setQueryData(['plan-pages', 7], { pages, comments } satisfies SessionPages);
   qc.setQueryData(['session', 7], {
     session: session(), events: [], inputs: [], items: [], prs: [], attention: { kind: 'turn', text: 'Claude finished its turn and waits for your reply.' }, repos: [], source: null, project: null,
-    access: { drive, stop: drive }, plan: { project_keys: ['AA', 'BB'] },
+    access: { drive, stop: drive }, plan: { id: 3, project_keys: ['AA', 'BB'] },
   } satisfies SessionDetail);
   return qc;
 }

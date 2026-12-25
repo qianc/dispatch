@@ -637,6 +637,26 @@ export class Store {
     return r ? (JSON.parse(r.project_ids) as number[]).flatMap((id) => this.project(id) ?? []) : [];
   }
 
+  /** The session a plan, or the phase a note is on, belongs to: who started it may change them. */
+  planSessionId(planId: number): number | undefined {
+    return this.db.get<{ session_id: number }>('SELECT session_id FROM plans WHERE id = ?', planId)?.session_id;
+  }
+  /** The plan whose documents this batch holds. */
+  documentsPlan(sessionId: number): number | undefined {
+    return this.db.get<{ plan_id: number }>('SELECT plan_id FROM plan_documents WHERE session_id = ?', sessionId)?.plan_id;
+  }
+  phaseNoteSessionId(noteId: number): number | undefined {
+    return this.db.get<{ session_id: number }>('SELECT pl.session_id FROM plan_phase_notes n JOIN plan_phases p ON p.id = n.phase_id JOIN plans pl ON pl.id = p.plan_id WHERE n.id = ?', noteId)?.session_id;
+  }
+
+  phaseRemovalSessionId(removalId: number): number | undefined {
+    return this.db.get<{ session_id: number }>('SELECT pl.session_id FROM phase_removals r JOIN plans pl ON pl.id = r.plan_id WHERE r.id = ?', removalId)?.session_id;
+  }
+
+  finishSessionId(finishId: number): number | undefined {
+    return this.db.get<{ session_id: number }>('SELECT pl.session_id FROM plan_finishes f JOIN plans pl ON pl.id = f.plan_id WHERE f.id = ?', finishId)?.session_id;
+  }
+
   // ---------- pages of a planning session ----------
   planPages(sessionId: number): PlanPage[] {
     const versions = this.db.all<Row>('SELECT v.* FROM plan_page_versions v JOIN plan_pages p ON p.id = v.page_id WHERE p.session_id = ? ORDER BY v.version DESC', sessionId);
@@ -668,6 +688,10 @@ export class Store {
       id: Number(r.id), version_id: Number(r.version_id), pin: JSON.parse(String(r.pin)) as PagePin, text: String(r.text), state: r.state as PageComment['state'],
       reply: r.reply === null ? null : String(r.reply), handled_version_id: numOrNull(r.handled_version_id), created_at: String(r.created_at),
     };
+  }
+  /** Its comments go with it. */
+  deletePageVersion(id: number): void {
+    this.db.run('DELETE FROM plan_page_versions WHERE id = ?', id);
   }
   pageComment(id: number): PageComment | undefined {
     const r = this.db.get<Row>('SELECT * FROM plan_page_comments WHERE id = ?', id);

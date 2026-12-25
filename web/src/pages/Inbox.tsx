@@ -9,6 +9,7 @@ import { crossProjectSummary } from '../../../src/shared/types.ts';
 import { Page } from '../components/Layout.tsx';
 import { NextSteps } from '../components/nextSteps.tsx';
 import { openTestCount, useFinalizeGroups } from '../components/manualTests.tsx';
+import { NextPhases } from '../components/planPhase.tsx';
 import { FailedActions } from '../components/failedActions.tsx';
 import { PrOpenedBy } from '../components/PrState.tsx';
 import { Button, Card, Chip, Empty, ErrorText, Section, cx, timeAgo } from '../components/ui.tsx';
@@ -84,7 +85,8 @@ export function Inbox() {
   const checking = data.idle.filter((s) => !waitsOnOwner(s.attention));
   const yours = data.idle.filter((s) => waitsOnOwner(s.attention));
   const failed = data.failed ?? [];
-  const nothing = !data.inputs.length && !data.idle.length && !failed.length && !data.prs.length && !data.cleanup;
+  const phases = data.phases ?? [];
+  const nothing = !phases.length && !data.inputs.length && !data.idle.length && !failed.length && !data.prs.length && !data.cleanup;
   return (
     <Page title="Inbox" subtitle="Everything waiting on you" wide>
       {worker && !worker.connected && (
@@ -122,6 +124,7 @@ export function Inbox() {
           </div>
         </Section>
       )}
+      <NextPhases phases={phases} />
       {failed.length > 0 && (
         <Section title="Failed">
           <div className="grid grid-cols-1 gap-2 lg:grid-cols-2 lg:gap-x-0 lg:items-start">

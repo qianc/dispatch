@@ -614,6 +614,53 @@ export function planTools(rpc: Rpc, dir: string): SdkMcpToolDefinition<any>[] {
       done: z.boolean().describe('False when you did not do what it asks'),
       note: z.string().min(1).describe('What you did, or why not, in a line or two'),
     }, call(rpc, 'answer_comment')),
+    tool('set_plan_info', "Name the plan, sum it up, and say which repo its main document goes to. Give only what changes.", {
+      title: z.string().optional().describe('What the change is, in a few words'),
+      summary: z.string().optional().describe('Why, the decisions with their reasons, and the architecture so far (markdown)'),
+      main_repo: z.string().optional().describe('The folder of the repo, e.g. acme-api'),
+    }, call(rpc, 'set_plan_info')),
+    tool('set_phases', 'Write down the phases of the plan: always the whole list, in order. A phase you leave out is not removed: the list is refused. Phases that run, are done or were dropped stay as they are, in their place.', {
+      phases: z.array(z.object({
+        id: z.number().int().optional().describe('Its id in the plan; a phase without one is new'),
+        title: z.string(),
+        goal: z.string().optional().describe('What is true when it is done, in a line or two. Left out: stays as it is'),
+        outline: z.string().optional().describe('What it changes, in a list (markdown). Left out: stays as it is'),
+        done_when: z.string().optional().describe('How one sees that it is done. Left out: stays as it is'),
+      })).min(1),
+    }, call(rpc, 'set_phases')),
+    tool('note_phase', 'Keep a thought on a phase, the moment it comes up: a decision, a risk, something the owner said about it. The owner sees it in the chat.', {
+      phase: z.number().int().describe('The id of the phase, not its number'),
+      text: z.string().min(1).describe('The thought, so that it makes sense months from now'),
+    }, call(rpc, 'note_phase')),
+    tool('close_note', 'Mark a note on a phase as dealt with, when its phase now says it.', { note_id: z.number().int() }, call(rpc, 'close_note')),
+    tool('propose_phase_removal', 'Ask the owner to drop a phase, or to merge it into another one. They see a card; the phase stays until they say yes.', {
+      phase: z.number().int().describe('The id of the phase'),
+      into: z.number().int().optional().describe('The id of the phase that takes over its goal, outline and notes'),
+      reason: z.string().min(1).describe('Why, in a line or two'),
+    }, call(rpc, 'propose_phase_removal')),
+    tool('propose_finish', 'Propose what is made of the plan: the documents for the repos, and the items of the phase that is built next. The owner sees a summary and presses Create; nothing is made before that. Always give the whole set: Dispatch leaves out what is made already.', {
+      documents: z.array(z.object({
+        repo: z.string().describe('The folder of the repo, e.g. acme-api'),
+        folder: z.string().optional().describe("Only when the repo's own instructions say where plans go. Default: docs/plans/<date>-<name>/"),
+        body: z.string().min(1).describe("Markdown, without a title. The main repo: why, the decisions with their reasons, the architecture. Another repo: what changes there. Do not list the phases or the pages: Dispatch adds those from its record"),
+        pages: z.array(z.object({
+          name: z.string().describe('A page you published'),
+          version: z.number().int().optional().describe('The version the owner approved. Default: the newest'),
+          path: z.string().optional().describe('Its file in the folder. Default: pages/<name>.html'),
+        })).optional(),
+      })).min(1).describe('One for the main repo, and one for each other repo that the plan changes'),
+      items: z.array(z.object({
+        project_key: z.string(),
+        type: z.enum(['backlog', 'bug']),
+        title: z.string().describe('Short, at most 200 characters'),
+        description: z.string().describe('In full, for somebody who was not here (markdown)'),
+        importance: z.union([z.string(), z.number()]).describe("One of the project's importance scale"),
+        effort: z.union([z.string(), z.number()]).optional().describe("One of the project's effort scale"),
+        tags: z.array(z.string()).optional(),
+        modules: z.array(z.string()).optional(),
+        page: z.string().optional().describe('The page that shows what it builds'),
+      })).optional().describe('Only for the phase that is ready, or the first one. Later phases stay outlines'),
+    }, call(rpc, 'propose_finish')),
     tool('restore_page', 'Get a published page back as a file in _plan, to go on from it: for a version you no longer have.', {
       name: z.string().describe('The name of the page'),
       version: z.number().int().optional().describe('Default: the newest'),

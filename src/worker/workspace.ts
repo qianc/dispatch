@@ -11,7 +11,8 @@ import { checkQueue } from './checkQueue.ts';
 import type { GeneratorItem } from '../shared/generatorItems.ts';
 import { privatePatternsFile, redactPrivate } from '../shared/mergeMessage.ts';
 import { githubCredEnv } from '../shared/accounts.ts';
-import type { GithubCred, MergedHead, StartSpec } from '../shared/protocol.ts';
+import { DOCS_COMMIT, type DocFile, type DocsAnswer, type DocsSpec, type GithubCred, type MergedHead, type StartSpec } from '../shared/protocol.ts';
+import { DOC_FILE, docPathProblem } from '../shared/planDocs.ts';
 import { repoFolder, type Repo } from '../shared/types.ts';
 import { maxVersion, VERSION_RE } from '../shared/release.ts';
 import { diffFiles, mergedRange } from '../shared/mergedRange.ts';
@@ -164,6 +165,12 @@ async function git(args: string[], cwd?: string) {
   const r = await run('git', args, cwd);
   if (r.code !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.out}`);
   return r.out;
+}
+
+/** The file in a worktree's git entry that says: nobody ran the repo's setup here yet. Null: not a worktree. */
+async function bareMark(wt: string): Promise<string | null> {
+  const dir = await run('git', ['rev-parse', '--absolute-git-dir'], wt);
+  return dir.code === 0 ? join(dir.out.trim(), 'dispatch-no-setup') : null;
 }
 
 /** A local merge's outcome; `check`: how the repo's check command went, when it ran */
@@ -431,7 +438,7 @@ export class Workspaces {
    * Make sure every repo of the session has its worktree; returns the cwd for Claude.
    * New worktrees are added to `created` (their setup command runs before the agent starts).
    */
-  async prepare(spec: StartSpec, created: { repo: Repo; wt: string }[] = []): Promise<string> {
+  async prepare(spec: Partial<StartSpec> & Pick<StartSpec, 'session_id' | 'kind' | 'branch' | 'repos'>, created: { repo: Repo; wt: string }[] = []): Promise<string> {
     // its agent can put a link here: removing a broken checkout would then remove what it points to
     if (spec.kind === 'plan' && isLink(this.sessionDir(spec.session_id))) await rm(this.sessionDir(spec.session_id));
     await mkdir(this.sessionDir(spec.session_id), { recursive: true });
@@ -447,6 +454,12 @@ export class Workspaces {
         if (spec.kind === 'plan' && (existsSync(wt) || isLink(wt)) && !(await this.putBack(wt, owner, base))) await rm(wt, { recursive: true, force: true });
         else if (existsSync(wt)) {
           if (spec.kind !== 'plan' && !spec.branch) await git(['checkout', '--detach', base], wt);
+          // Dispatch made it for a plan's documents, without the setup that an agent needs (DISP-317)
+          const bare = await bareMark(wt);
+          if (bare && existsSync(bare)) {
+            await rm(bare);
+            created.push({ repo, wt });
+          }
           return;
         }
         await run('git', ['worktree', 'prune'], owner);
@@ -738,6 +751,124 @@ export class Workspaces {
     if (Workspaces.isAttached(wt, repo)) return; // the branch already lives in the owner's repo
     const push = await this.withRepo(repo, () => run('git', ['push', '-u', 'origin', branch], wt), cred);
     if (push.code !== 0) throw new Error(explainRuleRefusal(push.out) ?? `git push -u origin ${branch} failed: ${push.out}`);
+  }
+
+  /**
+   * Write a plan's documents to its documents batch's branch, as one commit, and push it (DISP-317).
+   * No agent runs. `replaces`: what Dispatch wrote in the folder before; what of it is not in `files`
+   * goes. A file that is there and not in it is somebody's, and is refused by name, but for what an
+   * earlier call wrote on this branch that was cut off before its answer came. Nothing else is touched,
+   * in the folder or outside it, and no path goes through a link: what is in the repo comes from its
+   * agents too. The push goes also when there is nothing to commit: an
+   * earlier call can have failed there.
+   */
+  async commitDocs(o: { spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; replaces?: string[]; fixed?: boolean; message: string; signed?: boolean; cred?: GithubCred | null }): Promise<DocsAnswer> {
+    const { repo, folder, files, spec: { session_id, branch } } = o;
+    const known = new Set(o.replaces ?? []);
+    for (const path of [folder, ...files.map((f) => f.path), ...known]) {
+      const why = docPathProblem(path);
+      if (why) throw new Error(why);
+    }
+    const given = new Set(files.map((f) => f.path));
+    if (given.size !== files.length) throw new Error('A document is in the list twice');
+    const created: { repo: Repo; wt: string }[] = [];
+    await this.prepare({ session_id, kind: 'work', branch, repos: [repo], github: o.cred ?? undefined }, created);
+    const wt = this.repoDir(session_id, repo);
+    const attached = Workspaces.isAttached(wt, repo);
+    return this.withRepo(repo, async () => {
+      if (created.length) await writeFile((await bareMark(wt))!, '');
+      const lines = async (args: string[]) => (await git([...args, '-z'], wt)).split('\0').filter(Boolean);
+      const literal = (args: string[], ...paths: string[]) => run('git', ['--literal-pathspecs', ...args, '--', ...paths], wt);
+      const head = async () => (await git(['rev-parse', 'HEAD'], wt)).trim();
+      if ((await git(['branch', '--show-current'], wt)).trim() !== branch) throw new Error(`The checkout of ${repo.github_name} is not on ${branch}, so the documents were not written.`);
+      if (o.signed) {
+        const st = await signingStatus(wt, `${repo.github_owner}/${repo.github_name}`);
+        if (!st.ok) throw new Error(signingRefusal(`Worker ${hostname()}`, st.repo, st.detail));
+      }
+      // what the owner committed on the branch elsewhere comes first
+      if (!attached) await run('git', ['merge', '--ff-only', '--quiet', `refs/remotes/origin/${branch}`], wt);
+
+      const paths = [...new Set([...given, ...known])].map((p) => `${folder}/${p}`);
+      const only = (list: string[]) => {
+        const strange = list.filter((p) => !paths.includes(p));
+        if (strange.length) throw new Error(`The commit would hold ${strange.slice(0, 5).join(', ')}, which ${strange.length === 1 ? 'is no document' : 'are no documents'} of this plan.`);
+      };
+      const staged = ['diff', '--cached', '--name-only', '--no-renames'];
+      only(await lines(staged));
+      const written = new Set([...given].map((p) => `${folder}/${p}`));
+      // what the owner asks for when a document cannot go where it should: the folder stays once something is in it
+      const elsewhere = (page: boolean) => `Ask Claude for ${[(page || o.fixed) && 'another path for the page', !o.fixed && 'another folder for the documents'].filter(Boolean).join(', or ')}.`;
+      const isPage = (path: string) => path.toLowerCase() !== `${folder}/${DOC_FILE}`.toLowerCase();
+      for (const path of paths) {
+        for (const at of path.split('/').map((_, i, all) => all.slice(0, i + 1).join('/'))) {
+          const st = lstatSync(join(wt, at), { throwIfNoEntry: false });
+          if (st?.isSymbolicLink()) throw new Error(`${at} in ${repo.github_name} is a link, so the documents were not written there.`);
+          if (!st) break;
+          if (st.isDirectory() === (at !== path)) continue;
+          if (!written.has(path)) break; // one to take away, and it is not there
+          throw new Error(at === path ? `${at} in ${repo.github_name} is a folder, so the document cannot be written there. ${elsewhere(isPage(path))}`
+            : `${at} in ${repo.github_name} is a file, so the documents cannot go in it. ${elsewhere(isPage(path) && at.length > folder.length)}`);
+        }
+      }
+      const data = files.map((f) => ({ path: `${folder}/${f.path}`, bytes: Buffer.from(f.data, 'base64') }));
+      const base = `${attached ? 'refs/heads' : 'refs/remotes/origin'}/${repo.default_branch}`;
+      // two names that differ only in case are one file on many machines
+      const onDefault = new Map((await lines(['ls-tree', '-r', '--name-only', base])).filter((p) => !paths.includes(p) || !known.has(p.slice(folder.length + 1))).map((p) => [p.toLowerCase(), p]));
+      const taken: string[] = [];
+      for (const { path, bytes } of data) {
+        if (known.has(path.slice(folder.length + 1))) continue;
+        // on the default branch and not kept as written by Dispatch: it is the owner's, whatever is in it
+        const theirs = onDefault.get(path.toLowerCase());
+        if (theirs) taken.push(theirs);
+        else if (existsSync(join(wt, path)) && !(await this.cutOff(wt, base, path, created.length > 0)) && !(lstatSync(join(wt, path)).isFile() && readFileSync(join(wt, path)).equals(bytes))) taken.push(path);
+      }
+      if (taken.length) throw new Error(`${taken.slice(0, 5).join(', ')} in ${repo.github_name} ${taken.length === 1 ? 'is' : 'are'} there already, and Dispatch has no record of writing ${taken.length === 1 ? 'it' : 'them'}. ${elsewhere(taken.some(isPage))}`);
+
+      const before = await head();
+      const gone = paths.filter((p) => !given.has(p.slice(folder.length + 1)));
+      let sha: string | null = null;
+      // `force` forgives only what is missing: a folder at its place, or a file above it, is somebody's
+      const away = async (path: string) => {
+        if (existsSync(join(wt, path)) && lstatSync(join(wt, path)).isFile()) await rm(join(wt, path));
+      };
+      try {
+        for (const path of gone) await away(path);
+        for (const f of data) {
+          await mkdir(dirname(join(wt, f.path)), { recursive: true });
+          await writeFile(join(wt, f.path), f.bytes);
+        }
+        if (gone.length) await literal(['rm', '-q', '--cached', '--ignore-unmatch'], ...gone);
+        // -f: a repo can ignore its docs folder, and would then lose them without a word
+        const added = data.length ? await literal(['add', '-f'], ...data.map((f) => f.path)) : { code: 0, out: '' };
+        if (added.code !== 0) throw new Error(`git add failed: ${added.out}`);
+        if ((await lines(staged)).length) {
+          await git(['commit', '-q', '-m', withoutPrivateWords(o.message)], wt);
+          only(await lines(['diff', '--name-only', '--no-renames', before, 'HEAD'])); // a hook of the repo can add to a commit
+          sha = await head();
+        }
+      } catch (e) {
+        // as it was: the next call, or an agent, finds no half-written documents
+        await run('git', ['reset', '-q', before], wt); // nothing else was staged
+        for (const path of paths) if ((await literal(['checkout', '-q', before], path)).code !== 0) await away(path);
+        throw e;
+      }
+      const answer: DocsAnswer = { sha, head: await head(), ...((await run('git', ['check-ignore', '--no-index', '--', ...data.map((f) => f.path)], wt)).code === 0 ? { ignored: true } : {}) };
+      if (attached) return answer; // the branch already lives in the owner's repo
+      const merged = await run('git', ['merge-base', '--is-ancestor', 'HEAD', `refs/remotes/origin/${repo.default_branch}`], wt);
+      const there = await run('git', ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], wt);
+      if (merged.code !== 0 && there.out.trim() !== (await head())) {
+        const push = await run('git', ['push', '-u', 'origin', branch], wt);
+        if (push.code !== 0) throw new Error(explainRuleRefusal(push.out) ?? `git push -u origin ${branch} failed: ${push.out}`);
+      }
+      return answer;
+    }, o.cred);
+  }
+
+  /** A document that a `commitDocs` left here, on the branch only, without the server hearing of it. `alone`: no agent worked here since. */
+  private async cutOff(wt: string, base: string, path: string, alone: boolean): Promise<boolean> {
+    if ((await run('git', ['cat-file', '-e', `HEAD:${path}`], wt)).code !== 0) return alone;
+    const last = await run('git', ['--literal-pathspecs', 'log', '-1', '--format=%s', `${base}..HEAD`, '--', path], wt);
+    return last.code === 0 && last.out.startsWith(DOCS_COMMIT);
   }
 
   /**

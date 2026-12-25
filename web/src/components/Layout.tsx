@@ -9,9 +9,11 @@ import { useVeryWide, useWide } from '../wide.ts';
 import { Icon, icons } from './icons.tsx';
 import { cx } from './ui.tsx';
 import { Notices } from './Notices.tsx';
+import { usePlans } from '../planData.ts';
 import { openTestCount, useFinalizeGroups } from './manualTests.tsx';
 import type { Orchestration } from '../../../src/shared/types.ts';
 import { liveGroups, OPEN_STATUSES, waitingCount } from '../activity.ts';
+import { planLine } from '../planRecord.ts';
 import { byName } from '../projectOrder.ts';
 import { clampSidebar, saveSidebarWidth, savedSidebarWidth, SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, sidebarKeyWidth } from '../sidebarWidth.ts';
 
@@ -133,6 +135,7 @@ function Sidebar({ inbox, live, tabs }: { inbox?: Inbox; live: Session[]; tabs: 
   // same query as the Activity page: tells a paused orchestrator from one that waits for its steps
   const { data: orchestrations = [] } = useQuery({ queryKey: ['orchestrations'], queryFn: () => api.get<Orchestration[]>('/orchestrations'), enabled: wide });
   const testsLeft = openTestCount(useFinalizeGroups(wide).data);
+  const plans = (usePlans(wide).data ?? []).filter((p) => p.state !== 'closed');
   const [width, setWidth] = useState(savedSidebarWidth);
   if (!wide) return null;
   const { needs, running: runningNow, waiting: waitingNow, queued: queuedNow } = liveGroups(live, inbox, orchestrations);
@@ -152,14 +155,14 @@ function Sidebar({ inbox, live, tabs }: { inbox?: Inbox; live: Session[]; tabs: 
         <div className="mt-2">{row('/finalize', <><span className="flex-1">Finalize</span>{testsLeft > 0 && <span className="text-[11px] text-faint">{testsLeft}</span>}</>, 'finalize')}</div>
         {needs.length > 0 && (
           <SideGroup title="Needs you">
-            {needs.slice(0, 10).map((n) => row(`/s/${n.id}`, <>
+            {needs.slice(0, 10).map((n) => row(n.to ?? `/s/${n.id}`, <>
               <span className={cx('size-1.5 rounded-full shrink-0', n.tone === 'bad' ? 'bg-bad' : n.tone === 'ok' ? 'bg-ok' : 'bg-wait')} />
               <ProjectKey k={n.key} className="text-[11px]" />
               {n.reason
                 // a failed session: its title, and why it failed below (DISP-81)
                 ? <span className="min-w-0 flex flex-col leading-tight"><span className="truncate">{n.title}</span><span className="truncate text-[11px] text-bad" title={n.reason}>{n.reason}</span></span>
                 : <span className="truncate">{n.title}</span>}
-            </>, `n-${n.id}`, n.reason ? 'h-auto min-h-8 py-1' : undefined))}
+            </>, `n-${n.to ?? n.id}`, n.reason ? 'h-auto min-h-8 py-1' : undefined))}
           </SideGroup>
         )}
         {runningNow.length > 0 && (
@@ -189,6 +192,11 @@ function Sidebar({ inbox, live, tabs }: { inbox?: Inbox; live: Session[]; tabs: 
               <ProjectKey k={s.project_key} className="text-[11px]" />
               <span className="truncate" title={s.waiting_reason ?? undefined}>{s.title}</span>
             </>, `q-${s.id}`))}
+          </SideGroup>
+        )}
+        {plans.length > 0 && (
+          <SideGroup title="Plans">
+            {plans.map((p) => row(`/plans/${p.id}`, <span className="min-w-0 flex flex-col leading-tight"><span className="truncate">{p.title}</span><span className="truncate text-[11px] text-faint">{planLine(p)}</span></span>, `plan-${p.id}`, 'h-auto min-h-8 py-1'))}
           </SideGroup>
         )}
         {projectList.length > 0 && (

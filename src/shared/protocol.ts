@@ -115,6 +115,14 @@ export type ServerToWorker =
 
 export type WorkerCommand =
   | { c: 'push_branch'; repo: Repo; session_id: number; branch: string; github?: GithubCred | null }
+  /**
+   * write a plan's documents to the branch of its documents batch, as one commit, and push it
+   * (DISP-317; capability `docs`). `replaces`: the paths in `folder` that Dispatch is known to have
+   * written; those that are not in `files` go. What else is in the folder is somebody's: it stays, and is
+   * not written over. `fixed`: the documents stay in this folder, so a refusal
+   * offers no other one. `message` starts with DOCS_COMMIT. `signed`: the repo's default branch requires signed commits. Answers a DocsAnswer
+   */
+  | { c: 'commit_docs'; spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; replaces?: string[]; fixed?: boolean; message: string; github?: GithubCred | null; signed?: boolean }
   /** `items`: the export for the repo's generate command (DISP-56), when it has one */
   /** sha: the branch commit the caller looked at; the worker refuses (moved) when the branch is elsewhere (DISP-232) */
   /** `squash`: one squashed commit instead of a merge commit; `signed`: the default branch requires signed commits (DISP-282) */
@@ -147,6 +155,15 @@ export type WorkerCommand =
    * Answers a SelfUpdateAnswer at once; how the update went comes later as `update_result`.
    */
   | { c: 'self_update'; sha: string; update_id: number };
+
+/** The documents batch that a plan's documents belong to. */
+export interface DocsSpec { session_id: number; branch: string; project_key: string }
+/** `path`: in the plan's folder; `data`: base64 */
+export interface DocFile { path: string; data: string }
+/** How the message of each commit with a plan's documents starts: the worker knows its own commits by it. */
+export const DOCS_COMMIT = 'Plan: ';
+/** `sha` null: the branch has these files already. `head`: the branch's commit, with the files. `ignored`: the repo ignores them; they are committed anyway. */
+export interface DocsAnswer { sha: string | null; head: string; ignored?: true }
 
 /**
  * The head commit of a merged PR of the session (DISP-318): its branch is merged up to there, and
@@ -236,6 +253,8 @@ export type RpcMethod = 'list_items' | 'get_item' | 'get_image' | 'add_to_batch'
   | 'merge_pr' | 'report_findings'
   /** an orchestrator's plan and its steps */
   /** a planning session's pages (DISP-317) */
+  /** and its plan: the agent writes phases and notes, and proposes to drop one */
+  | 'set_plan_info' | 'set_phases' | 'note_phase' | 'close_note' | 'propose_phase_removal' | 'propose_finish'
   | 'publish_page' | 'page_content' | 'page_comments' | 'answer_comment'
   | 'set_plan' | 'start_step' | 'update_step' | 'get_session' | 'finish' | 'cannot_run'
   /** an orchestrator changes its approved plan by itself when the change is minor, or retries a failed step once (DISP-119) */

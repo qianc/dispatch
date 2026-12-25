@@ -147,6 +147,6 @@ describe.skipIf(!exe)('look', { timeout: 60_000 }, () => {
 
 describe("a planning session's tools", () => {
   it('reads the tracker, looks at screens and publishes pages; none of them changes an item', () => {
-    expect(planTools(async () => undefined, '/tmp').map((t) => t.name)).toEqual(['list_projects', 'list_items', 'get_item', 'view_image', 'look', 'publish_page', 'page_comments', 'answer_comment', 'restore_page']);
+    expect(planTools(async () => undefined, '/tmp').map((t) => t.name)).toEqual(['list_projects', 'list_items', 'get_item', 'view_image', 'look', 'publish_page', 'page_comments', 'answer_comment', 'set_plan_info', 'set_phases', 'note_phase', 'close_note', 'propose_phase_removal', 'propose_finish', 'restore_page']);
   });
 });

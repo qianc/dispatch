@@ -7,7 +7,7 @@ import { hostname } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import WebSocket from 'ws';
 import type { ClaudeAccountInfo } from '../shared/accounts.ts';
-import type { GithubCred, RpcMethod, SelfUpdateAnswer, ServerToWorker, StartSpec, StatusMsg, WorkerCommand, WorkerToServer } from '../shared/protocol.ts';
+import type { DocsAnswer, GithubCred, RpcMethod, SelfUpdateAnswer, ServerToWorker, StartSpec, StatusMsg, WorkerCommand, WorkerToServer } from '../shared/protocol.ts';
 import { CHAT_KINDS, repoFolder, type Repo, type WorkerFacts, type WorkerVersion } from '../shared/types.ts';
 import { serverAppUrl, serverGithubAccount, type ServerEntry } from './config.ts';
 import { FakeRunner } from './fakeRunner.ts';
@@ -235,8 +235,8 @@ export class ServerLink {
       repo_envs: await this.workspaces.overlays().catch(() => []),
       optional_plugins: (this.shared.opts.optionalPlugins ?? []).map((p) => p.name),
       // runs a session as its user's own GitHub account (DISP-63); knows the update messages (DISP-112);
-      // runs planning sessions, and has a browser for them (DISP-317; the fake runner needs none)
-      caps: ['github_cred', 'self_update', 'plan', ...(this.shared.fake || findBrowser(process.env) ? ['browser'] : [])],
+      // runs planning sessions, writes plan documents, and has a browser for pages (DISP-317; the fake runner needs none)
+      caps: ['github_cred', 'self_update', 'plan', 'docs', ...(this.shared.fake || findBrowser(process.env) ? ['browser'] : [])],
       signing: await workerSigning(this.workspaces.root).catch(() => []),
       ...(this.version() ? { version: this.version() } : {}),
     };
@@ -716,6 +716,7 @@ export class ServerLink {
     const outside = folders.find((f) => !insideDirs(f, this.entry.local_repo_dirs, '/'));
     if (outside) throw new Error(`${outside} is outside the folders this worker allows for server ${this.entry.name}`);
     // leftovers / tidy only look at real folders, so they run in fake mode too
+    if (this.shared.fake && !local && cmd.c === 'commit_docs') return { sha: 'fa4e'.repeat(10), head: 'fa4e'.repeat(10) } satisfies DocsAnswer;
     if (this.shared.fake && !local && !['read_file', 'inspect_local_repo', 'leftovers', 'tidy', 'check_login', 'make_title', 'self_update'].includes(cmd.c)) return { ok: true };
     switch (cmd.c) {
       case 'self_update':
@@ -741,6 +742,8 @@ export class ServerLink {
         // github null: the server chose the env accounts on purpose; absent (an older server): the session's
         await ws.pushBranch(cmd.repo, cmd.session_id, cmd.branch, 'github' in cmd ? cmd.github : this.creds.get(cmd.session_id));
         return { ok: true };
+      case 'commit_docs':
+        return ws.commitDocs({ ...cmd, cred: cmd.github });
       case 'merge_local':
         return ws.mergeLocal(cmd.repo, cmd.branch, cmd.message, onProgress, cmd.items, cmd.github, cmd.sha, cmd.ci_green, { squash: cmd.squash, signed: cmd.signed });
       case 'branch_status':

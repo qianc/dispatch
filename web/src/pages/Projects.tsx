@@ -7,6 +7,7 @@ import { DEFAULT_EFFORT_SCALE, DEFAULT_IMPORTANCE_SCALE } from '../../../src/sha
 import { api, type Project, type ProjectSummary } from '../api.ts';
 import { byName } from '../projectOrder.ts';
 import { Page } from '../components/Layout.tsx';
+import { PlanList } from '../components/planRecord.tsx';
 import { Button, Card, Chip, Empty, ErrorText, Field, Sheet, inputCls } from '../components/ui.tsx';
 
 function NewProject({ onDone }: { onDone: (p: Project) => void }) {
@@ -38,6 +39,7 @@ export function Projects() {
   const { data } = useQuery({ queryKey: ['projects'], queryFn: () => api.get<ProjectSummary[]>('/projects') });
   return (
     <Page title="Projects" wide actions={<><Link to="/costs" className="px-2 text-[14px] font-medium text-accent">Costs</Link><Button small variant="ghost" onClick={() => setAdding(true)}>+ New</Button></>}>
+      <PlanList />
       {data && !data.length && <Empty>No projects yet. Create one to start.</Empty>}
       {/* phone: one list; desktop: a grid of cards */}
       <Card className="mt-3 lg:mt-5 lg:grid lg:grid-cols-2 xl:grid-cols-3 lg:gap-3 lg:border-0 lg:bg-transparent">

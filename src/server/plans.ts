@@ -4,10 +4,12 @@
 import type { z } from 'zod';
 import type { StartSpec } from '../shared/protocol.ts';
 import { WIDTHS, pageKind, pageProblem } from '../shared/pages.ts';
-import type { PageComment, PlanPage, Project, Repo, Session, planSessionInput } from '../shared/types.ts';
+import { phaseNoteText, planPatch, type PageComment, type Plan, type PlanPage, type Project, type Repo, type Session, type planSessionInput } from '../shared/types.ts';
 import type { Attachments } from './attachments.ts';
 import type { Bus } from './bus.ts';
 import type { Orchestrator } from './orchestrator.ts';
+import type { PlanFinishes } from './planFinish.ts';
+import { checked, type PlanRecords } from './planRecord.ts';
 import { orchestratorCheckouts, withFolders } from './repos.ts';
 import { SessionError, type Sessions } from './sessions.ts';
 import type { Store } from './store.ts';
@@ -21,19 +23,24 @@ const REPLY_MAX = 2000;
 
 const reply = (v: unknown) => String(v ?? '').trim().slice(0, REPLY_MAX);
 const oneLine = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim();
+const text = (v: unknown) => (v === undefined || v === null ? undefined : String(v));
 const ITEM_KEY = /^([A-Z][A-Z0-9]*)-\d+$/;
 
 export class Plans {
   private store: Store;
   private sessions: Sessions;
+  private records: PlanRecords;
   private bus: Bus;
   private attachments: Attachments;
   /** whose defaults for model and effort a new session starts with */
   private orchestrator: () => Orchestrator;
+  /** set by the app: what the agent proposes to make */
+  finishes: PlanFinishes | null = null;
 
-  constructor(deps: { store: Store; sessions: Sessions; bus: Bus; attachments: Attachments; orchestrator: () => Orchestrator }) {
+  constructor(deps: { store: Store; sessions: Sessions; records: PlanRecords; bus: Bus; attachments: Attachments; orchestrator: () => Orchestrator }) {
     this.store = deps.store;
     this.sessions = deps.sessions;
+    this.records = deps.records;
     this.bus = deps.bus;
     this.attachments = deps.attachments;
     this.orchestrator = deps.orchestrator;
@@ -51,7 +58,10 @@ export class Plans {
     return this.sessions.startPlan({
       title: input.topic.split('\n')[0].trim().slice(0, TITLE_MAX).trim(), prompt: input.topic, projects,
       model: input.model ?? mine.model, effort: input.effort ?? mine.effort,
-    }, starter, (s) => this.store.createPlanSession(s.id, projects.map((p) => p.id)));
+    }, starter, (s) => {
+      this.store.createPlanSession(s.id, projects.map((p) => p.id));
+      this.records.create(s.id, s.title);
+    });
   }
 
   /**
@@ -84,7 +94,7 @@ export class Plans {
     this.bus.emit({ t: 'pages', session_id: sessionId });
   }
 
-  private page(s: Session, name: unknown): PlanPage {
+  page(s: Session, name: unknown): PlanPage {
     const wanted = oneLine(name);
     const pages = this.store.planPages(s.id);
     const page = pages.find((p) => p.name === wanted);
@@ -158,9 +168,64 @@ export class Plans {
     this.changed(s.id);
   }
 
+  // ---------- its plan ----------
+
+  private plan(s: Session): Plan {
+    const plan = this.records.ofSession(s.id);
+    if (!plan) throw new Error('This session has no plan.');
+    return plan;
+  }
+
+  /** The plan in words, for the front of every message to the agent. */
+  planText(s: Session): string | null {
+    const plan = this.records.ofSession(s.id);
+    return plan ? this.records.text(plan) : null;
+  }
+
+  /** A repo of this plan, by its folder or its name. */
+  repo(s: Session, name: unknown): Repo {
+    const wanted = oneLine(name).replace(/^\.\//, '');
+    const repos = this.repos(s);
+    const repo = repos.find((r) => (r.dir ?? r.github_name) === wanted) ?? repos.find((r) => r.github_name === wanted || `${r.github_owner}/${r.github_name}` === wanted);
+    if (!repo) throw new Error(`No repo "${wanted}" in this plan. There are: ${repos.map((r) => r.dir ?? r.github_name).join(', ')}.`);
+    return repo;
+  }
+
+  private say(s: Session, lines: string[]) {
+    for (const line of lines) this.sessions.systemNote(s.id, line);
+    return lines.length ? lines.join('\n') : 'Nothing changed.';
+  }
+
+  private setInfo(s: Session, p: Record<string, unknown>) {
+    const plan = this.plan(s);
+    const patch = checked(planPatch, { title: text(p.title), summary_md: text(p.summary), main_repo_id: p.main_repo === undefined ? undefined : this.repo(s, p.main_repo).id });
+    const now = this.records.edit(plan.id, patch, 'agent');
+    return this.say(s, [
+      ...(now.title !== plan.title ? [`The plan is now called: ${now.title}`] : []),
+      ...(now.summary_md !== plan.summary_md ? ["Changed the plan's summary."] : []),
+      ...(now.main_repo_id !== plan.main_repo_id ? [`Main repo: ${this.store.repo(now.main_repo_id!)!.github_name}`] : []),
+    ]);
+  }
+
+  private setPhases(s: Session, p: Record<string, unknown>) {
+    const list = (Array.isArray(p.phases) ? (p.phases as Record<string, unknown>[]) : []).map((x) => ({
+      ...(x.id === undefined || x.id === null ? {} : { id: Number(x.id) }), title: text(x.title), goal: text(x.goal), outline_md: text(x.outline), done_when: text(x.done_when),
+    }));
+    const plan = this.plan(s);
+    const said = this.say(s, this.records.setPhases(plan.id, list, 'agent'));
+    return `${said}\n\n${this.records.text(this.records.get(plan.id))}`;
+  }
+
+  /** The owner's answer to the agent's wish to drop a phase; the chat shows it. */
+  answerRemoval(removalId: number, accept: boolean): number {
+    const p = this.records.answerRemoval(removalId, accept);
+    this.sessions.systemNote(this.records.get(p.plan_id).session_id, accept ? `Dropped phase ${p.position}: ${p.title}` : `You kept phase ${p.position}: ${p.title}`);
+    return p.plan_id;
+  }
+
   // ---------- the session's tools ----------
 
-  private inScope(projects: Project[], key: unknown): Project {
+  inScope(projects: Project[], key: unknown): Project {
     const k = String(key ?? '').trim().toUpperCase();
     const p = projects.find((x) => x.key === k);
     if (!p) throw new Error(`Project ${k || '(none)'} is not in this planning session (${projects.map((x) => x.key).join(', ')}).`);
@@ -202,6 +267,29 @@ export class Plans {
         this.changed(s.id);
         return { ok: true };
       }
+      case 'set_plan_info': return this.setInfo(s, p);
+      case 'set_phases': return this.setPhases(s, p);
+      case 'note_phase': {
+        const phase = this.records.phaseOf(this.plan(s).id, p.phase);
+        const { text: said } = this.records.note(phase.id, checked(phaseNoteText, p.text), 'agent');
+        this.say(s, [`Noted on phase ${phase.position}: ${said}`]);
+        return `Noted on phase ${phase.position} "${phase.title}".`;
+      }
+      case 'close_note': {
+        const at = this.records.notePlace(Number(p.note_id));
+        if (at?.plan_id !== this.plan(s).id) throw new Error(`No note ${String(p.note_id)} in this plan.`);
+        this.records.noteDone(Number(p.note_id), true, 'agent');
+        const phase = this.records.phase(at.phase_id);
+        return this.say(s, [`Closed a note on phase ${phase.position}: ${phase.notes.find((n) => n.id === Number(p.note_id))!.text}`]);
+      }
+      case 'propose_phase_removal': {
+        const plan = this.plan(s);
+        const phase = this.records.phaseOf(plan.id, p.phase);
+        const into = p.into === undefined || p.into === null ? null : this.records.phaseOf(plan.id, p.into);
+        this.records.proposeRemoval(plan.id, phase.id, into?.id ?? null, String(p.reason ?? ''));
+        return 'The owner sees a card and decides. The phase stays until then: go on with the plan as it is.';
+      }
+      case 'propose_finish': return this.finishes!.propose(s, p);
       default:
         throw new Error(`A planning session cannot call ${method}.`);
     }

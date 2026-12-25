@@ -146,7 +146,7 @@ export function NextSteps({ sessionId, kind, projectKey, attention, compact, ope
         <ProposalActions key={c.event_id} sessionId={sessionId} projectKey={projectKey} card={c} many={attention.proposals.length > 1} />
       ))}
       {attention.kind === 'proposal' && (
-        <Link to={`/s/${sessionId}`} className="inline-flex items-center h-8 px-2.5 rounded-lg text-[13px] font-medium bg-raised border border-line active:bg-line">Open to edit</Link>
+        <Link to={`/s/${sessionId}`} className="inline-flex items-center h-8 px-2.5 rounded-lg text-[13px] font-medium bg-raised border border-line active:bg-line">{kind === 'plan' ? 'Open' : 'Open to edit'}</Link>
       )}
       {/* an orchestrator: its page has the plan with Approve, and Retry and Skip on a failed step */}
       {(attention.kind === 'plan' || attention.kind === 'step_failed') && (

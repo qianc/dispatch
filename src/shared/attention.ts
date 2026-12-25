@@ -1,4 +1,5 @@
-import type { Attention, OpenProposal, Orchestration, PullRequest, Session, SessionEvent } from './types.ts';
+import { finishState } from './planState.ts';
+import type { Attention, OpenProposal, Orchestration, Plan, PullRequest, Session, SessionEvent } from './types.ts';
 
 const listed = (n: number[]) => (n.length > 1 ? `steps ${n.slice(0, -1).join(', ')} and ${n.at(-1)}` : `step ${n[0]}`);
 
@@ -44,6 +45,15 @@ function proposalText(open: OpenProposal[]): string {
   const p = open[0].proposal;
   if (p.type === 'items') return `Claude proposes ${p.items.length} new item${p.items.length === 1 ? '' : 's'}. Create ${p.items.length === 1 ? 'it' : 'them'}, or open the chat to change ${p.items.length === 1 ? 'it' : 'them'}.`;
   return 'Claude proposes a batch. Start it, or open the chat to change it.';
+}
+
+/** What a plan waits for from the owner (DISP-317): a proposal to finish it, or to drop a phase. Null: nothing. */
+export function planAttention(p: Pick<Plan, 'version' | 'proposal' | 'removal' | 'phases'>): string | null {
+  const finish = finishState(p);
+  if (finish === 'stopped' || finish === 'stopped_old') return 'Finishing the plan stopped halfway. Open the plan to see why, and to go on.';
+  if (finish === 'ready') return 'The plan is ready to finish: look at what it makes, then press Create.';
+  const drop = p.removal && p.phases.find((x) => x.id === p.removal!.phase_id);
+  return drop ? `Claude proposes to ${p.removal!.into_phase_id ? 'merge' : 'drop'} phase ${drop.position} "${drop.title}".` : null;
 }
 
 /**
