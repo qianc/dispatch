@@ -768,6 +768,30 @@ export interface ItemImage {
   url: string;
 }
 
+export type ManualTestState = 'open' | 'passed' | 'failed';
+/** Something the owner still has to test by hand after a session's work is merged (DISP-314). */
+export interface ManualTest {
+  id: number;
+  session_id: number;
+  /** the message it quotes; null: written by hand */
+  event_id: number | null;
+  quote: string;
+  note: string;
+  state: ManualTestState;
+  /** the bug a failed test was filed as */
+  item: { id: number; key: string } | null;
+  created_at: string;
+  closed_at: string | null;
+}
+/** An ended session with open tests, on the Finalize page. */
+export interface FinalizeGroup {
+  session: Pick<Session, 'id' | 'title' | 'kind' | 'project_key' | 'ended_at'>;
+  /** where a bug can go */
+  project_keys: string[];
+  /** all its tests, closed ones too */
+  tests: ManualTest[];
+}
+
 /** What an idle session in the inbox needs from you. */
 export type Attention =
   | { kind: 'merge_blocked'; text: string; pr_id: number }
@@ -892,6 +916,12 @@ export const itemPatch = z.object({
   marked: z.boolean().optional(),
   sort_order: z.number().optional(),
 });
+
+export const manualTestInput = z.object({
+  event_id: z.number().int().nullable().default(null),
+  quote: z.string().trim().max(2000).default(''),
+  note: z.string().trim().max(4000).default(''),
+}).refine((t) => t.quote || t.note, 'Quote a message or write what to test.');
 
 /** A quick-test rule (DISP-268): `<regex> => <test file>`, and the regex compiles. */
 function testRuleOk(rule: string) {
@@ -1265,6 +1295,8 @@ export type LiveEvent =
   | { t: 'check'; session_id: number; checks: CheckRun[] }
   /** an orchestration, its plan or one of its steps changed */
   | { t: 'orchestration'; orchestration: Orchestration }
+  /** a session's manual tests changed (DISP-314); the id only: this goes to everyone, the tests are its driver's */
+  | { t: 'manual_tests'; session_id: number }
   /** Dispatch's own updates changed (DISP-112): the Updates section reads again */
   | { t: 'update' };
 
