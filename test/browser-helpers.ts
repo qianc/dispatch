@@ -1,6 +1,9 @@
 import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { findBrowser } from '../src/worker/browser.ts';
 
 /** The browser of this machine; without one the tests that need it are skipped, and say why. */
@@ -45,4 +48,20 @@ export function jpegSize(b: Buffer): { width: number; height: number } {
 export function children(): string[] {
   const out = execFileSync('ps', ['-e', '-o', 'ppid=,stat=,args='], { encoding: 'utf8' });
   return out.split('\n').map((l) => l.trim()).filter((l) => l.startsWith(`${process.pid} `) && !/^\d+ Z/.test(l) && /chrom/i.test(l));
+}
+
+/**
+ * A WEB_DIST that stands in for the app: at /<page version> one page with that version in a frame,
+ * from the real server with its real headers. It keeps what the page says in `got`, and has `tell`.
+ * The app's frame has a sandbox of its own as well; this one has not, so the page's policy is on its own.
+ */
+export function standIn(): string {
+  const web = mkdtempSync(join(tmpdir(), 'dsp-web-'));
+  writeFileSync(join(web, 'index.html'), '<!doctype html><title>Dispatch</title><iframe width="390" height="700"></iframe><script src="/app.js"></script>');
+  writeFileSync(join(web, 'app.js'), `window.got = [];
+    const frame = document.querySelector('iframe');
+    addEventListener('message', (e) => window.got.push(e.data));
+    window.tell = (m) => frame.contentWindow.postMessage(m, '*');
+    frame.src = '/api/page-versions/' + location.pathname.slice(1) + '/content';`);
+  return web;
 }

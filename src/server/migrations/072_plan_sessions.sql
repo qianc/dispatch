@@ -22,3 +22,17 @@ CREATE TABLE plan_page_versions (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   UNIQUE (page_id, version)
 );
+
+-- The owner's comments on a version: drafts until they are sent, then the agent answers each one.
+CREATE TABLE plan_page_comments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  version_id INTEGER NOT NULL REFERENCES plan_page_versions(id) ON DELETE CASCADE,
+  pin TEXT NOT NULL,
+  text TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'draft' CHECK (state IN ('draft', 'sent', 'handled', 'declined')),
+  reply TEXT,
+  handled_version_id INTEGER REFERENCES plan_page_versions(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  sent_at TEXT
+);
+CREATE INDEX plan_page_comments_version ON plan_page_comments(version_id);

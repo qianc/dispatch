@@ -18,6 +18,8 @@ import {
   type PendingInput,
   type RepoPlacement,
   type PendingInputPayload,
+  type PageComment,
+  type PagePin,
   type PlanPage,
   type Project,
   type ProjectCosts,
@@ -658,6 +660,38 @@ export class Store {
       const { lastId } = this.db.run('INSERT INTO plan_page_versions (page_id, version, note, file, size) VALUES (?, ?, ?, ?, ?)', page, version, v.note, v.file, v.size);
       return { id: lastId, version };
     });
+  }
+
+  // ---------- comments on those pages ----------
+  private toPageComment(r: Row): PageComment {
+    return {
+      id: Number(r.id), version_id: Number(r.version_id), pin: JSON.parse(String(r.pin)) as PagePin, text: String(r.text), state: r.state as PageComment['state'],
+      reply: r.reply === null ? null : String(r.reply), handled_version_id: numOrNull(r.handled_version_id), created_at: String(r.created_at),
+    };
+  }
+  pageComment(id: number): PageComment | undefined {
+    const r = this.db.get<Row>('SELECT * FROM plan_page_comments WHERE id = ?', id);
+    return r && this.toPageComment(r);
+  }
+  pageComments(sessionId: number): PageComment[] {
+    return this.db.all<Row>('SELECT c.* FROM plan_page_comments c JOIN plan_page_versions v ON v.id = c.version_id JOIN plan_pages p ON p.id = v.page_id WHERE p.session_id = ? ORDER BY c.id', sessionId)
+      .map((r) => this.toPageComment(r));
+  }
+  addPageComment(versionId: number, c: { pin: PagePin; text: string }): PageComment {
+    return this.pageComment(this.db.run('INSERT INTO plan_page_comments (version_id, pin, text) VALUES (?, ?, ?)', versionId, JSON.stringify(c.pin), c.text).lastId)!;
+  }
+  setPageCommentText(id: number, text: string): PageComment {
+    this.db.run('UPDATE plan_page_comments SET text = ? WHERE id = ?', text, id);
+    return this.pageComment(id)!;
+  }
+  deletePageComment(id: number): void {
+    this.db.run('DELETE FROM plan_page_comments WHERE id = ?', id);
+  }
+  pageCommentsSent(ids: number[]): void {
+    for (const id of ids) this.db.run("UPDATE plan_page_comments SET state = 'sent', sent_at = ? WHERE id = ?", now(), id);
+  }
+  answerPageComment(id: number, a: { state: 'handled' | 'declined'; reply: string; version_id: number | null }): void {
+    this.db.run('UPDATE plan_page_comments SET state = ?, reply = ?, handled_version_id = ? WHERE id = ?', a.state, a.reply, a.version_id, id);
   }
 
   /** The default worker: the setting, if it names a live worker, else the legacy one (no hash). */

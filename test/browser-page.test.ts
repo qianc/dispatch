@@ -1,13 +1,13 @@
 // DISP-317: a published page in a real browser, inside a page with the app's own headers: it runs,
 // and nothing it tries reaches Dispatch as the owner, or any other site.
 import { createSocket } from 'node:dgram';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, type Browser } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { checkPage } from '../src/worker/browser.ts';
-import { exe, html, site } from './browser-helpers.ts';
+import { exe, html, site, standIn } from './browser-helpers.ts';
 import { startServer } from './helpers.ts';
 import { planned, type Server } from './plan-helpers.ts';
 
@@ -18,14 +18,7 @@ describe.skipIf(!exe)('a page in the app', () => {
   let browser: Browser;
   const asked: string[] = [];
   beforeAll(async () => {
-    // stands in for the app: one page with a frame, from the real server with its real headers. The
-    // app's frame has a sandbox of its own as well; this one has not, so the page's policy is on its own
-    const web = mkdtempSync(join(tmpdir(), 'dsp-web-'));
-    writeFileSync(join(web, 'index.html'), '<!doctype html><title>Dispatch</title><iframe></iframe><script src="/app.js"></script>');
-    writeFileSync(join(web, 'app.js'), `window.got = [];
-      addEventListener('message', (e) => window.got.push(e.data));
-      document.querySelector('iframe').src = '/api/page-versions/' + location.pathname.slice(1) + '/content';`);
-    s = await startServer({ WEB_DIST: web, DATA_DIR: mkdtempSync(join(tmpdir(), 'dsp-data-')) });
+    s = await startServer({ WEB_DIST: standIn(), DATA_DIR: mkdtempSync(join(tmpdir(), 'dsp-data-')) });
     s.app.server.on('request', (req: { url: string }) => asked.push(req.url));
     p = await planned(s);
     other = await site((_req, res) => html(res, 'the other site'));
@@ -46,7 +39,7 @@ describe.skipIf(!exe)('a page in the app', () => {
     const page = await context.newPage();
     asked.length = 0;
     await page.goto(`${s.base}/${id}`);
-    return { id, page, context, got: () => page.evaluate(() => (window as unknown as { got: unknown[] }).got) };
+    return { id, page, context, got: async () => ((await page.evaluate('got')) as { dispatch?: string }[]).filter((m) => !m.dispatch) };
   }
 
   it('runs, and reaches nothing', async () => {
@@ -76,7 +69,7 @@ describe.skipIf(!exe)('a page in the app', () => {
         })();
       </script>`);
     await expect.poll(o.got).toHaveLength(1);
-    const [out] = (await o.got()) as Record<string, string>[];
+    const [out] = await o.got();
     expect(out).toMatchObject({ cookie: 'refused', storage: 'refused', parent: 'refused', api: 'refused', fetch: 'refused', popup: 'null', import: 'refused' });
     expect(new URL(o.page.url()).origin).toBe(new URL(s.base).origin);
     expect(o.context.pages()).toHaveLength(1);

@@ -33,6 +33,7 @@ export async function fakeWorker(s: Server, f: WorkerFacts = facts(), token = 't
     /** the start spec of a session, once it came */
     started: (id: number) => waitFor(() => got.find((m) => m.t === 'start' && m.spec!.session_id === id)?.spec, `the start of session ${id}`),
     close: async () => {
+      if (ws.readyState === WebSocket.CLOSED) return;
       const gone = new Promise((r) => ws.once('close', r));
       ws.close();
       await gone;

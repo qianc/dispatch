@@ -341,7 +341,7 @@ export function planPrompt(spec: StartSpec, context: { label: string; text: stri
     '- A page is one HTML file with everything inside it (styles, scripts, images as data URLs): it runs sealed off, with no network and no storage. Mockups may be interactive.',
     '- Put `data-screen="name"` on the element of each screen of a mockup, so that a comment says which screen it is about.',
     '- Publish a PDF or slides as images, one page per sheet.',
-    '- The owner comments on a page in place and sends the comments together.',
+    '- The owner comments on a page in place and sends the comments together. See them with `page_comments`, and answer every one: with `handled` when you publish the version that deals with it, else with `answer_comment`, also when you do not do what it asks.',
     '',
     '## Limits',
     '- You have no access to GitHub: you cannot fetch, push or use `gh`. Older versions of a file may be missing from the checkouts, so `git show <old commit>:file` can fail.',

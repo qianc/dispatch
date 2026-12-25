@@ -3,8 +3,8 @@
 // reads their items, and changes nothing in them.
 import type { z } from 'zod';
 import type { StartSpec } from '../shared/protocol.ts';
-import { pageKind, pageProblem } from '../shared/pages.ts';
-import type { PlanPage, Project, Repo, Session, planSessionInput } from '../shared/types.ts';
+import { WIDTHS, pageKind, pageProblem } from '../shared/pages.ts';
+import type { PageComment, PlanPage, Project, Repo, Session, planSessionInput } from '../shared/types.ts';
 import type { Attachments } from './attachments.ts';
 import type { Bus } from './bus.ts';
 import type { Orchestrator } from './orchestrator.ts';
@@ -17,7 +17,9 @@ export type PlanSessionInput = z.infer<typeof planSessionInput>;
 const TITLE_MAX = 80;
 const PAGE_NAME_MAX = 100;
 const NOTE_MAX = 1000;
+const REPLY_MAX = 2000;
 
+const reply = (v: unknown) => String(v ?? '').trim().slice(0, REPLY_MAX);
 const oneLine = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim();
 const ITEM_KEY = /^([A-Z][A-Z0-9]*)-\d+$/;
 
@@ -100,8 +102,11 @@ export class Plans {
     const kind = pageKind(data)!;
     const old = this.store.planPages(s.id).find((x) => x.name === name);
     if (old && old.kind !== kind) throw new Error(`"${name}" is an ${old.kind === 'html' ? 'HTML page. Publish the image' : 'image. Publish the HTML page'} under another name.`);
+    // first all of them, so that nothing is published with half its answers
+    const handled = (Array.isArray(p.handled) ? (p.handled as { comment_id?: unknown; reply?: unknown }[]) : []).map((h) => ({ id: this.sentComment(s, h.comment_id).id, reply: reply(h.reply) }));
     const file = this.attachments.savePage(s.id, data);
     const made = this.store.addPageVersion(s.id, name, kind, { note: oneLine(p.note).slice(0, NOTE_MAX), file, size: data.length });
+    for (const h of handled) this.store.answerPageComment(h.id, { state: 'handled', reply: h.reply, version_id: made.id });
     this.changed(s.id);
     return { page: name, ...made };
   }
@@ -114,6 +119,43 @@ export class Plans {
     const stored = await this.attachments.readPage(s.id, file);
     if (!stored) throw new Error(`The file of "${page.name}" version ${version.version} is gone.`);
     return { page: page.name, version: version.version, ext: file.split('.')[1], data: stored.data.toString('base64') };
+  }
+
+  // ---------- the comments on them ----------
+
+  /** A comment that this session's agent may read and answer: one that was sent to it. */
+  private sentComment(s: Session, id: unknown): PageComment {
+    const c = this.store.pageComments(s.id).find((x) => x.id === Number(id) && x.state !== 'draft');
+    if (!c) throw new Error(`No comment ${String(id)} was sent in this session.`);
+    return c;
+  }
+
+  /** Where a comment is, in words: `"Sign in" version 2, screen "login", at phone width, on button "Continue"`. */
+  private place(c: PageComment): string {
+    const v = this.store.pageVersion(c.version_id)!;
+    const { pin } = c;
+    const width = Object.entries(WIDTHS).find(([, px]) => px === pin.width)?.[0] ?? `${pin.width} px`;
+    const parts = v.kind === 'image'
+      ? [`${Math.round(pin.x * 100)}% from the left and ${Math.round(pin.y * 100)}% from the top`]
+      : [pin.view && `screen "${pin.view}"`, `at ${width} width`, pin.text && `on ${pin.text}`];
+    return [`"${v.page}" version ${v.version}`, ...parts].filter(Boolean).join(', ');
+  }
+
+  /**
+   * Send every draft, and a general remark, to the agent as one message. They are sent only once the
+   * session took the message: when it cannot (it waits for an answer), they stay drafts.
+   */
+  sendComments(s: Session, remark: string) {
+    if (s.kind !== 'plan') throw new SessionError('Only a planning session has pages to comment on.');
+    const drafts = this.store.pageComments(s.id).filter((c) => c.state === 'draft');
+    if (!drafts.length && !remark) throw new SessionError('Write a comment first.');
+    if (s.status === 'waiting_input') throw new SessionError('Answer the open question first.', 409);
+    const text = drafts.length
+      ? ['Comments on the pages:', ...drafts.map((c, i) => `${i + 1}. (comment ${c.id}) ${this.place(c)}:\n${c.text}`), remark, 'Use page_comments to see them with pictures. Say what you did with each: publish_page (handled) or answer_comment.'].filter(Boolean).join('\n\n')
+      : remark;
+    this.sessions.send(s.id, text);
+    this.store.pageCommentsSent(drafts.map((c) => c.id));
+    this.changed(s.id);
   }
 
   // ---------- the session's tools ----------
@@ -149,6 +191,17 @@ export class Plans {
       }
       case 'publish_page': return this.publish(s, p);
       case 'page_content': return this.content(s, p);
+      case 'page_comments':
+        return this.store.pageComments(s.id).filter((c) => (p.all ? c.state !== 'draft' : c.state === 'sent')).map((c) => {
+          const v = this.store.pageVersion(c.version_id)!;
+          return { comment_id: c.id, page: v.page, version: v.version, kind: v.kind, where: this.place(c), pin: c.pin, text: c.text, state: c.state, reply: c.reply };
+        });
+      case 'answer_comment': {
+        const c = this.sentComment(s, p.comment_id);
+        this.store.answerPageComment(c.id, { state: p.done === false ? 'declined' : 'handled', reply: reply(p.note), version_id: null });
+        this.changed(s.id);
+        return { ok: true };
+      }
       default:
         throw new Error(`A planning session cannot call ${method}.`);
     }

@@ -1289,6 +1289,28 @@ export interface PlanChange {
 export interface PlanPage { id: number; session_id: number; name: string; kind: 'html' | 'image'; versions: PageVersion[] }
 export interface PageVersion { id: number; page_id: number; version: number; note: string; size: number; created_at: string }
 
+/** What a page says about itself goes to the owner and the agent as one short line: no line breaks, no hidden characters. */
+const pinText = (max: number) => z.string().transform((s) => s.replace(/[\s\p{C}]+/gu, ' ').trim().slice(0, max));
+const share = z.number().transform((n) => Math.min(1, Math.max(0, n)));
+/**
+ * Where a comment is pinned. `selector`: the element (null on an image), `text`: what it is, e.g. `button "Continue"`,
+ * `view`: the screen of the page, `x`, `y`: 0 to 1 in the element (on an image: in the image), `width`: the page's, in CSS pixels.
+ */
+export const pagePin = z.object({
+  selector: z.string().transform((s) => s.slice(0, 500)).nullable(), text: pinText(200), view: pinText(100),
+  x: share, y: share, width: z.number().transform((n) => Math.round(Math.min(10_000, Math.max(1, n)))),
+});
+export type PagePin = z.infer<typeof pagePin>;
+const pageCommentText = z.string().trim().min(1, 'Write a comment first.').max(4000);
+export const pageCommentInput = z.object({ pin: pagePin, text: pageCommentText });
+export const pageCommentPatch = z.object({ text: pageCommentText });
+/** A comment on one version of a page. A draft is its writer's (the session's starter) until they send it. */
+export interface PageComment {
+  id: number; version_id: number; pin: PagePin; text: string;
+  state: 'draft' | 'sent' | 'handled' | 'declined';
+  reply: string | null; handled_version_id: number | null; created_at: string;
+}
+
 export type LiveEvent =
   | { t: 'hello' }
   | { t: 'session'; session: Session }

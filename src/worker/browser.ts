@@ -5,9 +5,10 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { chromium, errors as playwrightErrors, type Browser, type Page } from 'playwright-core';
+import { chromium, errors as playwrightErrors, type Browser, type Frame, type Page } from 'playwright-core';
 import { z } from 'zod';
 import { PAGE_CSP, WIDTHS, sealed, type Width } from '../shared/pages.ts';
+import type { PagePin } from '../shared/types.ts';
 
 const isProgram = (file: string) => {
   try {
@@ -213,8 +214,9 @@ export async function look(exe: string, dir: string, input: LookInput): Promise<
 const APP = 'https://dispatch.test';
 
 /** Open a page the way the owner sees it: sealed off, in a frame of an app that lets frames go nowhere else. */
-async function openSealed(browser: Browser, html: string, width: Width, add: (error: string) => void): Promise<Page> {
-  const page = await browser.newPage({ viewport: { width: WIDTHS[width], height: VIEW_HEIGHT[width] }, deviceScaleFactor: 1, hasTouch: width === 'phone' });
+async function openSealed(browser: Browser, html: string, width: number, add: (error: string) => void): Promise<Page> {
+  const phone = width < 700;
+  const page = await browser.newPage({ viewport: { width, height: VIEW_HEIGHT[phone ? 'phone' : 'desktop'] }, deviceScaleFactor: 1, hasTouch: phone });
   watchErrors(page, add);
   await page.route('**/*', (route) => {
     const url = route.request().url();
@@ -235,6 +237,61 @@ async function openSealed(browser: Browser, html: string, width: Width, add: (er
 /** What goes wrong on a page once it is sealed off: script errors, console errors and refused loads. */
 export async function checkPage(exe: string, html: string): Promise<string[]> {
   const errors = new Set<string>();
-  await withBrowser(exe, async (b) => void (await openSealed(b, html, 'phone', (e) => void (errors.size < MAX_ERRORS && errors.add(e.slice(0, 500))))));
+  await withBrowser(exe, async (b) => void (await openSealed(b, html, WIDTHS.phone, (e) => void (errors.size < MAX_ERRORS && errors.add(e.slice(0, 500))))));
   return [...errors];
+}
+
+/** Space around an element in its picture, and how much of a tall one is in it, in CSS pixels. */
+const CROP_MARGIN = 40;
+
+/**
+ * A picture of what each comment on a page is about, with a ring where it is pinned; null when the
+ * element is not there, or not shown on the page's first screen.
+ */
+export async function crops(exe: string, html: string, pins: PagePin[]): Promise<(Buffer | null)[]> {
+  const out: (Buffer | null)[] = pins.map(() => null);
+  const deadline = Date.now() + LOOK_MS;
+  await withBrowser(exe, async (browser) => {
+    for (const width of new Set(pins.map((p) => p.width))) {
+      const size = Math.min(1920, Math.max(320, width));
+      const page = await openSealed(browser, html, size, () => undefined);
+      const frame = page.frames()[1];
+      for (const [i, pin] of pins.entries()) {
+        if (pin.width !== width || !pin.selector || !frame || Date.now() > deadline) continue;
+        out[i] = await crop(page, frame, pin, size).catch(() => null); // gone, hidden, or no selector at all
+      }
+      await page.close();
+    }
+  });
+  return out;
+}
+
+async function crop(page: Page, frame: Frame, pin: PagePin, width: number): Promise<Buffer | null> {
+  const timeout = 2_000;
+  const el = await frame.waitForSelector(`css=${pin.selector}`, { timeout: 500 });
+  const box = await el.evaluate((e, { x, y }) => {
+    e.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const r = e.getBoundingClientRect();
+    const at = r.top + r.height * y;
+    // a tall element: the place that was tapped, not its middle
+    if (at < 0 || at > innerHeight) scrollBy({ top: at - innerHeight / 2, behavior: 'instant' });
+    const b = e.getBoundingClientRect();
+    return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, x: b.left + b.width * x, y: b.top + b.height * y, height: innerHeight };
+  }, { x: pin.x, y: pin.y });
+  const left = Math.max(0, box.left - CROP_MARGIN);
+  const top = Math.max(0, box.top - CROP_MARGIN);
+  const clip = { x: left, y: top, width: Math.min(width, box.right + CROP_MARGIN) - left, height: Math.min(box.height, box.bottom + CROP_MARGIN) - top };
+  if (clip.width <= 0 || clip.height <= 0) return null;
+  // in the app's page, around the frame: the page itself stays as it is
+  const ring = await page.evaluateHandle(({ x, y }) => {
+    const d = document.createElement('div');
+    d.style.cssText = `position: fixed; left: ${x - 12}px; top: ${y - 12}px; width: 18px; height: 18px; border: 3px solid #e0245e; border-radius: 50%; box-shadow: 0 0 0 1px #fff`;
+    document.body.append(d);
+    return d;
+  }, box);
+  try {
+    return await page.screenshot({ type: 'jpeg', quality: 85, scale: 'css', clip, timeout });
+  } finally {
+    await ring.evaluate((d) => d.remove()).catch(() => undefined);
+  }
 }

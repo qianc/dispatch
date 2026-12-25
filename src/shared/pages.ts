@@ -77,7 +77,7 @@ const PAGE_SEAL = `(() => {
 })();`;
 
 /**
- * The HTML as a browser gets it: our script first, whatever the page starts with. The browser
+ * The HTML as a browser gets it: our script (and `more`) first, whatever the page starts with. The browser
  * ignores a second doctype, and gives the attributes of a late <html> to the document all the same.
  */
-export const sealed = (html: string) => `<!doctype html><script>${PAGE_SEAL}</script>${html}`;
+export const sealed = (html: string, more = '') => `<!doctype html><script>${PAGE_SEAL}${more}</script>${html}`;
