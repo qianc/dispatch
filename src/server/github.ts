@@ -1415,6 +1415,14 @@ export class GitHub {
     return !!octo && this.within(octo, { owner: t!.owner, repo: t!.repo }, sha, [pr.head_sha!]);
   }
 
+  /** Is this commit of a batch in the repo's default branch, whatever merged it? No when that cannot be told. */
+  async landed(s: Session, repo: Repo, sha: string): Promise<boolean> {
+    if (repo.kind === 'hosted') return (await this.hosted!.branchStatus(repo, s.branch!, sha)).merged;
+    if (repo.local_path) return (await this.hub.cmd<BranchStatus>(s.worker_id, { c: 'branch_status', repo, branch: s.branch!, last_sha: sha }, 120_000)).merged;
+    const octo = this.as(s, repo, 'read').octo;
+    return !!octo && this.within(octo, { owner: repo.github_owner, repo: repo.github_name }, sha, [repo.default_branch]);
+  }
+
   /**
    * The review of this batch's branch in a repo, with its commit `head`: the one that is there, else a
    * new one. Null: the branch has nothing to review. 'over': its review was closed, or merged without

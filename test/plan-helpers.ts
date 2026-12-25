@@ -141,8 +141,11 @@ export function realDocs(files: Record<string, string>) {
     git(dir, 'commit', '-q', '--allow-empty', '-m', 'files');
     git(base, 'clone', '-q', '--bare', dir, at(name));
   }
-  const { link } = planLink({ remoteBase: base, gitEnv: () => AS, fake: false });
+  const { link } = planLink({ remoteBase: base, localDirs: [base], gitEnv: () => AS, fake: false });
   return {
+    contains: (name: string, ref: string, sha: string) => { try { return !!git(at(name), 'merge-base', '--is-ancestor', sha, ref) || true; } catch { return false; } },
+    /** where the repo is: also as a local one */
+    dir: at,
     docs: (cmd: WorkerCommand) => link.command(cmd),
     git: (name: string, ...a: string[]) => git(at(name), ...a),
     /** the files on the newest branch of the plan's documents, with their text; {} without a branch */
@@ -158,7 +161,7 @@ export function realDocs(files: Record<string, string>) {
  * files, and pull requests. `trip` makes one operation fail: before it did anything, or after (the
  * work is done, and its answer is lost). Operations: `commit_docs aa`, `pulls.create aa`, `item <title>`, …
  */
-export async function planWorld(s: Server, o: { facts?: WorkerFacts; headers?: Record<string, string>; docs?: (cmd: WorkerCommand) => Promise<unknown> } = {}) {
+export async function planWorld(s: Server, o: { facts?: WorkerFacts; headers?: Record<string, string>; docs?: (cmd: WorkerCommand) => Promise<unknown>; contains?: (repo: string, base: string, sha: string) => boolean } = {}) {
   const branches = new Map<string, { commits: number; files: Map<string, string> }>();
   const prs: { number: number; repo: string; head: string; title: string; state: string; merged_at: string | null; sha?: string }[] = [];
   const ops: string[] = [];
@@ -173,8 +176,8 @@ export async function planWorld(s: Server, o: { facts?: WorkerFacts; headers?: R
     return out;
   };
   const onCmd = (cmd: WorkerCommand) => op(`${cmd.c} ${'repo' in cmd ? cmd.repo?.github_name : ''}`, () => {
+    if (o.docs && (cmd.c === 'commit_docs' || cmd.c === 'branch_status')) return o.docs(cmd);
     if (cmd.c !== 'commit_docs') return { ok: true };
-    if (o.docs) return o.docs(cmd);
     const key = `${cmd.repo.github_name}@${cmd.spec.branch}`;
     const b = branches.get(key) ?? { commits: 0, files: new Map() };
     const next = new Map(b.files);
@@ -204,7 +207,7 @@ export async function planWorld(s: Server, o: { facts?: WorkerFacts; headers?: R
       }),
     },
     // nothing here is ahead of a review that ended, but what was pushed after it
-    repos: { compareCommits: async () => ({ data: { status: 'ahead', behind_by: 0 } }) },
+    repos: { compareCommits: async (a: { repo: string; base: string; head: string }) => ({ data: { status: o.contains?.(a.repo, a.base, a.head) ? 'behind' : 'ahead', behind_by: 0 } }) },
     paginate: async () => [],
     checks: { listForRef: async () => ({ data: { check_runs: [] } }) },
   });

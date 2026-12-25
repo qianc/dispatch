@@ -2,7 +2,7 @@
 // writes whatever it is told: what must never be written over can only be seen here.
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { startServer } from './helpers.ts';
 import { git, planWorld, realDocs, type Server } from './plan-helpers.ts';
@@ -14,7 +14,7 @@ let real: ReturnType<typeof realDocs>;
 const setup = async (files: Record<string, string> = {}) => {
   real = realDocs(files);
   s = await startServer();
-  p = await planWorld(s, { docs: real.docs });
+  p = await planWorld(s, { docs: real.docs, contains: real.contains });
   await p.phases();
   await p.publish('Sign in', '<p>one</p>');
 };
@@ -29,6 +29,18 @@ const propose = async (folder: string | undefined, pages: unknown[] = [], body =
   expect(r.failed, r.text).toBe(false);
 };
 const failed = () => p.plan().proposal?.steps.find((x) => x.state === 'failed')?.error;
+/** the owner commits these files on the default branch of aa; null: takes the file away */
+const byHand = (files: Record<string, string>) => {
+  const wt = mkdtempSync(join(tmpdir(), 'dsp-plan-own-'));
+  real.git('aa', 'worktree', 'add', '-q', wt, 'main');
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(wt, path)), { recursive: true });
+    writeFileSync(join(wt, path), text);
+  }
+  git(wt, 'add', '-f', '.');
+  git(wt, 'commit', '-q', '-m', 'mine');
+  real.git('aa', 'worktree', 'remove', wt);
+};
 const dispatchFiles = () => Object.keys(real.branch('aa')).filter((f) => f.startsWith('docs/'));
 
 describe('what the owner wrote themself', () => {
@@ -125,13 +137,7 @@ describe('what Dispatch wrote', () => {
     await propose('docs');
     await p.create();
     await p.onGitHub('close', 'aa');
-    const wt = mkdtempSync(join(tmpdir(), 'dsp-plan-own-'));
-    real.git('aa', 'worktree', 'add', '-q', wt, 'main');
-    mkdirSync(join(wt, 'docs'));
-    writeFileSync(join(wt, 'docs', 'README.md'), 'by hand\n');
-    git(wt, 'add', '.');
-    git(wt, 'commit', '-q', '-m', 'mine');
-    real.git('aa', 'worktree', 'remove', wt);
+    byHand({ 'docs/README.md': 'by hand\n' });
     await propose(undefined, [], 'Two.');
     await p.create();
     expect(failed()).toMatch(/^docs\/README\.md in aa is there already/);
@@ -139,6 +145,64 @@ describe('what Dispatch wrote', () => {
     await p.create();
     expect(failed()).toBeUndefined();
     expect(real.branch('aa')).toMatchObject({ 'docs/README.md': 'by hand', 'docs/plan/README.md': expect.stringContaining('Two.') });
+  });
+
+  describe('in a batch that ended without a review', () => {
+    /** the documents are committed, and then no review is made of them */
+    const half = async (op: string) => {
+      await propose('docs');
+      p.world.trip = (o) => (o === op ? 'before' : null);
+      await p.create();
+      expect(failed()).toContain(`${op} failed`);
+      p.world.trip = () => null;
+      expect(p.plan().documents[0].prs).toEqual([]);
+    };
+    const end = async (status: string) => expect((await s.call('POST', `/sessions/${p.plan().documents[0].session_id}/finish`, { status })).status).toBe(200);
+    const branch = () => real.git('aa', 'for-each-ref', '--format=%(refname)', 'refs/heads/dispatch');
+    const local = () => s.ctx.store.db.run("UPDATE repos SET local_path = ? WHERE github_name = 'aa'", real.dir('aa'));
+
+    it.each([['stopped', false], ['stopped', true], ['completed', false], ['completed', true]])('is not in the repo: a file the owner made there since stays (%s, start: %s)', async (status, start) => {
+      await setup();
+      await half('pulls.create aa');
+      await end(status);
+      byHand({ 'docs/README.md': 'by hand\n' });
+      await p.create({ start });
+      expect(failed()).toMatch(/^docs\/README\.md in aa is there already/);
+      expect(p.prs).toEqual([]);
+      expect(real.git('aa', 'show', 'main:docs/README.md')).toBe('by hand');
+      expect(s.ctx.orchestrator.list()).toEqual([]);
+      await propose('docs/plan');
+      await p.create();
+      expect(real.branch('aa')).toMatchObject({ 'docs/README.md': 'by hand', 'docs/plan/README.md': expect.stringContaining('The main plan.') });
+    });
+
+    it.each([['on GitHub', 'pulls.create aa', false, false], ['local', 'branch_status aa', true, false], ['local, its branch is gone', 'branch_status aa', true, true]] as const)('and was merged by hand is in the repo: the next round writes over it (%s)', async (_n, op, isLocal, gone) => {
+      await setup();
+      if (isLocal) local();
+      await half(op);
+      real.git('aa', 'update-ref', 'refs/heads/main', branch());
+      await end('completed');
+      if (gone) real.git('aa', 'update-ref', '-d', branch());
+      await propose(undefined, [], 'Two.');
+      await p.create();
+      expect(failed()).toBeUndefined();
+      expect(real.branch('aa')['docs/README.md']).toContain('Two.');
+    });
+
+    it('nor in a local repo when it was not merged', async () => {
+      await setup();
+      local();
+      await half('branch_status aa');
+      await end('stopped');
+      real.git('aa', 'worktree', 'prune');
+      const at = branch();
+      const wt = real.git('aa', 'worktree', 'list', '--porcelain').split('\n').find((l) => l.startsWith('worktree ') && !l.endsWith('aa.git'));
+      if (wt) real.git('aa', 'worktree', 'remove', '--force', wt.slice('worktree '.length));
+      real.git('aa', 'update-ref', '-d', at);
+      byHand({ 'docs/README.md': 'by hand\n' });
+      await p.create();
+      expect(failed()).toMatch(/^docs\/README\.md in aa is there already/);
+    });
   });
 
   it('of a call that was cut off is written over: also when the plan changed meanwhile', async () => {

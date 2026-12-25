@@ -72,8 +72,10 @@ CREATE TABLE plan_doc_repos (
   repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
   folder TEXT NOT NULL,
   paths TEXT NOT NULL DEFAULT '[]',
-  -- those of the last review that was merged: what is left of `paths` when the next one is closed
+  -- those that were merged: what is left of `paths` when the batch ends without that
   merged TEXT NOT NULL DEFAULT '[]',
+  -- the commit that has `paths`: a batch that ended without a review can still be merged
+  head TEXT,
   -- of the documents that are on the branch now; null: none were written to the end
   digest TEXT,
   pages TEXT NOT NULL DEFAULT '[]',

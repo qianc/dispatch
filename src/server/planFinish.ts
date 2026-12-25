@@ -47,7 +47,7 @@ const oneTitle = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
 const slug = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'page';
 const json = <T>(v: unknown) => JSON.parse(String(v)) as T;
 
-interface Written { repo_id: number; folder: string; paths: string[]; merged: string[]; digest: string | null; pages: PageRef[]; session_id: number | null }
+interface Written { repo_id: number; folder: string; paths: string[]; merged: string[]; head: string | null; digest: string | null; pages: PageRef[]; session_id: number | null }
 
 export class PlanFinishes {
   private store: Store;
@@ -103,7 +103,7 @@ export class PlanFinishes {
 
   private written(planId: number): Written[] {
     return this.db.all<Record<string, unknown>>('SELECT * FROM plan_doc_repos WHERE plan_id = ? ORDER BY repo_id', planId).map((r) => ({
-      repo_id: Number(r.repo_id), folder: String(r.folder), paths: json<string[]>(r.paths), merged: json<string[]>(r.merged), digest: r.digest as string | null, pages: json<PageRef[]>(r.pages), session_id: r.session_id === null ? null : Number(r.session_id),
+      repo_id: Number(r.repo_id), folder: String(r.folder), paths: json<string[]>(r.paths), merged: json<string[]>(r.merged), head: r.head as string | null, digest: r.digest as string | null, pages: json<PageRef[]>(r.pages), session_id: r.session_id === null ? null : Number(r.session_id),
     }));
   }
 
@@ -163,6 +163,16 @@ export class PlanFinishes {
   private closed(w: Written) {
     const prs = this.store.prs({ session_id: w.session_id ?? 0 }).filter((x) => x.repo_id === w.repo_id);
     return prs.length > 0 && prs.every((x) => x.state === 'closed');
+  }
+
+  /** What Dispatch wrote of a repo's documents that is in the repo, when their batch is over: all of it, or only what was merged before. */
+  private async landed(w: Written | undefined): Promise<string[]> {
+    const s = w?.session_id ? this.store.session(w.session_id) : undefined;
+    if (!w || !s) return w?.merged ?? [];
+    const prs = this.store.prs({ session_id: s.id }).filter((x) => x.repo_id === w.repo_id);
+    // without a review it can be merged by hand; a commit is what tells
+    const merged = prs.length ? prs.some((x) => x.state === 'merged') : !!w.head && await this.github.landed(s, this.store.repo(w.repo_id)!, w.head);
+    return merged ? w.paths : w.merged;
   }
 
   private document(s: Session, plan: Plan, d: z.infer<typeof finishInput>['documents'][number], before: Written[]): Doc {
@@ -472,17 +482,17 @@ export class PlanFinishes {
     const paths = files.map((f) => f.path);
     // what Dispatch may write over or take away: only what a call has written that came to its end. What one
     // that was cut off wrote, the worker sees itself: any other file is the owner's. In a new batch it is
-    // what was merged: what only a closed review had is not in the repo
-    const landed = before && this.closed(before) ? before.merged : before?.paths ?? [];
-    const fresh = before?.session_id !== batch.id;
-    let mine = fresh ? landed : before!.paths;
+    // what was merged of the last one
+    const same = before?.session_id === batch.id ? before : null;
+    let mine = same ? same.paths : await this.landed(before);
+    const merged = same ? same.merged : mine;
     const start = mine;
-    const keep = () => this.db.run('UPDATE plan_doc_repos SET paths = ? WHERE plan_id = ? AND repo_id = ?', JSON.stringify(mine), plan.id, repo.id);
+    let head = '';
+    const keep = () => this.db.run('UPDATE plan_doc_repos SET paths = ?, head = ? WHERE plan_id = ? AND repo_id = ?', JSON.stringify(mine), head || null, plan.id, repo.id);
     this.db.run(
       `INSERT INTO plan_doc_repos (plan_id, repo_id, folder, paths, merged, session_id) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (plan_id, repo_id) DO UPDATE SET folder = excluded.folder, digest = NULL, paths = excluded.paths, merged = excluded.merged, session_id = excluded.session_id`,
-      plan.id, repo.id, d.folder, JSON.stringify(mine), JSON.stringify(fresh ? landed : before!.merged), batch.id);
-    let head = '';
+      plan.id, repo.id, d.folder, JSON.stringify(mine), JSON.stringify(merged), batch.id);
     let ignored = false;
     for (const [i, call] of calls.entries()) {
       const now = call.map((f) => f.path);
@@ -494,8 +504,8 @@ export class PlanFinishes {
       });
       ignored ||= !!answer.ignored;
       mine = [...new Set([...mine.filter((x) => !replaces.includes(x)), ...now])];
-      keep();
       head = answer.head;
+      keep();
     }
     const pr = await this.github.review(this.store.session(batch.id)!, repo, head);
     if (pr === 'over') {
@@ -506,6 +516,8 @@ export class PlanFinishes {
       return this.makeDocuments(plan, id, d, texts, true);
     }
     this.db.tx(() => {
+      // nothing to review: the default branch has them already
+      if (!pr) this.db.run('UPDATE plan_doc_repos SET merged = paths WHERE plan_id = ? AND repo_id = ?', plan.id, repo.id);
       this.db.run('UPDATE plan_doc_repos SET digest = ?, pages = ?, ignored = ? WHERE plan_id = ? AND repo_id = ?', this.digest(d, texts.get(d.repo_id)!), JSON.stringify(d.pages), Number(ignored), plan.id, repo.id);
       this.step(id, `doc:${repo.id}`, { state: 'made', url: pr && `/pr/${pr.id}` });
     });
