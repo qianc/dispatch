@@ -689,6 +689,10 @@ export class Store {
       reply: r.reply === null ? null : String(r.reply), handled_version_id: numOrNull(r.handled_version_id), created_at: String(r.created_at),
     };
   }
+  /** Its comments go with it. */
+  deletePageVersion(id: number): void {
+    this.db.run('DELETE FROM plan_page_versions WHERE id = ?', id);
+  }
   pageComment(id: number): PageComment | undefined {
     const r = this.db.get<Row>('SELECT * FROM plan_page_comments WHERE id = ?', id);
     return r && this.toPageComment(r);

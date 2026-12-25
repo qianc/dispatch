@@ -24,7 +24,12 @@ CREATE TABLE plan_phases (
   dropped_reason TEXT,
   -- the orchestration that works on it, or did
   orchestration_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
-  start_when_merged INTEGER NOT NULL DEFAULT 0
+  -- "Create and start": the reviews (JSON, ids of pull_requests) it waits for, then it starts by itself
+  waits_for TEXT,
+  -- why it did not start by itself
+  start_note TEXT,
+  -- it became ready after another one ended: 'new' until its starter was told, 'shown' in Needs you, 'later' out of it
+  next_up TEXT CHECK (next_up IN ('new', 'shown', 'later'))
 );
 CREATE INDEX plan_phases_plan ON plan_phases(plan_id, position);
 CREATE UNIQUE INDEX plan_phases_running ON plan_phases(plan_id) WHERE status = 'running';

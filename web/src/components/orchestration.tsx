@@ -396,12 +396,14 @@ export function NewOrchestration() {
   );
 }
 
-export function NewOrchestrationForm({ onDone }: { onDone: () => void }) {
+/** `preset`: for a phase of a plan (DISP-317), its title, projects and goal, all yours to change. */
+export function NewOrchestrationForm({ onDone, preset }: { onDone: () => void; preset?: { title: string; goal: string; project_keys: string[]; phase_id: number } }) {
   const nav = useNavigate();
   const qc = useQueryClient();
   const { data: projects = [] } = useQuery({ queryKey: ['projects'], queryFn: () => api.get<ProjectSummary[]>('/projects') });
-  const [goal, setGoal] = useState('');
-  const [keys, setKeys] = useState<string[]>([]);
+  const [title, setTitle] = useState(preset?.title.slice(0, 80) ?? '');
+  const [goal, setGoal] = useState(preset?.goal ?? '');
+  const [keys, setKeys] = useState<string[]>(preset?.project_keys ?? []);
   const [max, setMax] = useState(2);
   const [answers, setAnswers] = useState(true);
   const [notify, setNotify] = useState<NotifyOwner>('needs_you');
@@ -414,7 +416,7 @@ export function NewOrchestrationForm({ onDone }: { onDone: () => void }) {
   const effort = own.effort ?? mine?.effort ?? 'default';
   const [options, setOptions] = useState<RunOptions>(DEFAULT_RUN_OPTIONS);
   const start = useMutation({
-    mutationFn: () => api.post<Orchestration>('/orchestrations', { goal, project_keys: keys, max_children: max, answer_children: answers, notify_owner: notify, cost_limit_usd: amount ?? null, model, effort, options }),
+    mutationFn: () => api.post<Orchestration>('/orchestrations', { ...(preset && { title, phase_id: preset.phase_id }), goal, project_keys: keys, max_children: max, answer_children: answers, notify_owner: notify, cost_limit_usd: amount ?? null, model, effort, options }),
     onSuccess: (o) => {
       void qc.invalidateQueries({ queryKey: ['sessions'] });
       onDone();
@@ -425,8 +427,9 @@ export function NewOrchestrationForm({ onDone }: { onDone: () => void }) {
   return (
     <form onSubmit={(e) => { e.preventDefault(); if (!problem && amount !== undefined) start.mutate(); }}>
       <p className="text-[13px] text-muted mb-3">An orchestrator plans a larger goal as steps, over one or more projects. You approve the plan; then it starts each step as a batch and goes on by itself when one is merged.</p>
+      {preset && <Field label="Title"><input className={inputCls} value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} aria-label="Title" /></Field>}
       <Field label="Goal" hint="What should be true at the end. It asks you about the rest.">
-        <textarea className={cx(inputCls, 'min-h-28')} value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="Move sign-in to the new tokens in the app and the admin tool" aria-label="Goal" />
+        <textarea className={cx(inputCls, preset ? 'min-h-72' : 'min-h-28')} value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="Move sign-in to the new tokens in the app and the admin tool" aria-label="Goal" />
       </Field>
       <ProjectChips projects={projects.filter((p) => !p.disabled)} keys={keys} setKeys={setKeys} />
       <h3 className="text-[12px] font-semibold uppercase tracking-wide text-muted mt-4 mb-2">The orchestrator itself</h3>

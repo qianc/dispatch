@@ -1,3 +1,4 @@
+import { finishState } from './planState.ts';
 import type { Attention, OpenProposal, Orchestration, Plan, PullRequest, Session, SessionEvent } from './types.ts';
 
 const listed = (n: number[]) => (n.length > 1 ? `steps ${n.slice(0, -1).join(', ')} and ${n.at(-1)}` : `step ${n[0]}`);
@@ -48,9 +49,9 @@ function proposalText(open: OpenProposal[]): string {
 
 /** What a plan waits for from the owner (DISP-317): a proposal to finish it, or to drop a phase. Null: nothing. */
 export function planAttention(p: Pick<Plan, 'version' | 'proposal' | 'removal' | 'phases'>): string | null {
-  const stopped = p.proposal && !p.proposal.running && p.proposal.steps.some((x) => x.state === 'made' || x.state === 'failed');
-  if (stopped) return 'Finishing the plan stopped halfway. Open the plan to see why, and to go on.';
-  if (p.proposal && !p.proposal.running && p.proposal.plan_version === p.version) return 'The plan is ready to finish: look at what it makes, then press Create.';
+  const finish = finishState(p);
+  if (finish === 'stopped' || finish === 'stopped_old') return 'Finishing the plan stopped halfway. Open the plan to see why, and to go on.';
+  if (finish === 'ready') return 'The plan is ready to finish: look at what it makes, then press Create.';
   const drop = p.removal && p.phases.find((x) => x.id === p.removal!.phase_id);
   return drop ? `Claude proposes to ${p.removal!.into_phase_id ? 'merge' : 'drop'} phase ${drop.position} "${drop.title}".` : null;
 }

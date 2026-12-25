@@ -1,5 +1,5 @@
 import type {
-  Attention, FailedSession, GithubAccess, GithubAccessAccount, GithubPermission, InputAnswer, ItemImage, Item, ManualTest, Orchestration, PageComment, PendingInput, PlanPage, Project, PullRequest, ReleaseChannel, Repo, Schedule, Session, SessionEvent, Source,
+  Attention, FailedSession, GithubAccess, GithubAccessAccount, GithubPermission, InboxPhase, InputAnswer, ItemImage, Item, ManualTest, Orchestration, PageComment, PendingInput, PlanPage, Project, PullRequest, ReleaseChannel, Repo, Schedule, Session, SessionEvent, Source,
 } from '../../src/shared/types.ts';
 import type { SessionAccess } from './access.ts';
 import type { ClaudeAccountInfo } from '../../src/shared/accounts.ts';
@@ -114,6 +114,8 @@ export interface SessionDetail {
   plan?: { id: number; project_keys: string[] } | null;
   /** a batch that holds the documents of a plan (DISP-317) */
   documents_of?: { id: number; title: string } | null;
+  /** an orchestration of a plan's phase (DISP-317) */
+  phase_of?: { plan_id: number; title: string; position: number } | null;
 }
 
 /** A planning session's pages, and the comments on them: drafts only for who drives it (DISP-317). */
@@ -148,6 +150,8 @@ export interface Inbox {
   failed?: FailedSession[];
   prs: PullRequest[];
   sessions: Session[];
+  /** the phases of plans that are ready after another one ended (DISP-317; missing from older servers) */
+  phases?: InboxPhase[];
   /** leftovers of finished sessions on disk, if any */
   cleanup: { sessions: { id: number; title: string; project_key: string | null; /** the worker that holds them (DISP-310; missing from older servers) */ worker?: string; worktrees: number; branches: number; checked_out?: { repo: string; path: string }[] }[]; worktrees: number; branches: number; checked_out?: number; checked_at: string } | null;
 }

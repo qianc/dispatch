@@ -11,11 +11,11 @@ vi.mock('../web/src/wide.ts', () => ({ useWide: () => false, useVeryWide: () => 
 
 const phase = (position: number, status: PhaseStatus, extra: Partial<PlanPhase> = {}): PlanPhase => ({
   id: 30 + position, plan_id: 3, position, title: `Phase title ${position}`, goal: `Goal ${position}`, outline_md: `- Outline ${position}`, done_when: `Done when ${position}`,
-  status, dropped_reason: null, notes: [], item_ids: [], items: [], orchestration_id: null, start_when_merged: false, ...extra,
+  status, dropped_reason: null, notes: [], item_ids: [], items: [], orchestration_id: null, start_when_merged: false, start_note: null, next_up: false, ended: null, ...extra,
 });
 const plan = (state: Plan['state'], statuses: PhaseStatus[], extra: Partial<Plan> = {}): Plan => ({
   id: 3, session_id: 7, title: 'Shared sign-in', summary_md: 'Why we do it', project_keys: ['AA', 'BB'], main_repo_id: null, state, version: 4,
-  phases: statuses.map((s, i) => phase(i + 1, s)), documents: [], proposal: null, removal: null, can_edit: true, ...extra,
+  phases: statuses.map((s, i) => phase(i + 1, s)), documents: [], proposal: null, removal: null, can_edit: true, start: null, ...extra,
 });
 
 describe('the one line of a plan', () => {
@@ -104,6 +104,13 @@ it('reads a plan again when it changed, and when one of its items or reviews did
   fresh();
   apply(qc, { t: 'pr', pr: { id: 1, session_id: 50 } as never });
   expect([stale(['plan', 3]), stale(['plans'])]).toEqual([true, true]);
+  // the orchestration of a phase ended: the phase says so
+  p.phases[0].orchestration_id = 60;
+  fresh();
+  apply(qc, { t: 'orchestration', orchestration: { session_id: 61 } as never });
+  expect(stale(['plan', 3])).toBe(false);
+  apply(qc, { t: 'orchestration', orchestration: { session_id: 60 } as never });
+  expect([stale(['plan', 3]), stale(['plans'])]).toEqual([true, true]);
 });
 
 describe('Finish on the page of a plan', () => {
@@ -158,4 +165,67 @@ describe('Finish on the page of a plan', () => {
     const documents = [{ project_key: 'AA', session_id: 40, prs: [{ id: 5, repo: 'acme/app', state: 'open' as const, blocked: null }, { id: 6, repo: 'acme/web', state: 'merged' as const, blocked: null }] }];
     expect(await show(plan('open', ['ready'], { documents }))).toMatch(/Documents.*acme\/app.*to review.*acme\/web.*merged/);
   });
+});
+
+describe('a phase at work, on the page of a plan', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const show = async (p: Plan) => {
+    vi.resetModules();
+    stubBrowser();
+    const { PlanPage } = await import('../web/src/pages/Plan.tsx');
+    const qc = new QueryClient();
+    qc.setQueryData(['plan', 3], p);
+    return renderPage(createElement(PlanPage), { qc, path: '/plans/3', route: '/plans/:id' });
+  };
+  const first = (status: PhaseStatus, extra: Partial<PlanPhase> = {}, more: Partial<Plan> = {}) => {
+    const p = plan('open', [status, 'outline'], { start: status === 'ready' ? { phase_id: 31, goal: 'G', documents_behind: [] } : null, ...more });
+    Object.assign(p.phases[0], extra);
+    return show(p);
+  };
+  const documents = [{ project_key: 'AA', session_id: 40, prs: [{ id: 5, repo: 'acme/app', state: 'open' as const, blocked: null }, { id: 6, repo: 'acme/web', state: 'merged' as const, blocked: null }] }];
+
+  it('offers to start the phase that is ready, and no other', async () => {
+    const text = textOf(await first('ready'));
+    expect(text).toContain('Start phase 1');
+    expect(text).not.toContain('Start phase 2');
+    for (const p of [{ can_edit: false }, { state: 'draft' as const }]) expect(textOf(await first('ready', {}, p))).not.toContain('Start phase 1');
+  });
+
+  it('says that the documents come first, with their links', async () => {
+    const html = await first('ready', {}, { documents });
+    expect(textOf(html)).toMatch(/Merge the plan's documents first: acme\/app/);
+    expect(textOf(html)).not.toContain('Start phase 1');
+    const waits = textOf(await first('ready', { start_when_merged: true }, { documents }));
+    expect(waits).toMatch(/It starts by itself once this is merged: acme\/app.*Do not start by itself/);
+  });
+
+  it('says why it did not start by itself, and offers the start', async () => {
+    const text = textOf(await first('ready', { start_note: 'Phase 1 did not start by itself. Why.' }));
+    expect(text).toContain('Phase 1 did not start by itself. Why.');
+    expect(text).toContain('Start phase 1');
+  });
+
+  it('leads to its orchestration, and offers Mark phase done when that ended', async () => {
+    const at = await first('running', { orchestration_id: 60 });
+    expect(at).toContain('href="/s/60"');
+    expect(textOf(at)).not.toContain('Mark phase done');
+    const text = 'Its orchestration ended, but the goal is not fully met: step 2 failed.';
+    const ended = { orchestration_id: 60, ended: { met: false, text } };
+    expect(textOf(await first('running', ended))).toMatch(/not fully met: step 2 failed.*Mark phase done/);
+    expect(textOf(await first('running', ended, { can_edit: false }))).not.toContain('Mark phase done');
+  });
+});
+
+it('Needs you has the next phase of a plan, with the way to it and Later', async () => {
+  vi.resetModules();
+  stubBrowser();
+  const { Inbox } = await import('../web/src/pages/Inbox.tsx');
+  const qc = new QueryClient();
+  const phases = [{ plan_id: 3, phase_id: 32, plan_title: 'Shared sign-in', position: 2, title: 'Move both apps', note: null, project_keys: ['AA', 'BB'] }];
+  qc.setQueryData(['inbox'], { inputs: [], idle: [], failed: [], prs: [], sessions: [], cleanup: null, phases });
+  const html = renderPage(createElement(Inbox), { qc });
+  expect(textOf(html)).toMatch(/Shared sign-in.*Phase 2 is ready to start: Move both apps.*Open the plan.*Later/);
+  expect(textOf(html)).not.toContain('Nothing needs you');
+  expect(html).toContain('href="/plans/3"');
+  vi.unstubAllGlobals();
 });

@@ -58,6 +58,7 @@ import { Orchestrator } from './orchestrator.ts';
 import { Plans } from './plans.ts';
 import { PlanRecords } from './planRecord.ts';
 import { PlanFinishes } from './planFinish.ts';
+import { PlanPhases } from './planPhases.ts';
 import { planRecordRoutes } from './routes/planRecords.ts';
 import { disabledMessage, refusedWrite } from './projectLock.ts';
 import { readOnlyMessage, refusedSession } from './sessionGuard.ts';
@@ -186,13 +187,18 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   };
   // a finished turn often means a PR was just opened: link it (and auto-merge) without waiting for the poll
   const janitor = new Janitor(store, hub, github, bus);
-  github.onPrChange = () => sessions.dispatch();
+  github.onPrChange = (s) => {
+    sessions.dispatch();
+    // the documents of a plan: a phase may wait for their merge (DISP-317)
+    ctx.phases.documentsChanged(s);
+  };
   sessions.onFinished = (s, status, removeAll) => janitor.onFinished(s, status, removeAll);
   sessions.onTurnCheck = (s, repo, msg) => github.checks.turn(s.id, repo, msg);
   sessions.onTurnChecksEnded = (id) => github.checks.endTurns(id);
   sessions.onWorkIdle = async (s) => {
     const before = github.toldCount(s.id);
     await github.syncSession(s).catch((e) => console.warn('PR sync failed:', (e as Error).message));
+    ctx.phases.documentsChanged(s);
     return github.toldCount(s.id) > before;
   };
   let closing = false;
@@ -252,13 +258,17 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   const plans = new Plans({ store, sessions, records, bus, attachments, orchestrator: () => ctx.orchestrator });
   const finishes = new PlanFinishes({ store, bus, sessions, github, hub, workers, records, plans, attachments });
   plans.finishes = finishes;
+  const phases = new PlanPhases({ store, bus, sessions, github, orchestrator, notifier, records, finishes, attachments });
+  finishes.start = (phase, made) => phases.startAfterCreate(phase, made);
+  records.startOf = (plan) => phases.form(plan);
   sessions.plans = plans;
   janitor.planRepos = (s) => plans.repos(s);
-  const ctx: Ctx = { cfg, store, auth, access, devices, users, identities, secretKeyFile: secretKey.generatedFile, bus, hub, workers, hosted, sessions, github, notifier, attachments, janitor, scheduler, orchestrator, plans, records, finishes, version, updates };
+  const ctx: Ctx = { cfg, store, auth, access, devices, users, identities, secretKeyFile: secretKey.generatedFile, bus, hub, workers, hosted, sessions, github, notifier, attachments, janitor, scheduler, orchestrator, plans, records, finishes, phases, version, updates };
   if (!opts.dbFile || opts.dbFile !== ':memory:') {
     janitor.start();
     scheduler.start();
     orchestrator.resume();
+    phases.resume();
     updates.start();
   }
 
@@ -438,6 +448,7 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
     janitor.stop();
     scheduler.stop();
     orchestrator.stop();
+    phases.stop();
     updates.stop();
     github.stop();
     ctx.sessions.stop();

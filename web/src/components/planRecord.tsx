@@ -6,6 +6,7 @@ import { setDraft, useDraft } from '../drafts.ts';
 import { usePlanAction, usePlans, type PlanChange } from '../planData.ts';
 import { PHASE_LABEL, activePhase, planLine } from '../planRecord.ts';
 import { FinishCard, PlanDocuments } from './planFinish.tsx';
+import { PhaseNow } from './planPhase.tsx';
 import { Button, Card, Chip, ErrorText, Field, ItemStatusIcon, Md, Section, Sheet, cx, inputCls } from './ui.tsx';
 
 const TONE: Record<PhaseStatus, 'neutral' | 'wait' | 'run' | 'ok'> = { outline: 'neutral', ready: 'wait', running: 'run', done: 'ok', dropped: 'neutral' };
@@ -169,6 +170,7 @@ function Phase({ plan, phase: p, onOpen }: { plan: Plan; phase: PlanPhase; onOpe
           <span className="text-faint transition-transform group-open:rotate-90" aria-hidden>›</span>
         </summary>
         <div className="px-3 pb-3 pl-[60px] space-y-2.5 text-[14px]">
+          <PhaseNow plan={plan} phase={p} />
           {p.dropped_reason && <div><Label>Dropped because</Label><p className="whitespace-pre-wrap break-words">{p.dropped_reason}</p></div>}
           {p.goal && <div><Label>Goal</Label><Md className="text-[14px]">{p.goal}</Md></div>}
           {p.outline_md && <div><Label>Outline</Label><Md className="text-[14px]">{p.outline_md}</Md></div>}
@@ -196,6 +198,8 @@ function Phase({ plan, phase: p, onOpen }: { plan: Plan; phase: PlanPhase; onOpe
               <Button small className="max-lg:h-11" onClick={() => onOpen({ what: 'note', phase: p })}>Add a note</Button>
               {open && <Button small className="max-lg:h-11" onClick={() => onOpen({ what: 'edit', phase: p })}>Edit</Button>}
               {p.status === 'outline' && plan.state === 'open' && !activePhase(plan) && <Button small className="max-lg:h-11" disabled={act.isPending} onClick={() => status('ready')}>Make it ready</Button>}
+              {/* one that was built without items; with items it is offered when they are done */}
+              {p.status === 'ready' && !items && plan.state === 'open' && <Button small className="max-lg:h-11" disabled={act.isPending} onClick={() => confirm(`Mark phase ${p.position} done? This cannot be undone.`) && status('done')}>Mark phase done</Button>}
               {open && <Button small variant="ghost" className="max-lg:h-11" onClick={() => onOpen({ what: 'drop', phase: p })}>Drop phase</Button>}
               {p.status === 'dropped' && <Button small className="max-lg:h-11" disabled={act.isPending} onClick={() => status('outline')}>Bring it back</Button>}
             </div>

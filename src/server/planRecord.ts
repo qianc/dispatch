@@ -1,6 +1,7 @@
 // The plan of a planning session and its phases (DISP-317): the record that Dispatch keeps. The
 // rules are here, not in a prompt: what may change, by whom, and which status follows which.
 import { itemKey, phaseInput, phasePatch, type PhaseInput, type PhaseNote, type PhasePatch, type PhaseStatus, type Plan, type PlanDocuments, type PlanFinish, type PlanFinishStep, type PlanPatch, type PlanPhase } from '../shared/types.ts';
+import { finishGaps } from '../shared/attention.ts';
 import type { Principal } from './access.ts';
 import type { Bus } from './bus.ts';
 import { now, type Row } from './db.ts';
@@ -37,6 +38,8 @@ export function checked<T>(schema: ZodType<T>, value: unknown): T {
 export class PlanRecords {
   /** the plans whose documents and items are being made now (planFinish.ts) */
   readonly making = new Set<number>();
+  /** what the start of the ready phase says (app.ts: planPhases.ts) */
+  startOf: ((plan: Plan) => Plan['start']) | null = null;
   private store: Store;
   private bus: Bus;
   private users: Pick<Users, 'installOwner'>;
@@ -68,14 +71,14 @@ export class PlanRecords {
       id: planId, session_id: Number(r.session_id), title: String(r.title), summary_md: String(r.summary_md),
       project_keys: this.store.planProjects(Number(r.session_id)).map((p) => p.key), main_repo_id: r.main_repo_id === null ? null : Number(r.main_repo_id),
       state: phases.length && phases.every(over) ? 'closed' : r.finished_at ? 'open' : 'draft',
-      version: Number(r.version), phases, documents: this.documents(planId), proposal: this.proposal(planId), removal: removal ? { ...removal } : null, can_edit: false,
+      version: Number(r.version), phases, documents: this.documents(planId), proposal: this.proposal(planId), removal: removal ? { ...removal } : null, can_edit: false, start: null,
     };
   }
 
   view(planId: number, caller: Caller): Plan {
     const plan = this.get(planId);
     const s = this.store.session(plan.session_id)!;
-    return { ...plan, can_edit: canDrive(caller, s, this.users.installOwner) };
+    return { ...plan, can_edit: canDrive(caller, s, this.users.installOwner), start: this.startOf?.(plan) ?? null };
   }
 
   ofSession(sessionId: number): Plan | undefined {
@@ -100,9 +103,36 @@ export class PlanRecords {
         notes: notes.filter((n) => n.phase_id === r.id).map((n): PhaseNote => ({ id: Number(n.id), text: String(n.text), author: n.author as By, done: !!n.done, created_at: String(n.created_at) })),
         item_ids: mine.map((i) => Number(i.id)),
         items: mine.map((i) => ({ key: itemKey(String(i.key), Number(i.number)), title: String(i.title), status: i.status as PlanPhase['items'][number]['status'] })),
-        orchestration_id: r.orchestration_id === null ? null : Number(r.orchestration_id), start_when_merged: !!r.start_when_merged,
+        orchestration_id: r.orchestration_id === null ? null : Number(r.orchestration_id), start_when_merged: r.waits_for !== null,
+        start_note: r.start_note as string | null, next_up: r.status === 'ready' && (r.next_up === 'new' || r.next_up === 'shown'), ended: null,
       };
-    });
+    }).map((p) => ({ ...p, ended: this.ended(p) }));
+  }
+
+  /** Whether the orchestration of a running phase came to its end; 'stopped' also when it is gone. */
+  orchestrationOver(p: Pick<PlanPhase, 'orchestration_id'>): 'done' | 'stopped' | null {
+    const o = p.orchestration_id === null ? undefined : this.store.orchestration(p.orchestration_id);
+    return !o || o.phase === 'stopped' ? 'stopped' : o.phase === 'done' ? 'done' : null;
+  }
+
+  /** The work of a phase came to its end: the owner may mark it done. */
+  private ended(p: PlanPhase): PlanPhase['ended'] {
+    if (p.status === 'running' && this.orchestrationOver(p) === 'done') {
+      const gaps = finishGaps(this.store.orchestration(p.orchestration_id!)!);
+      return { met: !gaps, text: gaps ? `Its orchestration ended, but the goal is not fully met: ${gaps}.` : 'Its orchestration reached the goal.' };
+    }
+    return p.status === 'ready' && p.items.length && p.items.every((i) => i.status === 'done' || i.status === 'canceled') ? { met: true, text: 'All its items are done.' } : null;
+  }
+
+  /** The plan with a phase that this orchestration works on, or did. */
+  planOfOrchestration(sessionId: number): number | undefined {
+    return this.db.get<{ plan_id: number }>('SELECT plan_id FROM plan_phases WHERE orchestration_id = ?', sessionId)?.plan_id;
+  }
+
+  /** For the orchestration's own page: the plan and phase it is for. */
+  phaseOfOrchestration(sessionId: number): { plan_id: number; title: string; position: number } | null {
+    const r = this.db.get<{ plan_id: number; title: string; position: number }>('SELECT p.plan_id, pl.title, p.position FROM plan_phases p JOIN plans pl ON pl.id = p.plan_id WHERE p.orchestration_id = ?', sessionId);
+    return r ? { ...r } : null;
   }
 
   phase(phaseId: number): PlanPhase {
@@ -319,16 +349,22 @@ export class PlanRecords {
 
   // ---------- statuses ----------
 
+  /** The phase, if it may get this status. */
+  mayMove(phaseId: number, to: PhaseStatus): PlanPhase {
+    const p = this.phase(phaseId);
+    if (!NEXT[p.status].includes(to)) throw new SessionError(`Phase ${p.position} is ${IS[p.status]}: it cannot ${to === 'running' ? 'start' : `become ${IS[to]}`}.`, 409);
+    return p;
+  }
+
   /** The one place where a phase gets a status. */
   move(phaseId: number, to: PhaseStatus, opts: { reason?: string } = {}): PlanPhase {
-    const p = this.phase(phaseId);
-    if (!NEXT[p.status].includes(to)) throw new SessionError(`Phase ${p.position} is ${IS[p.status]}: it cannot become ${IS[to]}.`, 409);
+    const p = this.mayMove(phaseId, to);
     const reason = opts.reason?.trim();
     if (to === 'dropped' && !reason) throw new SessionError('Say why the phase is dropped.');
     this.change(p.plan_id, () => {
       const running = to === 'running' && this.phases(p.plan_id).find((x) => x.status === 'running');
       if (running) throw new SessionError(`Phase ${running.position} is still running.`, 409);
-      this.db.run('UPDATE plan_phases SET status = ?, dropped_reason = ?, start_when_merged = 0 WHERE id = ?', to, to === 'dropped' ? reason! : null, phaseId);
+      this.db.run('UPDATE plan_phases SET status = ?, dropped_reason = ?, waits_for = NULL, start_note = NULL WHERE id = ?', to, to === 'dropped' ? reason! : null, phaseId);
       // what the agent proposed about it is answered by this
       if (to === 'dropped') this.db.run("UPDATE phase_removals SET state = 'accepted' WHERE phase_id = ? AND state = 'open'", phaseId);
       if (to !== 'ready' && to !== 'outline') this.db.run("UPDATE phase_removals SET state = 'declined' WHERE (phase_id = ? OR into_phase_id = ?) AND state = 'open'", phaseId, phaseId);
@@ -342,7 +378,50 @@ export class PlanRecords {
     const phases = this.phases(planId);
     if (phases.some((p) => p.status === 'ready' || p.status === 'running')) return;
     const next = phases.find((p) => p.status === 'outline' && p.position > position) ?? phases.find((p) => p.status === 'outline');
-    if (next) this.move(next.id, 'ready');
+    if (!next) return;
+    this.move(next.id, 'ready');
+    // the plan is under way: its owner hears that the next one can start
+    if (phases.some((p) => p.status === 'done')) this.db.run("UPDATE plan_phases SET next_up = 'new' WHERE id = ?", next.id);
+  }
+
+  /** An orchestration works on the phase: in the transaction that makes it. */
+  run(phaseId: number, orchestrationId: number) {
+    this.move(phaseId, 'running');
+    // the owner has acted on it: when it is stopped and ready again, that is no news
+    this.db.run("UPDATE plan_phases SET orchestration_id = ?, next_up = 'later' WHERE id = ?", orchestrationId, phaseId);
+  }
+
+  /** The phase starts by itself once these reviews are merged. */
+  wait(phaseId: number, prIds: number[], also?: () => void) {
+    const p = this.mayMove(phaseId, 'running');
+    this.db.tx(() => {
+      this.db.run('UPDATE plan_phases SET waits_for = ?, start_note = NULL WHERE id = ?', JSON.stringify(prIds), phaseId);
+      also?.();
+    });
+    this.changed(p.plan_id);
+  }
+
+  waitsFor(phaseId: number): number[] {
+    return JSON.parse(this.db.get<{ waits_for: string | null }>('SELECT waits_for FROM plan_phases WHERE id = ?', phaseId)?.waits_for ?? '[]') as number[];
+  }
+
+  /** It waits no more, and did not start: the plan says why, and it is in Needs you. */
+  gaveUp(phaseId: number, why: string) {
+    this.db.run("UPDATE plan_phases SET waits_for = NULL, start_note = ?, next_up = 'shown' WHERE id = ?", why, phaseId);
+    this.changed(this.phase(phaseId).plan_id);
+  }
+
+  /** The owner wants to hear no more of this phase: it is on the plan. */
+  later(phaseId: number) {
+    this.db.run("UPDATE plan_phases SET waits_for = NULL, start_note = NULL, next_up = 'later' WHERE id = ?", phaseId);
+    this.changed(this.phase(phaseId).plan_id);
+  }
+
+  /** The phases whose owner was not told yet that they are ready. They are told by who asks: each is given once. */
+  news(planId: number): number[] {
+    const ids = this.db.all<{ id: number }>("SELECT id FROM plan_phases WHERE plan_id = ? AND status = 'ready' AND next_up = 'new' ORDER BY position", planId).map((r) => r.id);
+    for (const id of ids) this.db.run("UPDATE plan_phases SET next_up = 'shown' WHERE id = ?", id);
+    return ids;
   }
 
   /** A status the owner sets by hand. Running is not one: a phase runs because an orchestration works on it. */
@@ -350,6 +429,7 @@ export class PlanRecords {
     const p = this.phase(phaseId);
     const plan = this.get(p.plan_id);
     if (to === 'running') throw new SessionError('Start the phase: it runs when its orchestration does.');
+    if (to === 'done' && p.status === 'running' && !this.orchestrationOver(p)) throw new SessionError('Its orchestration still works on it: wait until it ends, or stop it.', 409);
     if (to === 'ready') {
       if (p.status === 'running') throw new SessionError('Stop its orchestration: the phase is then ready again.');
       if (plan.state === 'draft') throw new SessionError('Finish the plan first: its first phase is then ready.');

@@ -325,6 +325,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
               {s.branch && <><dt className="text-muted">Branch</dt><dd className="font-mono text-[12px] break-all">{s.branch}</dd></>}
               {(s.kind === 'work' || s.kind === 'orchestrator') && runOptionsSummary(s.options).length > 0 && <><dt className="text-muted">Options</dt><dd>{runOptionsSummary(s.options).join(' · ')}</dd></>}
               {data.part_of && <><dt className="text-muted">Orchestration</dt><dd><Link className="text-accent" to={planLink(data.part_of.orchestrator_id)}>{partOfText(data.part_of)}</Link></dd></>}
+              {data.phase_of && <><dt className="text-muted">Plan</dt><dd><Link className="text-accent" to={`/plans/${data.phase_of.plan_id}`}>Phase {data.phase_of.position} of {data.phase_of.title}</Link></dd></>}
               {data.documents_of && <><dt className="text-muted">Documents of</dt><dd><Link className="text-accent" to={`/plans/${data.documents_of.id}`}>{data.documents_of.title}</Link></dd></>}
               {s.moved_from && <><dt className="text-muted">Moved from</dt><dd><Link className="text-accent" to={`/s/${s.moved_from}`}>#{s.moved_from}</Link></dd></>}
               {s.retry_of && <><dt className="text-muted">Retry of</dt><dd><Link className="text-accent" to={`/s/${s.retry_of}`}>#{s.retry_of}</Link></dd></>}
@@ -425,6 +426,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
       {(chat || !sidePanel) && (<div>
       {data.orchestration && <div className="px-3 pt-3"><OrchestrationPanel o={data.orchestration} mine={drive} /></div>}
       {data.part_of && <Link to={planLink(data.part_of.orchestrator_id)} className="block px-4 pt-3 text-[13px] text-accent">{partOfText(data.part_of)}</Link>}
+      {data.phase_of && <Link to={`/plans/${data.phase_of.plan_id}`} className="block px-4 pt-3 text-[13px] text-accent max-lg:min-h-11">Phase {data.phase_of.position} of the plan {data.phase_of.title}</Link>}
       {data.documents_of && <Link to={`/plans/${data.documents_of.id}`} className="block px-4 pt-3 text-[13px] text-accent max-lg:min-h-11">Documents of the plan {data.documents_of.title}</Link>}
       {!chat?.intro && (data.items.length > 0 || data.source) && (
         <div className="px-4 pt-3 flex flex-wrap gap-1.5">

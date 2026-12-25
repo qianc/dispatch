@@ -18,6 +18,7 @@ import type { Scheduler } from '../scheduler.ts';
 import type { Orchestrator } from '../orchestrator.ts';
 import type { Plans } from '../plans.ts';
 import type { PlanFinishes } from '../planFinish.ts';
+import type { PlanPhases } from '../planPhases.ts';
 import type { PlanRecords } from '../planRecord.ts';
 import type { VersionInfo } from '../../update/version.ts';
 import type { Updates } from '../updates.ts';
@@ -48,6 +49,8 @@ export interface Ctx {
   /** the plans of planning sessions, with their phases */
   records: PlanRecords;
   finishes: PlanFinishes;
+  /** its phases at work: starting one, and hearing of the next (DISP-317) */
+  phases: PlanPhases;
   /** the commit this server runs (DISP-112) */
   version: VersionInfo;
   /** new versions of Dispatch itself, and installing them (DISP-112) */

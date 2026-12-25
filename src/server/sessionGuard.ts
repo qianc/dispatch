@@ -57,6 +57,7 @@ export const SESSION_ROUTES: Record<string, { find: (store: Store, params: Param
   'PATCH /api/plan-records/:id/phases/:phaseId': { find: byPlan, need: 'drive' },
   'POST /api/plan-records/:id/phases/:phaseId/notes': { find: byPlan, need: 'drive' },
   'POST /api/plan-records/:id/phases/:phaseId/status': { find: byPlan, need: 'drive' },
+  'POST /api/plan-records/:id/phases/:phaseId/later': { find: byPlan, need: 'drive' },
   'PATCH /api/phase-notes/:id': { find: byPhaseNote, need: 'drive' },
   'POST /api/phase-removals/:id': { find: byPhaseRemoval, need: 'drive' },
   'POST /api/plan-records/:id/finish': { find: byPlan, need: 'drive' },

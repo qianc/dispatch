@@ -504,7 +504,7 @@ export class GitHub {
   }
 
   /** A PR changed state (merged, closed, opened): queued batches may now start. */
-  onPrChange: (() => void) | null = null;
+  onPrChange: ((s: Session) => void) | null = null;
   /** A deploy after a merge was sent to the worker, or could not be (app.ts wires both to the orchestration). */
   onDeployStarted: ((s: Session, repo: Repo) => void) | null = null;
   /** True: the session is a step's batch and its orchestration tells the failure (DISP-103). */
@@ -1073,7 +1073,7 @@ export class GitHub {
     this.bus.emit({ t: 'pr', pr });
     // a hosted repo's PR merged on GitHub: its default branch here follows
     if (repo.kind === 'hosted' && row.number > 0 && state === 'merged' && before?.state !== 'merged') await this.pullUpstream(repo, s);
-    if (before?.state !== state) queueMicrotask(() => this.onPrChange?.());
+    if (before?.state !== state) queueMicrotask(() => this.onPrChange?.(s));
     if (before?.state !== state) this.onStateChange(s, pr, before?.state ?? null);
     if (state === 'open' && s.options.auto_merge !== 'off') {
       await this.maybeAutoMerge(this.store.session(s.id)!, pr).catch((e) => console.warn('auto-merge failed:', (e as Error).message));

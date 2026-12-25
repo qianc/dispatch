@@ -252,6 +252,8 @@ export function apply(qc: QueryClient, e: LiveEvent) {
       qc.setQueryData<SessionDetail>(['session', e.orchestration.session_id], (d) => (d ? { ...d, orchestration: e.orchestration } : d));
       // the orchestrator's attention comes from its orchestration (DISP-159)
       qc.invalidateQueries({ queryKey: ['session', e.orchestration.session_id] });
+      // the phase of a plan that it builds (DISP-317)
+      refreshPlans(qc, (p) => p.phases.some((x) => x.orchestration_id === e.orchestration.session_id));
       qc.invalidateQueries({ queryKey: ['session-tests', e.orchestration.session_id] });
       qc.invalidateQueries({ queryKey: ['orchestrations'] });
       qc.invalidateQueries({ queryKey: ['inbox'] });

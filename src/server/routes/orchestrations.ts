@@ -7,7 +7,7 @@ import { orchestrationInput, orchestrationPatch, orchestratorDefaults } from '..
 import { assertCanDrive } from '../sessionGuard.ts';
 import { HttpError, intParam, notFound, type Ctx } from './ctx.ts';
 
-export function orchestrationRoutes(app: FastifyInstance, { store, orchestrator, users, sessions }: Ctx) {
+export function orchestrationRoutes(app: FastifyInstance, { store, orchestrator, users, sessions, phases, records }: Ctx) {
   /** who acts: the caller, or the install owner for the legacy API token (it acts for the install) */
   const user = (req: FastifyRequest) => req.principal!.user ?? (req.principal!.legacy ? users.installOwner : null);
   /** the orchestration's id, if the caller may act on it */
@@ -43,7 +43,9 @@ export function orchestrationRoutes(app: FastifyInstance, { store, orchestrator,
       if (!card || card.body.kind !== 'proposal' || card.body.proposal.type !== 'orchestration') throw new HttpError(400, 'That is not an orchestration card of this chat.');
     }
     sessions.assertProposalOpen(proposal);
-    const made = orchestrator.start(input, starter);
+    // a phase of a plan (DISP-317): only who may drive its planning session starts it
+    if (input.phase_id !== undefined) assertCanDrive(req.principal!, store.session(records.get(records.phase(input.phase_id).plan_id).session_id)!, users.installOwner);
+    const made = input.phase_id === undefined ? orchestrator.start(input, starter) : phases.start(input.phase_id, input, starter);
     sessions.markProposalDone(proposal, `Started orchestration #${made.session_id}`);
     return made;
   });

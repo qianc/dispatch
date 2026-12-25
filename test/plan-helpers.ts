@@ -102,6 +102,7 @@ export async function planned(s: Server, headers: Record<string, string> = {}, o
   if (!s.ctx.store.projectByKey('AA')) await projects(s, headers);
   const w = await fakeWorker(s, o.facts, undefined, o.onCmd);
   const { data } = await s.call('POST', '/plans', { topic: 'Shared sign-in', project_keys: ['AA', 'BB'] }, headers);
+  if (!data.id) throw new Error(JSON.stringify(data));
   const id = data.id as number;
   await w.started(id);
   s.ctx.store.updateSession(id, { status: 'idle', sdk_session_id: `sdk-${id}` });
@@ -132,7 +133,8 @@ export async function planWorld(s: Server, o: { facts?: WorkerFacts; headers?: R
   const branches = new Map<string, { commits: number; files: Map<string, string> }>();
   const prs: { number: number; repo: string; head: string; title: string; state: string; merged_at: string | null }[] = [];
   const ops: string[] = [];
-  const world = { trip: (_op: string): 'before' | 'after' | null => null };
+  /** `mergeable` null: GitHub still works it out, so nothing merges by itself */
+  const world = { trip: (_op: string): 'before' | 'after' | null => null, mergeable: true as boolean | null };
   const op = async <T>(name: string, fn: () => T | Promise<T>): Promise<T> => {
     ops.push(name);
     const at = world.trip(name);
@@ -153,7 +155,7 @@ export async function planWorld(s: Server, o: { facts?: WorkerFacts; headers?: R
     branches.set(key, { commits: b.commits + 1, files: next });
     return { sha: `sha${b.commits + 1}` };
   });
-  const gh = (pr: (typeof prs)[number]) => ({ data: { ...pr, html_url: `https://github.com/me/${pr.repo}/pull/${pr.number}`, mergeable: true, mergeable_state: 'clean', head: { ref: pr.head, sha: `head${pr.number}` } } });
+  const gh = (pr: (typeof prs)[number]) => ({ data: { ...pr, html_url: `https://github.com/me/${pr.repo}/pull/${pr.number}`, mergeable: world.mergeable, mergeable_state: world.mergeable === null ? 'unknown' : 'clean', head: { ref: pr.head, sha: `head${pr.number}` } } });
   const calls = fakeGithub(s.ctx, {
     pulls: {
       list: (a: { repo: string; head: string }) => op(`pulls.list ${a.repo}`, () => ({ data: prs.filter((p) => p.repo === a.repo && a.head === `me:${p.head}`).map((p) => gh(p).data) })),
@@ -162,6 +164,10 @@ export async function planWorld(s: Server, o: { facts?: WorkerFacts; headers?: R
         if (prs.some((p) => p.repo === a.repo && p.head === a.head && p.state === 'open')) throw new Error('A pull request already exists');
         prs.push({ number: 50 + prs.length, repo: a.repo, head: a.head, title: a.title, state: 'open', merged_at: null });
         return gh(prs.at(-1)!);
+      }),
+      merge: (a: { repo: string; pull_number: number }) => op(`pulls.merge ${a.repo}`, () => {
+        Object.assign(prs.find((p) => p.number === a.pull_number)!, { state: 'closed', merged_at: '2026-01-02T00:00:00Z' });
+        return { data: { merged: true } };
       }),
     },
     paginate: async () => [],
@@ -195,5 +201,17 @@ export async function planWorld(s: Server, o: { facts?: WorkerFacts; headers?: R
     return r;
   };
   const items = (key: string) => s.ctx.store.items(s.ctx.store.projectByKey(key)!.id);
-  return { ...p, world, branches, prs, ops, calls, plan, phases, proposal, propose, create: create_, items };
+  /** every review's state on GitHub reaches Dispatch, as the poll brings it */
+  const sync = async () => {
+    for (const d of plan().documents) await s.ctx.github.syncSession(s.ctx.store.session(d.session_id)!);
+    await settle();
+  };
+  /** the owner merges or closes a review on GitHub */
+  const onGitHub = async (what: 'merge' | 'close', repo: string) => {
+    Object.assign(prs.find((x) => x.repo === repo && x.state === 'open')!, { state: 'closed', merged_at: what === 'merge' ? '2026-01-02T00:00:00Z' : null });
+    await sync();
+  };
+  /** what waits for the current turn of the event loop has run */
+  const settle = () => new Promise((r) => setTimeout(r, 5));
+  return { ...p, sync, onGitHub, settle, world, branches, prs, ops, calls, plan, phases, proposal, propose, create: create_, items };
 }

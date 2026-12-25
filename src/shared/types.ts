@@ -1153,6 +1153,8 @@ export const orchestrationInput = z.object({
   model: z.enum(ORCHESTRATOR_MODELS).optional(),
   effort: z.enum(EFFORTS).optional(),
   options: runOptions.default(DEFAULT_RUN_OPTIONS),
+  /** the phase of a plan that it works on (DISP-317) */
+  phase_id: z.number().int().optional(),
 });
 
 /** Starts a planning session (kind 'plan', DISP-317) over these projects. */
@@ -1323,6 +1325,12 @@ export interface PlanPhase {
   orchestration_id: number | null;
   /** "Create and start": it starts by itself once the documents are merged */
   start_when_merged: boolean;
+  /** why it did not start by itself, though it was to */
+  start_note: string | null;
+  /** it became ready after another phase ended, and the owner has not said Later */
+  next_up: boolean;
+  /** its work ended: whether the goal is met, and that in words. The owner marks it done */
+  ended: { met: boolean; text: string } | null;
 }
 /** The plan of a planning session: the record that Dispatch keeps; the documents in the repos are its copy. */
 export interface Plan {
@@ -1338,7 +1346,11 @@ export interface Plan {
   proposal: PlanFinish | null;
   removal: PhaseRemoval | null;
   can_edit: boolean;
+  /** what the start of the ready phase says; `documents_behind`: the repos whose documents do not say what the plan says now */
+  start: { phase_id: number; goal: string; documents_behind: string[] } | null;
 }
+/** A phase in Needs you: it is ready, and the one before it ended. */
+export interface InboxPhase { plan_id: number; phase_id: number; plan_title: string; position: number; title: string; note: string | null; project_keys: string[] }
 /** A phase the agent asks the owner to drop, or to merge into another one. */
 export interface PhaseRemoval { id: number; phase_id: number; into_phase_id: number | null; reason: string }
 /** The batch that holds a project's documents, and their reviews. */

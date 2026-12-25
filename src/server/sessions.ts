@@ -385,7 +385,7 @@ export class Sessions {
    * A starter taken off AUTH_USERS (DISP-195): their sessions neither start nor resume, with or
    * without GitHub, so a queued or idle one does not run on as them later.
    */
-  private removedStarter(startedBy: string | null): IdentityRefusal | null {
+  removedStarter(startedBy: string | null): IdentityRefusal | null {
     return removedStarter(this.cfg.authUsers, startedBy);
   }
 
@@ -886,8 +886,8 @@ export class Sessions {
     const created = this.store.createSession({
       project_id: project.id, kind: 'work', title: `Plan documents: ${input.title}`, status: 'idle', force_plan: false, branch: null,
       initial_prompt: documentsPrompt(input.title), source_id: null, item_ids: [], claude_account: this.claudeAccountFor(project, null, undefined, workerId),
-      // base_check would start an agent only to bring the default branch in; these files are nobody else's
-      options: { ...DEFAULT_RUN_OPTIONS, worker_id: workerId, auto_merge: input.auto_merge, base_check: false },
+      // base_check would start an agent only to bring the default branch in; these files are nobody else's, and nothing of them is deployed
+      options: { ...DEFAULT_RUN_OPTIONS, worker_id: workerId, auto_merge: input.auto_merge, base_check: false, deploy: false },
       worker_id: workerId, started_by: startedBy,
     });
     const session = this.store.updateSession(created.id, { branch: branchName(project.key, created.id, input.title) });

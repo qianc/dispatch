@@ -7,7 +7,7 @@ import { intParam, notFound, type Ctx } from './ctx.ts';
 
 const seen = z.object({ version: z.number().int() });
 
-export function planRecordRoutes(app: FastifyInstance, { records, plans, finishes }: Ctx) {
+export function planRecordRoutes(app: FastifyInstance, { records, plans, finishes, phases }: Ctx) {
   const params = (req: FastifyRequest) => req.params as { id: string; phaseId: string };
   /** the plan of a write, by somebody who saw it as it is now */
   const mine = (req: FastifyRequest, planId = intParam(params(req).id)) => {
@@ -15,8 +15,7 @@ export function planRecordRoutes(app: FastifyInstance, { records, plans, finishe
     return planId;
   };
   /** a phase of the plan in the path: the plan is what says who may */
-  const phaseOf = (req: FastifyRequest) => {
-    const planId = mine(req);
+  const phaseOf = (req: FastifyRequest, planId = mine(req)) => {
     const phase = records.get(planId).phases.find((p) => p.id === intParam(params(req).phaseId));
     if (!phase) throw notFound('Phase');
     return phase;
@@ -54,6 +53,13 @@ export function planRecordRoutes(app: FastifyInstance, { records, plans, finishe
     const p = phaseOf(req);
     const { to, reason } = z.object({ to: z.enum(PHASE_STATUSES), reason: z.string().max(2000).optional() }).parse(req.body);
     records.setStatus(p.id, to, { reason });
+    return view(req, p.plan_id);
+  });
+
+  // no more word about it in Needs you, and it does not start by itself: nothing in the plan changes, so no version
+  app.post('/api/plan-records/:id/phases/:phaseId/later', async (req) => {
+    const p = phaseOf(req, intParam(params(req).id));
+    phases.putOff(p.id);
     return view(req, p.plan_id);
   });
 

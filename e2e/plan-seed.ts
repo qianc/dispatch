@@ -23,6 +23,8 @@ export async function planRepos(page: Page, projects: Record<string, string>): P
     mkdirSync(dir, { recursive: true });
     writeFileSync(`${dir}/README.md`, `# ${name}\n`);
     git(dir, 'init', '--quiet', '-b', 'main');
+    // main is checked out here, and Dispatch merges into it
+    git(dir, 'config', 'receive.denyCurrentBranch', 'updateInstead');
     git(dir, 'add', '.');
     git(dir, 'commit', '--quiet', '-m', 'init');
     expect((await page.request.post('/api/projects', { data: { key, name } })).ok()).toBe(true);
@@ -48,3 +50,23 @@ export async function say(page: Page, text: string) {
 /** Controls lower than a finger needs, in the page or in an open sheet. */
 export const tooSmall = (page: Page) => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('main :is(button, summary, a, label), [role=dialog] .overflow-y-auto :is(button, summary, a, label)')]
   .filter((b) => b.offsetHeight > 0 && b.offsetHeight < 44 && !b.closest('.md')).map((b) => `${b.offsetHeight} ${b.textContent || b.getAttribute('aria-label')}`));
+
+/** The plan that Claude wrote down in this session, with its proposal to finish it; the answer is its page. */
+export async function proposedPlan(page: Page, session: number): Promise<{ path: string; id: number }> {
+  await say(page, 'Please write the phases down');
+  await expect(page.getByText('(fake) The plan has three phases.')).toBeVisible();
+  const { id } = (await (await page.request.get(`/api/sessions/${session}`)).json()).plan;
+  await page.goto(`/plans/${id}`);
+  await page.getByRole('button', { name: 'Finish plan' }).click();
+  await page.getByRole('button', { name: 'See what it makes' }).click();
+  return { path: `/plans/${id}`, id };
+}
+
+/** Merge the plan's documents that are still to review, as their pages do. */
+export async function mergeDocuments(page: Page, planId: number) {
+  const plan = await (await page.request.get(`/api/plan-records/${planId}`)).json() as { documents: { prs: { id: number; state: string }[] }[] };
+  for (const pr of plan.documents.flatMap((d) => d.prs).filter((x) => x.state === 'open')) {
+    const r = await page.request.post(`/api/prs/${pr.id}/merge`, { data: { how: 'local', method: 'merge' } });
+    expect(await r.json(), await r.text()).toMatchObject({ ok: true });
+  }
+}

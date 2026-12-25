@@ -29,17 +29,6 @@ export const finishText = (f: PlanFinish) => {
   return `${count(n.documents, 'document')}, ${count(n.items, 'item')}`;
 };
 
-/** Where Finish is: nothing to show, a proposal to look at, being made, stopped halfway, or older than the plan. */
-export type FinishState = 'none' | 'ready' | 'running' | 'stopped' | 'old' | 'stopped_old';
-export function finishState(p: Pick<Plan, 'version' | 'proposal'>): FinishState {
-  const f = p.proposal;
-  if (!f) return 'none';
-  if (f.running) return 'running';
-  const begun = f.steps.some((x) => x.state === 'made' || x.state === 'failed');
-  if (f.plan_version !== p.version) return begun ? 'stopped_old' : 'old';
-  return begun ? 'stopped' : 'ready';
-}
-
 /** The summary of Finish: the documents, then every phase, each as a label, what it is, and what is made for it. */
 export function finishLines(p: Plan, f: PlanFinish): [string, string, string][] {
   const docs = f.documents.filter((d) => f.steps.some((x) => x.ref === `doc:${d.repo_id}`));

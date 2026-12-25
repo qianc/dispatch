@@ -4,7 +4,8 @@ import { Link } from 'react-router';
 import type { Plan, PlanFinish, PlanFinishStep } from '../../../src/shared/types.ts';
 import { mainDocument } from '../../../src/shared/planDocs.ts';
 import { usePlanAction } from '../planData.ts';
-import { finishCounts, finishLines, finishState, finishText } from '../planRecord.ts';
+import { finishState } from '../../../src/shared/planState.ts';
+import { finishCounts, finishLines, finishText } from '../planRecord.ts';
 import { Button, Card, Chip, ErrorText, ImportanceIcon, Md, Section, Sheet, cx } from './ui.tsx';
 
 const linkCls = 'text-accent inline-flex items-center min-h-8 max-lg:min-h-11';

@@ -4,7 +4,7 @@ import type { Plan, PlanPhase } from '../src/shared/types.ts';
 import { docPathProblem, docsFolder, mainDocument, partDocument, type DocPart } from '../src/shared/planDocs.ts';
 
 const phase = (position: number, title: string, extra: Partial<PlanPhase> = {}): PlanPhase => ({
-  id: 10 + position, plan_id: 1, position, title, goal: '', outline_md: '', done_when: '', status: 'outline', dropped_reason: null, notes: [], item_ids: [], items: [], orchestration_id: null, start_when_merged: false, ...extra,
+  id: 10 + position, plan_id: 1, position, title, goal: '', outline_md: '', done_when: '', status: 'outline', dropped_reason: null, notes: [], item_ids: [], items: [], orchestration_id: null, start_when_merged: false, start_note: null, next_up: false, ended: null, ...extra,
 });
 const plan = (phases: PlanPhase[]): Plan => ({
   id: 1, session_id: 5, title: 'Shared sign-in', summary_md: 'One account for all apps.', project_keys: ['APP', 'API'], main_repo_id: 1, state: 'draft', version: 1, phases, documents: [], removal: null, can_edit: true,

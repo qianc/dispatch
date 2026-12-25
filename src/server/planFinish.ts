@@ -39,6 +39,9 @@ const finishInput = z.object({
 /** What the agent gets when the owner presses Finish plan. */
 export const FINISH_ASK = 'I pressed "Finish plan". If something still has to be decided before the plan can be written down, ask me now. Else check that the title, the summary, the main repo and the phases are right, and call propose_finish: a document for the main repo and for each other repo that changes, and the items of the next phase, in full.';
 
+/** Told in a documents batch that Dispatch writes in again. */
+export const HALF = 'Dispatch changes these files: nothing of them is merged before they are whole.';
+
 const oneTitle = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
 const slug = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'page';
 const json = <T>(v: unknown) => JSON.parse(String(v)) as T;
@@ -58,7 +61,7 @@ export class PlanFinishes {
   /** what is being made now, by plan */
   private runs = new Map<number, Promise<void>>();
   /** "Create and start": what the last step does with the phase (app.ts) */
-  start: (phase: PlanPhase) => Promise<void> = async () => {};
+  start: (phase: PlanPhase, made: () => void) => Promise<void> = async (_, made) => made();
 
   constructor(deps: { store: Store; bus: Bus; sessions: Sessions; github: GitHub; hub: WorkerHub; workers: Workers; records: PlanRecords; plans: Plans; attachments: Attachments }) {
     this.store = deps.store;
@@ -216,6 +219,33 @@ export class PlanFinishes {
     return new Map(documents.map((d, i) => [d.repo_id, d.main ? mainDocument(plan, parts) : partDocument(plan, this.projectOf(d), parts[i], at)]));
   }
 
+  /** The repos whose documents do not say what the plan says now, or whose review was closed: the next Finish writes them. */
+  behind(plan: Plan): string[] {
+    const r = this.db.get<{ documents: string }>("SELECT documents FROM plan_finishes WHERE plan_id = ? AND state = 'done' ORDER BY id DESC LIMIT 1", plan.id);
+    const documents = r ? json<Doc[]>(r.documents).filter((d) => this.store.repo(d.repo_id)) : [];
+    const written = this.written(plan.id);
+    if (!documents.some((d) => d.main)) return [];
+    const texts = this.texts(plan, documents);
+    return documents.filter((d) => written.some((w) => w.repo_id === d.repo_id && (w.digest !== this.digest(d, texts.get(d.repo_id)!) || this.closed(w)))).map((d) => d.repo);
+  }
+
+  /** Where the plan's documents are read, the main one first: those that were merged. */
+  addresses(plan: Plan): string[] {
+    const main = (w: Written) => Number(w.repo_id === plan.main_repo_id);
+    return this.written(plan.id).filter((w) => w.digest && this.store.prs({ session_id: w.session_id ?? 0 }).some((x) => x.repo_id === w.repo_id && x.state === 'merged')).sort((a, b) => main(b) - main(a))
+      .map((w) => this.address(this.store.repo(w.repo_id)!, `${w.folder}/${DOC_FILE}`));
+  }
+
+  /** The repos (owner/name) whose documents were not written to the end the last time. */
+  halfWritten(planId: number): string[] {
+    return this.written(planId).filter((w) => !w.digest).map((w) => this.store.repo(w.repo_id)!).map((r) => `${r.github_owner}/${r.github_name}`);
+  }
+
+  /** The pages, by name and version, that are in the plan's documents, or in a proposal that is still open. */
+  pagesWritten(planId: number): { name: string; version: number }[] {
+    return [...this.written(planId).flatMap((w) => w.pages), ...(this.records.get(planId).proposal?.documents ?? []).flatMap((d) => d.pages)];
+  }
+
   private projectOf(d: Doc): Project {
     return this.store.project(this.store.repo(d.repo_id)!.project_id)!;
   }
@@ -268,7 +298,7 @@ export class PlanFinishes {
       throw e;
     }
     this.records.changed(plan.id);
-    const run = this.run(plan, id).catch((e) => console.error('finishing plan %s failed', plan.id, e)).finally(() => {
+    const run = this.run(plan, id, phase?.id).catch((e) => console.error('finishing plan %s failed', plan.id, e)).finally(() => {
       this.records.making.delete(plan.id);
       this.runs.delete(plan.id);
       this.records.changed(plan.id);
@@ -303,11 +333,12 @@ export class PlanFinishes {
     }
   }
 
-  private async run(plan: Plan, id: number) {
+  private async run(plan: Plan, id: number, phaseId?: number) {
     const now = () => this.records.get(plan.id).proposal!.steps;
     // the plan as it was when the owner pressed: all documents say the same
     const { documents, items } = plan.proposal!;
     const texts = this.texts(plan, documents);
+    const done = () => this.db.run("UPDATE plan_finishes SET state = 'done' WHERE id = ?", id);
     const failed = (ref: string, e: unknown) => {
       this.step(id, ref, { state: 'failed', error: (e as Error).message.slice(0, 1000) });
       this.records.changed(plan.id);
@@ -327,13 +358,15 @@ export class PlanFinishes {
     this.records.finished(plan.id);
     if (now().some((x) => x.kind === 'start' && x.state === 'waiting')) {
       try {
-        await this.start(this.target(this.records.get(plan.id))!);
-        this.step(id, 'start', { state: 'made' });
+        // kept with the start itself: what is started is never started again
+        await this.start(this.records.phase(phaseId!), () => {
+          this.step(id, 'start', { state: 'made' });
+          done();
+        });
       } catch (e) {
         return failed('start', e);
       }
-    }
-    this.db.run("UPDATE plan_finishes SET state = 'done' WHERE id = ?", id);
+    } else done();
     const steps = this.db.all<{ kind: string }>("SELECT kind FROM plan_finish_steps WHERE finish_id = ? AND state = 'made'", id);
     const n = (kind: string, one: string) => {
       const c = steps.filter((x) => x.kind === kind).length;
@@ -356,6 +389,8 @@ export class PlanFinishes {
       this.db.run('INSERT INTO plan_documents (plan_id, project_id, session_id) VALUES (?, ?, ?)', plan.id, project.id, made.id);
       return made;
     });
+    // a phase may wait for its merge: not in the middle of this
+    if (batch.options.auto_merge !== 'off') this.sessions.setOptions(batch.id, { auto_merge: 'off' }, HALF);
     this.records.changed(plan.id);
 
     const files: { path: string; data: Buffer }[] = [{ path: DOC_FILE, data: Buffer.from(texts.get(d.repo_id)!) }];

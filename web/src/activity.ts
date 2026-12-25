@@ -2,7 +2,7 @@ import { LIMIT_WAIT_LABEL, asksOrchestrator, limitWaitText, waitsOnOwner } from 
 import type { Orchestration } from '../../src/shared/types.ts';
 import type { Attention, Inbox, Session } from './api.ts';
 
-interface NeedsEntry { id: number; key: string | null; title: string; tone: 'wait' | 'bad' | 'ok'; /** a failed session: why (DISP-81) */ reason?: string }
+interface NeedsEntry { id: number; /** the page it is on */ to: string; key: string | null; title: string; tone: 'wait' | 'bad' | 'ok'; /** a failed session: why (DISP-81) */ reason?: string }
 interface RunningEntry { session: Session }
 /** `reason`: what it waits for, in a word or two; `text`: the longer why (DISP-312) */
 interface WaitingEntry { session: Session; reason: string; text: string }
@@ -18,9 +18,11 @@ export function liveGroups(live: Session[], inbox?: Inbox, orchestrations: Pick<
   const sessions = new Map((inbox?.sessions ?? []).map((s) => [s.id, s]));
   const idle = inbox?.idle ?? [];
   const needs: NeedsEntry[] = [
-    ...(inbox?.inputs ?? []).map((i) => ({ id: i.session_id, key: sessions.get(i.session_id)?.project_key ?? null, title: sessions.get(i.session_id)?.title ?? 'Question', tone: 'wait' as const })),
-    ...idle.filter((s) => waitsOnOwner(s.attention)).map((s) => ({ id: s.id, key: s.project_key, title: s.title, tone: s.attention.kind === 'merge_blocked' || s.attention.kind === 'login' || s.attention.kind === 'step_failed' ? 'bad' as const : s.attention.kind === 'merged' || (s.attention.kind === 'finished' && s.attention.met) ? 'ok' as const : 'wait' as const })),
-    ...(inbox?.failed ?? []).map((s) => ({ id: s.id, key: s.project_key, title: s.title, tone: 'bad' as const, reason: s.reason })),
+    ...(inbox?.inputs ?? []).map((i) => ({ id: i.session_id, to: `/s/${i.session_id}`, key: sessions.get(i.session_id)?.project_key ?? null, title: sessions.get(i.session_id)?.title ?? 'Question', tone: 'wait' as const })),
+    ...idle.filter((s) => waitsOnOwner(s.attention)).map((s) => ({ id: s.id, to: `/s/${s.id}`, key: s.project_key, title: s.title, tone: s.attention.kind === 'merge_blocked' || s.attention.kind === 'login' || s.attention.kind === 'step_failed' ? 'bad' as const : s.attention.kind === 'merged' || (s.attention.kind === 'finished' && s.attention.met) ? 'ok' as const : 'wait' as const })),
+    ...(inbox?.failed ?? []).map((s) => ({ id: s.id, to: `/s/${s.id}`, key: s.project_key, title: s.title, tone: 'bad' as const, reason: s.reason })),
+    // the next phase of a plan (DISP-317)
+    ...(inbox?.phases ?? []).map((p) => ({ id: p.phase_id, to: `/plans/${p.plan_id}`, key: null, title: `${p.plan_title}: phase ${p.position}`, tone: 'wait' as const })),
   ];
   const orch = new Map(orchestrations.map((o) => [o.session_id, o]));
   const inInbox = new Set(idle.map((s) => s.id));
@@ -40,7 +42,7 @@ export function liveGroups(live: Session[], inbox?: Inbox, orchestrations: Pick<
 
 /** How many things wait on you (the Inbox tab's badge). */
 export function waitingCount(inbox?: Inbox): number {
-  return (inbox?.inputs.length ?? 0) + (inbox?.idle.filter((s) => waitsOnOwner(s.attention)).length ?? 0) + (inbox?.failed?.length ?? 0);
+  return (inbox?.inputs.length ?? 0) + (inbox?.idle.filter((s) => waitsOnOwner(s.attention)).length ?? 0) + (inbox?.failed?.length ?? 0) + (inbox?.phases?.length ?? 0);
 }
 
 /**
