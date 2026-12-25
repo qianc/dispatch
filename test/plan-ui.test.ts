@@ -14,6 +14,7 @@ vi.mock('../web/src/wide.ts', () => ({ useWide: () => layout.wide, useVeryWide: 
 let ui: typeof import('../web/src/components/planSession.tsx');
 let PageViewer: typeof import('../web/src/pages/PageViewer.tsx').PageViewer;
 let SessionView: typeof import('../web/src/pages/Session.tsx').SessionView;
+let FailedActions: typeof import('../web/src/components/failedActions.tsx').FailedActions;
 let Activity: typeof import('../web/src/pages/Activity.tsx').Activity;
 beforeEach(async () => {
   layout.wide = false;
@@ -22,6 +23,7 @@ beforeEach(async () => {
   ui = await import('../web/src/components/planSession.tsx');
   ({ PageViewer } = await import('../web/src/pages/PageViewer.tsx'));
   ({ SessionView } = await import('../web/src/pages/Session.tsx'));
+  ({ FailedActions } = await import('../web/src/components/failedActions.tsx'));
   ({ Activity } = await import('../web/src/pages/Activity.tsx'));
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -139,6 +141,23 @@ describe('the pages of a session', () => {
     const button = sessionPage().match(/<button[^>]*>[^<]*Mark as complete/)?.[0] ?? '';
     expect(button).toContain('Mark as complete');
     expect(button).not.toContain('bg-accent-strong');
+  });
+
+  it('that failed names the way that works: write to it. The server refuses a retry and a discussion', () => {
+    const failure = { reason: 'The worker went away.', retried_as: null, discussion: null };
+    const page = (kind: Session['kind']) => {
+      const qc = seeded();
+      qc.setQueryData(['session', 7], { ...qc.getQueryData<SessionDetail>(['session', 7])!, session: session({ kind, status: 'failed' }), attention: { kind: 'failed', text: '' }, failure });
+      return textOf(renderPage(createElement(SessionView), { qc, path: '/s/7', route: '/s/:id' }));
+    };
+    expect(page('plan')).toMatch(/Mark as ignored.*write to the session/);
+    expect(page('plan')).not.toMatch(/What would fix the issue|please retry/);
+    expect(page('work')).toMatch(/What would fix the issue.*please retry/);
+    expect(page('work')).not.toMatch(/write to the session/);
+    const inbox = (kind: Session['kind']) => renderPage(createElement(FailedActions, { s: session({ kind, status: 'failed' }) }));
+    expect(textOf(inbox('plan'))).toMatch(/write to the session/);
+    expect(inbox('plan')).toContain('href="/s/7"');
+    expect(textOf(inbox('plan'))).not.toMatch(/What would fix the issue|please retry/);
   });
 
   it('are a tab of the session on the phone, and in its side panel on a wide screen', () => {
