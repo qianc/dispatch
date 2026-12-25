@@ -1,4 +1,5 @@
 // Worker: connects to its servers (WORKER_CONFIG, or one from the env), runs Claude sessions and git commands.
+import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { loadWorkerConfig } from './config.ts';
 import { migrateLegacyLayout } from './layout.ts';
@@ -8,7 +9,7 @@ import { ServerLink, Slots } from './serverLink.ts';
 import { setAgentPath } from './toolPath.ts';
 import { Logins } from './login.ts';
 import { makeTitle } from './title.ts';
-import { claudeAccounts, claudeConfigDir, claudeEnv, githubAccounts, githubEnv, pick, pickGithub, sessionAgentEnv, type ClaudeAccountInfo } from '../shared/accounts.ts';
+import { claudeAccounts, claudeConfigDir, claudeEnv, githubAccounts, githubEnv, pick, pickGithub, planEnv, sessionAgentEnv, type ClaudeAccountInfo } from '../shared/accounts.ts';
 import { Secrets } from './secrets.ts';
 import { APP_DIR, runningVersion } from '../update/version.ts';
 import { onReleaseBranch } from '../update/apply.ts';
@@ -20,6 +21,8 @@ const env = process.env;
 const addedToPath = setAgentPath(env);
 if (addedToPath.length) console.log(`PATH for agents: added ${addedToPath.join(', ')}`);
 const FAKE = env.RUNNER === 'fake';
+/** gh's config folder for planning sessions: empty, so gh is signed in nowhere (DISP-317) */
+const noGh = resolve(env.WORKSPACES_DIR ?? './data/workspaces', 'no-gh');
 const opts: RunnerOptions = {
   pluginDirs: (env.AGENT_PLUGIN_DIRS ?? '').split(':').filter(Boolean),
   // plugins a batch turns on with a checkbox (DISP-222)
@@ -31,7 +34,10 @@ const opts: RunnerOptions = {
   sessionEnv: (spec) => {
     const base = claudeEnv(spec.claude_account ? pick(clAccounts, spec.claude_account) : undefined, process.env, (name) => join(configRoot, name));
     // no session keeps the env accounts' token variables; its own token replaces GH_TOKEN and co.
-    return sessionAgentEnv(base, spec, ghAccounts);
+    const own = sessionAgentEnv(base, spec, ghAccounts);
+    if (spec.kind !== 'plan') return own;
+    mkdirSync(noGh, { recursive: true });
+    return planEnv(own, noGh);
   },
   accountLabel: (name) => (name ? pick(clAccounts, name) : undefined)?.label ?? name ?? 'default',
   // how to sign in again, and noted for the login check (DISP-60)

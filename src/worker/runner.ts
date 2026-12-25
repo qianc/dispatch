@@ -5,7 +5,7 @@ import type { StartSpec, WorkerToServer } from '../shared/protocol.ts';
 import type { CrossProjectRequest, InputAnswer, PendingInputPayload, Question, SessionEventBody } from '../shared/types.ts';
 import { dispatchMcp, listFolder, type Rpc } from './mcp.ts';
 import { imageMarkers } from '../shared/chatImages.ts';
-import { assistantPrompt, discussPrompt, orchestratorPrompt, plannerPrompt, releasePrompt, workPrompt } from './prompts.ts';
+import { assistantPrompt, discussPrompt, orchestratorPrompt, plannerPrompt, planPrompt, releasePrompt, workPrompt } from './prompts.ts';
 import { loginNotice } from './login.ts';
 import type { LoginHelp } from '../shared/accounts.ts';
 import { existsSync, globSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
@@ -407,8 +407,8 @@ export class ClaudeRunner implements AgentRunner {
   private idleSent = false;
   /** Live background tasks (shell, subagents) that are real work; the turn can end while they run. */
   private bgTasks = 0;
-  /** Every live background task is a shell, named here; empty when any is not (a subagent works). */
-  private bgShells: string[] = [];
+  /** Every live background task is a shell, listed here; empty when any is not (a subagent works). */
+  private bgShells: { id: string; name: string }[] = [];
   private shellTimer: NodeJS.Timeout | null = null;
   /** A ScheduleWakeup the agent set: keep the process alive until then. */
   private wakeAt = 0;
@@ -441,6 +441,7 @@ export class ClaudeRunner implements AgentRunner {
     const chat = assistant || discuss;
     const orchestrator = this.spec.kind === 'orchestrator';
     const append = orchestrator ? orchestratorPrompt(this.spec, this.deps.context ?? [])
+      : this.spec.kind === 'plan' ? planPrompt(this.spec, this.deps.context ?? [])
       : assistant ? assistantPrompt(this.opts.assistantReadDirs)
       : discuss ? discussPrompt(this.spec, this.deps.context ?? [])
       : planner ? plannerPrompt(this.spec, this.deps.context ?? [])
@@ -677,8 +678,9 @@ export class ClaudeRunner implements AgentRunner {
       const before = this.bgTasks;
       const live = m.tasks.filter((t) => !t.ambient);
       this.bgTasks = live.length;
-      this.bgShells = live.every((t) => t.task_type === 'local_bash') ? live.map((t) => t.description) : [];
-      if (this.betweenTurns && before > 0 && this.bgTasks === 0) {
+      this.bgShells = live.every((t) => t.task_type === 'local_bash') ? live.map((t) => ({ id: t.task_id, name: t.description })) : [];
+      // a planning session's are gone because its turn ended: Claude starts no turn on that
+      if (this.betweenTurns && before > 0 && this.bgTasks === 0 && !(this.spec.kind === 'plan' && this.idleSent)) {
         // tasks done; Claude normally starts a new turn on their notification. If it does not, it is idle.
         this.clearShellIdle();
         if (this.bgIdleTimer) clearTimeout(this.bgIdleTimer);
@@ -769,6 +771,12 @@ export class ClaudeRunner implements AgentRunner {
       // a message sent during this turn is not answered yet: its turn runs next, so this is no idle,
       // and an idle now would name that message's turn as ended (DISP-234)
       if ((m.queued_turn_count ?? 0) > 0 || this.input.unread > 0) return;
+      if (this.spec.kind === 'plan' && this.bgShells.length) {
+        // the servers it started to look at a screen: its turn is over, so they stop (DISP-317)
+        for (const s of this.bgShells) void this.q?.stopTask(s.id).catch((e) => console.warn('session %s: could not stop %s: %s', this.sessionId, s.name, (e as Error).message));
+        void this.endTurn(true);
+        return;
+      }
       if (this.bgTasks > 0) {
         // the turn ended but work goes on in the background: not the owner's turn yet, and never idle-close
         this.event({ kind: 'system', text: `Waiting for ${this.bgTasks} background task${this.bgTasks === 1 ? '' : 's'} to finish.` });
@@ -791,7 +799,7 @@ export class ClaudeRunner implements AgentRunner {
       this.shellTimer = null;
       if (this.closed || !this.betweenTurns || this.idleSent || !this.bgShells.length || this.bgTasks !== this.bgShells.length) return;
       const n = this.bgShells.length;
-      this.event({ kind: 'system', text: `The turn counts as done: only ${n === 1 ? 'a background command runs' : `${n} background commands run`} (${this.bgShells.join(', ')}). ${n === 1 ? 'It keeps' : 'They keep'} running until the session closes.` });
+      this.event({ kind: 'system', text: `The turn counts as done: only ${n === 1 ? 'a background command runs' : `${n} background commands run`} (${this.bgShells.map((s) => s.name).join(', ')}). ${n === 1 ? 'It keeps' : 'They keep'} running until the session closes.` });
       void this.endTurn(true);
     }, SHELL_IDLE_MS);
   }

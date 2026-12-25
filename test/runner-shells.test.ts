@@ -5,6 +5,7 @@ import { DEFAULT_RUN_OPTIONS } from '../src/shared/types.ts';
 
 /** the background tasks Claude reports after each turn's tool calls */
 let tasks: { task_id: string; task_type: string; description: string }[] = [];
+let stopped: string[] = [];
 vi.mock('@anthropic-ai/claude-agent-sdk', async (real) => ({
   ...(await real<object>()),
   query: ({ prompt }: { prompt: AsyncIterable<unknown> }) => {
@@ -15,7 +16,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', async (real) => ({
         yield { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0, num_turns: 1, duration_ms: 1 };
       }
     }
-    return Object.assign(run(), { interrupt: async () => undefined, close: () => undefined, setPermissionMode: async () => undefined });
+    return Object.assign(run(), { interrupt: async () => undefined, close: () => undefined, setPermissionMode: async () => undefined, stopTask: async (id: string) => void stopped.push(id) });
   },
 }));
 
@@ -31,9 +32,10 @@ const opts = { pluginDirs: [], settingSources: [], idleCloseMs: 60_000, assistan
 describe('ClaudeRunner with background tasks left after its turn', () => {
   let sent: WorkerToServer[];
   const statuses = () => sent.flatMap((m) => (m.t === 'status' ? [m.status] : []));
-  const start = () => {
+  const start = (kind: StartSpec['kind'] = 'work') => {
     sent = [];
-    const runner = new ClaudeRunner(spec, { emit: (m) => sent.push(m), rpc: async () => undefined, cwd: '/tmp', onClosed: () => undefined }, opts);
+    stopped = [];
+    const runner = new ClaudeRunner({ ...spec, kind }, { emit: (m) => sent.push(m), rpc: async () => undefined, cwd: '/tmp', onClosed: () => undefined }, opts);
     runner.start('run it');
     return runner;
   };
@@ -53,6 +55,32 @@ describe('ClaudeRunner with background tasks left after its turn', () => {
     expect(statuses().at(-1)).toBe('idle');
     expect(sent).toContainEqual(expect.objectContaining({ t: 'event', body: expect.objectContaining({ kind: 'system', text: expect.stringMatching(/turn counts as done: only a background command runs \(npm run dev\)/) }) }));
     expect(runner.activity()).toBeNull();
+    expect(stopped).toEqual([]);
+    runner.close();
+  });
+
+  it('a planning session: the shells are stopped, and the turn is done at once (DISP-317)', async () => {
+    tasks = [{ task_id: 'b1', task_type: 'local_bash', description: 'npm run dev' }, { task_id: 'b2', task_type: 'local_bash', description: 'fake api' }];
+    const runner = start('plan');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(stopped).toEqual(['b1', 'b2']);
+    expect(statuses().at(-1)).toBe('idle');
+    // the owner's next message starts a turn: its checkouts are refreshed first
+    expect(runner.activity()).toBeNull();
+    // Claude reports that they are gone: still nothing the owner waits for
+    (runner as unknown as { handle: (m: unknown) => void }).handle({ type: 'system', subtype: 'background_tasks_changed', tasks: [] });
+    expect(runner.activity()).toBeNull();
+    expect(statuses().filter((x) => x === 'idle')).toHaveLength(1);
+    runner.close();
+  });
+
+  it('a planning session with a subagent at work waits for it', async () => {
+    tasks = [{ task_id: 'b1', task_type: 'local_bash', description: 'npm run dev' }, { task_id: 'a1', task_type: 'local_agent', description: 'draw' }];
+    const runner = start('plan');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(stopped).toEqual([]);
+    expect(statuses()).not.toContain('idle');
+    expect(runner.activity()).toBe('has background tasks running');
     runner.close();
   });
 

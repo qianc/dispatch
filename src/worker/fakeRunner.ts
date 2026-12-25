@@ -106,6 +106,7 @@ export class FakeRunner implements AgentRunner {
     if (imageMarkers(text).length) return this.pastedImagesTurn(text);
     if (this.spec.kind === 'planner') return this.plannerTurn();
     if (this.spec.kind === 'orchestrator') return this.orchestratorTurn(text);
+    if (this.spec.kind === 'plan') return this.planTurn(text);
     if (this.spec.kind === 'release' && this.turn === 1) return this.releaseTurn();
     if (this.spec.kind === 'assistant') return this.assistantTurn(text);
     if (this.spec.kind === 'discuss' && /which folders/i.test(text)) {
@@ -250,6 +251,12 @@ export class FakeRunner implements AgentRunner {
     } else {
       this.say(`(fake) You said: ${text.split('\n')[0]}`);
     }
+    this.finishTurn();
+  }
+
+  /** A planning session: it says back what it got. */
+  private async planTurn(text: string) {
+    this.say(this.turn === 1 ? '(fake) What should it look like?' : `(fake) You said: ${text.split('\n')[0]}`);
     this.finishTurn();
   }
 
