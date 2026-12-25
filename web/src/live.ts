@@ -187,6 +187,8 @@ export function apply(qc: QueryClient, e: LiveEvent) {
       shapes.set(e.session.id, shape);
       if (same) return patchSessionLists(qc, e.session);
       qc.invalidateQueries({ queryKey: ['sessions'] });
+      qc.invalidateQueries({ queryKey: ['manual-tests'] });
+      qc.invalidateQueries({ queryKey: ['session-tests', e.session.id] });
       qc.invalidateQueries({ queryKey: ['inbox'] });
       qc.invalidateQueries({ queryKey: ['projects'] });
       // a session that starts, waits for its limit or ends changes which card items are gone (DISP-246)
@@ -237,15 +239,25 @@ export function apply(qc: QueryClient, e: LiveEvent) {
       qc.setQueryData<SessionDetail>(['session', e.orchestration.session_id], (d) => (d ? { ...d, orchestration: e.orchestration } : d));
       // the orchestrator's attention comes from its orchestration (DISP-159)
       qc.invalidateQueries({ queryKey: ['session', e.orchestration.session_id] });
+      qc.invalidateQueries({ queryKey: ['session-tests', e.orchestration.session_id] });
       qc.invalidateQueries({ queryKey: ['orchestrations'] });
       qc.invalidateQueries({ queryKey: ['inbox'] });
       return;
     case 'pr':
-      if (e.pr.session_id !== null) qc.invalidateQueries({ queryKey: ['session', e.pr.session_id] });
+      if (e.pr.session_id !== null) {
+        qc.invalidateQueries({ queryKey: ['session', e.pr.session_id] });
+        // an open pull request keeps it from moving to Finalize (DISP-314)
+        qc.invalidateQueries({ queryKey: ['session-tests', e.pr.session_id] });
+      }
       // its open page shows the diff it approves and merges: read it again when the branch moved on
       if (prPageStale(qc.getQueryData<PrDetail>(['pr', e.pr.id])?.pr, e.pr)) qc.invalidateQueries({ queryKey: ['pr', e.pr.id] });
       qc.invalidateQueries({ queryKey: ['inbox'] });
       qc.invalidateQueries({ queryKey: ['project-prs'] });
+      return;
+    case 'manual_tests':
+      qc.invalidateQueries({ queryKey: ['manual-tests'] });
+      qc.invalidateQueries({ queryKey: ['session-tests', e.session_id] });
+      qc.invalidateQueries({ queryKey: ['inbox'] });
       return;
     case 'update':
       qc.invalidateQueries({ queryKey: ['update'] });

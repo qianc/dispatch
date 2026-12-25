@@ -88,9 +88,10 @@ export const nextStepsOnPage = (s: { kind: string }, a: Attention) =>
 
 /**
  * What an idle session needs, with buttons. Ready-made replies are sent and open the session so
- * you see the answer; "Mark as complete" closes it in place.
+ * you see the answer; "Mark as complete" closes it in place, and so does "Move to Finalize", which
+ * is there when it has manual tests left to do (DISP-314).
  */
-export function NextSteps({ sessionId, projectKey, attention, compact }: { sessionId: number; projectKey?: string | null; attention: Attention; compact?: boolean }) {
+export function NextSteps({ sessionId, projectKey, attention, compact, openTests = 0, canMove = false }: { sessionId: number; projectKey?: string | null; attention: Attention; compact?: boolean; openTests?: number; canMove?: boolean }) {
   const nav = useNavigate();
   const qc = useQueryClient();
   const send = useMutation({
@@ -108,7 +109,13 @@ export function NextSteps({ sessionId, projectKey, attention, compact }: { sessi
       qc.invalidateQueries({ queryKey: ['sessions'] });
     },
   });
-  const busy = send.isPending || complete.isPending;
+  const move = useMutation({
+    mutationFn: () => api.post(`/sessions/${sessionId}/finalize`),
+    onSuccess: () => {
+      for (const queryKey of [['inbox'], ['session', sessionId], ['sessions'], ['manual-tests'], ['session-tests', sessionId]]) qc.invalidateQueries({ queryKey });
+    },
+  });
+  const busy = send.isPending || complete.isPending || move.isPending;
   const asks = asksFor(attention);
   // a signed-out account: Retry comes first, so the owner does not close the work by mistake (DISP-60)
   if (attention.kind === 'login') {
@@ -125,6 +132,7 @@ export function NextSteps({ sessionId, projectKey, attention, compact }: { sessi
       {(attention.kind === 'merged' || attention.kind === 'turn' || attention.kind === 'finished') && (
         <Button small variant="primary" disabled={busy} onClick={() => complete.mutate()}>✓ Mark as complete</Button>
       )}
+      {canMove && openTests > 0 && <Button small disabled={busy} onClick={() => move.mutate()}>Move to Finalize</Button>}
       {(attention.kind === 'review' || attention.kind === 'merge_blocked' || attention.kind === 'checking' || attention.kind === 'merging') && (
         <Link to={`/pr/${attention.pr_id}`} className="inline-flex items-center h-8 px-2.5 rounded-lg text-[13px] font-medium bg-raised border border-line active:bg-line">
           {attention.kind === 'review' ? 'Review & merge' : 'See the change'}
@@ -143,7 +151,7 @@ export function NextSteps({ sessionId, projectKey, attention, compact }: { sessi
       {asks.map((a) => (
         <Button key={a.label} small disabled={busy} onClick={() => send.mutate(a.text)}>{a.label}</Button>
       ))}
-      <ErrorText error={send.error ?? complete.error} />
+      <ErrorText error={send.error ?? complete.error ?? move.error} />
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import type {
-  Attention, FailedSession, GithubAccess, GithubAccessAccount, GithubPermission, InputAnswer, ItemImage, Item, Orchestration, PendingInput, Project, PullRequest, ReleaseChannel, Repo, Schedule, Session, SessionEvent, Source,
+  Attention, FailedSession, GithubAccess, GithubAccessAccount, GithubPermission, InputAnswer, ItemImage, Item, ManualTest, Orchestration, PendingInput, Project, PullRequest, ReleaseChannel, Repo, Schedule, Session, SessionEvent, Source,
 } from '../../src/shared/types.ts';
 import type { SessionAccess } from './access.ts';
 import type { ClaudeAccountInfo } from '../../src/shared/accounts.ts';
@@ -112,6 +112,15 @@ export interface SessionDetail {
   part_of?: PartOf | null;
 }
 
+/** A session's manual tests (DISP-314), for who may drive it. */
+export interface SessionManualTests {
+  tests: ManualTest[];
+  /** it may move to Finalize once it has an open test */
+  can_move: boolean;
+  /** where a bug can go */
+  project_keys: string[];
+}
+
 export interface PartOf { orchestrator_id: number; title: string; step_position: number | null; step_count: number }
 
 export interface SessionFailure { reason: string; retried_as: number | null; discussion: number | null }
@@ -126,7 +135,8 @@ export interface AssistantChat {
 export interface Inbox {
   inputs: PendingInput[];
   /** card_text: the last message to show on the card; null when the pull requests moved on after it (DISP-106) */
-  idle: (Session & { attention: Attention; card_text?: string | null })[];
+  /** open_tests, can_move: for Move to Finalize (DISP-314; missing from older servers) */
+  idle: (Session & { attention: Attention; card_text?: string | null; open_tests?: number; can_move?: boolean })[];
   /** failed sessions not yet ignored or retried, with a short reason (DISP-81; missing from older servers) */
   failed?: FailedSession[];
   prs: PullRequest[];
