@@ -88,7 +88,8 @@ export class Janitor {
    */
   async tidy(s: Session, opts: { deleteMerged: boolean; force: boolean }): Promise<TidyResult[]> {
     const repos = this.reposOf(s);
-    if (!repos.length || !this.hub.isConnected(s.worker_id)) return [];
+    // a planning session has a folder of its own to clear, also without repos (DISP-317)
+    if ((!repos.length && s.kind !== 'plan') || !this.hub.isConnected(s.worker_id)) return [];
     const merged = this.mergedOf(s);
     const results = await this.hub.cmd<TidyResult[]>(s.worker_id, { c: 'tidy', session_id: s.id, repos, branch: s.branch, ...merged, delete_merged: opts.deleteMerged, force: opts.force }, 120_000);
     if (opts.deleteMerged && s.branch) {

@@ -203,6 +203,22 @@ describe('starting a planning session', () => {
     await w.close();
   });
 
+  it('is tidied when it ends, also when its projects have no repos: its own folder goes', async () => {
+    const w = await fakeWorker(s);
+    await s.call('POST', '/projects', { key: 'DD', name: 'No repos' });
+    const { data: session } = await plan({ project_keys: ['DD'] });
+    await w.started(session.id);
+    const tidied: { session_id: number }[] = [];
+    s.ctx.hub.cmd = (async (_w: number, cmd: { c: string }) => {
+      if (cmd.c === 'tidy') tidied.push(cmd as never);
+      return [];
+    }) as never;
+    s.ctx.janitor.closeDelayMs = 0;
+    s.ctx.sessions.finish(session.id, 'completed');
+    await expect.poll(() => tidied).toEqual([expect.objectContaining({ session_id: session.id, repos: [], force: true })]);
+    await w.close();
+  });
+
   it('goes on in the same session when it failed: no retry in a new one', async () => {
     const w = await fakeWorker(s);
     const { data: session } = await plan();
