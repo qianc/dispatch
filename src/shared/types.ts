@@ -1285,6 +1285,10 @@ export interface PlanChange {
   created_at: string;
 }
 
+/** A page of a planning session (DISP-317): an HTML file or an image, with every version, newest first. */
+export interface PlanPage { id: number; session_id: number; name: string; kind: 'html' | 'image'; versions: PageVersion[] }
+export interface PageVersion { id: number; page_id: number; version: number; note: string; size: number; created_at: string }
+
 export type LiveEvent =
   | { t: 'hello' }
   | { t: 'session'; session: Session }
@@ -1307,6 +1311,8 @@ export type LiveEvent =
   | { t: 'orchestration'; orchestration: Orchestration }
   /** a session's manual tests changed (DISP-314); the id only: this goes to everyone, the tests are its driver's */
   | { t: 'manual_tests'; session_id: number }
+  /** a planning session's pages, or the comments on them, changed (DISP-317); only the id, as drafts are the starter's */
+  | { t: 'pages'; session_id: number }
   /** Dispatch's own updates changed (DISP-112): the Updates section reads again */
   | { t: 'update' };
 

@@ -9,6 +9,8 @@ import { Secrets } from '../src/worker/secrets.ts';
 import { ServerLink, Slots } from '../src/worker/serverLink.ts';
 import type { Workspaces } from '../src/worker/workspace.ts';
 import { startServer, waitFor } from './helpers.ts';
+import { projects } from './orchestrator-helpers.ts';
+import { planTools } from '../src/worker/mcp.ts';
 
 export type Server = Awaited<ReturnType<typeof startServer>>;
 
@@ -86,3 +88,29 @@ export const planSpec = (repos: Repo[], extra: Partial<StartSpec> = {}): StartSp
   plan: { projects: [{ key: 'AA', name: 'Alpha', description: '', repos: repos.map((r) => ({ dir: r.dir ?? r.github_name, setup_command: r.setup_command })) }] },
   ...extra,
 });
+
+/** A planning session over AA and BB on this server, with its tools and a folder of its own. */
+export async function planned(s: Server, headers: Record<string, string> = {}) {
+  if (!s.ctx.store.projectByKey('AA')) await projects(s, headers);
+  const w = await fakeWorker(s);
+  const { data } = await s.call('POST', '/plans', { topic: 'Shared sign-in', project_keys: ['AA', 'BB'] }, headers);
+  const id = data.id as number;
+  await w.started(id);
+  s.ctx.store.updateSession(id, { status: 'idle', sdk_session_id: `sdk-${id}` });
+  const dir = mkdtempSync(join(tmpdir(), 'dsp-plan-dir-'));
+  const rpc = (method: string, p: unknown = {}) => s.ctx.sessions.rpc(id, method, p);
+  return {
+    id, dir, w, rpc,
+    file: (name: string, data: string | Buffer) => writeFileSync(join(dir, name), data),
+    /** a tool call as the agent makes it: its text, and whether it failed */
+    use: (name: string, p: unknown = {}) => useTool(planTools(rpc as never, dir), name, p),
+    /** publish through the server only, without the worker's check in a browser */
+    publish: (name: string, data: string | Buffer, extra: Record<string, unknown> = {}) =>
+      rpc('publish_page', { name, data: Buffer.from(data).toString('base64'), ...extra }) as Promise<{ page: string; version: number; id: number }>,
+  };
+}
+
+export async function useTool(tools: { name: string; handler: (p: never, extra: unknown) => Promise<unknown> }[], name: string, p: unknown = {}) {
+  const r = (await tools.find((t) => t.name === name)!.handler(p as never, {})) as { isError?: boolean; content: { type: string; text?: string; data?: string; mimeType?: string }[] };
+  return { failed: !!r.isError, text: r.content.map((c) => c.text ?? '').join('\n'), content: r.content };
+}

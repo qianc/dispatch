@@ -66,6 +66,8 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'GET /api/assistant': 'read',
   'GET /api/manual-tests': 'read',
   'GET /api/sessions/:id/manual-tests': 'read',
+  'GET /api/sessions/:id/pages': 'read',
+  'GET /api/page-versions/:id/content': 'read',
 
   'POST /api/projects/:key/items': 'tracker',
   'PATCH /api/items/:id': 'tracker',

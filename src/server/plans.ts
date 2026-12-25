@@ -3,7 +3,10 @@
 // reads their items, and changes nothing in them.
 import type { z } from 'zod';
 import type { StartSpec } from '../shared/protocol.ts';
-import type { Project, Repo, Session, planSessionInput } from '../shared/types.ts';
+import { pageKind, pageProblem } from '../shared/pages.ts';
+import type { PlanPage, Project, Repo, Session, planSessionInput } from '../shared/types.ts';
+import type { Attachments } from './attachments.ts';
+import type { Bus } from './bus.ts';
 import type { Orchestrator } from './orchestrator.ts';
 import { orchestratorCheckouts, withFolders } from './repos.ts';
 import { SessionError, type Sessions } from './sessions.ts';
@@ -12,17 +15,25 @@ import type { Store } from './store.ts';
 export type PlanSessionInput = z.infer<typeof planSessionInput>;
 
 const TITLE_MAX = 80;
+const PAGE_NAME_MAX = 100;
+const NOTE_MAX = 1000;
+
+const oneLine = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim();
 const ITEM_KEY = /^([A-Z][A-Z0-9]*)-\d+$/;
 
 export class Plans {
   private store: Store;
   private sessions: Sessions;
+  private bus: Bus;
+  private attachments: Attachments;
   /** whose defaults for model and effort a new session starts with */
   private orchestrator: () => Orchestrator;
 
-  constructor(deps: { store: Store; sessions: Sessions; orchestrator: () => Orchestrator }) {
+  constructor(deps: { store: Store; sessions: Sessions; bus: Bus; attachments: Attachments; orchestrator: () => Orchestrator }) {
     this.store = deps.store;
     this.sessions = deps.sessions;
+    this.bus = deps.bus;
+    this.attachments = deps.attachments;
     this.orchestrator = deps.orchestrator;
   }
 
@@ -64,6 +75,47 @@ export class Plans {
     };
   }
 
+  // ---------- its pages ----------
+
+  /** Tell open screens to read the pages and comments of this session again. */
+  changed(sessionId: number) {
+    this.bus.emit({ t: 'pages', session_id: sessionId });
+  }
+
+  private page(s: Session, name: unknown): PlanPage {
+    const wanted = oneLine(name);
+    const pages = this.store.planPages(s.id);
+    const page = pages.find((p) => p.name === wanted);
+    if (!page) throw new Error(`No page "${wanted}". ${pages.length ? `There are: ${pages.map((p) => p.name).join(', ')}.` : 'This session has no pages yet.'}`);
+    return page;
+  }
+
+  private publish(s: Session, p: Record<string, unknown>) {
+    const name = oneLine(p.name);
+    if (!name) throw new Error('Give the page a name.');
+    if (name.length > PAGE_NAME_MAX) throw new Error(`A page name has at most ${PAGE_NAME_MAX} characters.`);
+    const data = Buffer.from(String(p.data ?? ''), 'base64');
+    const problem = pageProblem(data);
+    if (problem) throw new Error(problem);
+    const kind = pageKind(data)!;
+    const old = this.store.planPages(s.id).find((x) => x.name === name);
+    if (old && old.kind !== kind) throw new Error(`"${name}" is an ${old.kind === 'html' ? 'HTML page. Publish the image' : 'image. Publish the HTML page'} under another name.`);
+    const file = this.attachments.savePage(s.id, data);
+    const made = this.store.addPageVersion(s.id, name, kind, { note: oneLine(p.note).slice(0, NOTE_MAX), file, size: data.length });
+    this.changed(s.id);
+    return { page: name, ...made };
+  }
+
+  private async content(s: Session, p: Record<string, unknown>) {
+    const page = this.page(s, p.name);
+    const version = p.version === undefined ? page.versions[0] : page.versions.find((v) => v.version === Number(p.version));
+    if (!version) throw new Error(`"${page.name}" has no version ${String(p.version)}. The newest is ${page.versions[0].version}.`);
+    const { file } = this.store.pageVersion(version.id)!;
+    const stored = await this.attachments.readPage(s.id, file);
+    if (!stored) throw new Error(`The file of "${page.name}" version ${version.version} is gone.`);
+    return { page: page.name, version: version.version, ext: file.split('.')[1], data: stored.data.toString('base64') };
+  }
+
   // ---------- the session's tools ----------
 
   private inScope(projects: Project[], key: unknown): Project {
@@ -95,6 +147,8 @@ export class Plans {
         if (!project) throw new Error(`No image ${String(p.id)} in the projects of this planning session`);
         return this.sessions.itemRpc(s, method, p, project);
       }
+      case 'publish_page': return this.publish(s, p);
+      case 'page_content': return this.content(s, p);
       default:
         throw new Error(`A planning session cannot call ${method}.`);
     }

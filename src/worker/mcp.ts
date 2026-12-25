@@ -2,11 +2,13 @@
 import { createSdkMcpServer, tool, type SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { readFile as readBytes, readdir, realpath, stat } from 'node:fs/promises';
+import { mkdir, readFile as readBytes, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
-import { findBrowser, look } from './browser.ts';
+import { checkPage, findBrowser, look, sessionFile } from './browser.ts';
+import { pageKind, pageProblem, pageTooLarge } from '../shared/pages.ts';
 import { MAX_IMAGE_BYTES, sniffImage } from '../shared/chatImages.ts';
+import { PLAN_DIR } from './workspace.ts';
 import { groupCounts, parseSections } from '../shared/markdownSections.ts';
 import type { RpcMethod } from '../shared/protocol.ts';
 import { CHECK_LEVELS, FIX_TOUCHES, ITEM_STATUSES, MINOR_CHANGES, crossProjectSummary, type CrossProjectRequest, type SessionKind } from '../shared/types.ts';
@@ -533,6 +535,42 @@ export function planTools(rpc: Rpc, dir: string): SdkMcpToolDefinition<any>[] {
             { type: 'text' as const, text: errors.length ? `Errors on the page:\n${errors.map((e) => `- ${e}`).join('\n')}` : 'No errors on the page.' },
           ],
         };
+      } catch (e) {
+        return fail(e);
+      }
+    }),
+    tool('publish_page', 'Show the owner a page in the Dispatch app: a mockup, a diagram, a document. The same name again makes the next version of that page. The page is opened first the way the owner sees it, and is refused when something breaks: the answer says what.', {
+      name: z.string().describe('What the owner sees in the list of pages, e.g. "Sign in"'),
+      path: z.string().describe('The file, from the session folder, e.g. _plan/sign-in.html: one HTML file with everything inside it, or an image (PNG, JPEG, GIF, WebP). At most 10 MB'),
+      note: z.string().optional().describe('What is new in this version, in one line'),
+    }, async ({ path, ...p }) => {
+      try {
+        const file = await sessionFile(dir, path);
+        const large = pageTooLarge((await stat(file)).size);
+        if (large) throw new Error(large);
+        const data = await readBytes(file);
+        const problem = pageProblem(data);
+        if (problem) throw new Error(problem);
+        const errors = pageKind(data) === 'html' ? await checkPage(withBrowserHere(), data.toString('utf8')) : [];
+        if (errors.length) throw new Error(`the page is not published, because it has errors when it is sealed off (no network, no storage, no other files). Fix them and publish it again:\n${errors.map((e) => `- ${e}`).join('\n')}`);
+        return ok(await rpc('publish_page', { ...p, data: data.toString('base64') }));
+      } catch (e) {
+        return fail(e);
+      }
+    }),
+    tool('restore_page', 'Get a published page back as a file in _plan, to go on from it: for a version you no longer have.', {
+      name: z.string().describe('The name of the page'),
+      version: z.number().int().optional().describe('Default: the newest'),
+    }, async (p) => {
+      try {
+        const page = (await rpc('page_content', p)) as { page: string; version: number; ext: string; data: string };
+        const slug = page.page.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'page';
+        const path = `${PLAN_DIR}/${slug}-v${page.version}.${page.ext}`;
+        await mkdir(join(dir, PLAN_DIR), { recursive: true });
+        await writeFile(join(dir, path), Buffer.from(page.data, 'base64'), { flag: 'wx' }).catch((e: NodeJS.ErrnoException) => {
+          throw e.code === 'EEXIST' ? new Error(`${path} is there already. Use it, or move it away first.`) : e;
+        });
+        return ok(`"${page.page}" version ${page.version} is in ${path}.`);
       } catch (e) {
         return fail(e);
       }

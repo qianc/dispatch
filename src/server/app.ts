@@ -69,6 +69,10 @@ declare module 'fastify' {
     /** who made this /api request (set by the access hook) */
     principal?: Principal;
   }
+  interface FastifyReply {
+    /** a page of a planning session, given to a frame in Dispatch: it has framing headers of its own (routes/plans.ts) */
+    framed: boolean;
+  }
 }
 
 /**
@@ -241,7 +245,7 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   sessions.orchestratorRpc = (s, method, params) => orchestrator.rpc(s, method, params);
   sessions.orchestrationOf = (s) => orchestrator.spans(s);
   janitor.orchestrationOf = (s) => orchestrator.spans(s);
-  const plans = new Plans({ store, sessions, orchestrator: () => ctx.orchestrator });
+  const plans = new Plans({ store, sessions, bus, attachments, orchestrator: () => ctx.orchestrator });
   sessions.plans = plans;
   janitor.planRepos = (s) => plans.repos(s);
   const ctx: Ctx = { cfg, store, auth, access, devices, users, identities, secretKeyFile: secretKey.generatedFile, bus, hub, workers, hosted, sessions, github, notifier, attachments, janitor, scheduler, orchestrator, plans, version, updates };
@@ -260,6 +264,7 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   app.addHook('onRoute', (r) => {
     for (const m of [r.method].flat()) routes.push(`${m} ${r.url}`);
   });
+  app.decorateReply('framed', false);
   await app.register(cookie);
   await app.register(websocket);
   // a cap per client on every route, and a wait after too many bad tokens (DISP-305)
@@ -268,12 +273,15 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
 
   // Every response: never shown in a frame (the consent page /authorize would be a clickjacking
   // target), no MIME sniffing, no referrer to other sites. The app's page also gets the full policy.
-  // A route's own policy (e.g. sandbox, the consent page) is kept.
+  // A route's own policy (e.g. sandbox, the consent page) is kept. Only a planning session's page goes
+  // into a frame, one of Dispatch's own (DISP-317).
   app.addHook('onSend', (_req, reply, payload, done) => {
     const own = reply.getHeader('content-security-policy');
     const html = String(reply.getHeader('content-type') ?? '').startsWith('text/html');
-    reply.header('content-security-policy', own ? `${String(own)}; frame-ancestors 'none'` : html ? APP_CSP : "frame-ancestors 'none'");
-    reply.header('x-frame-options', 'DENY');
+    if (!reply.framed) {
+      reply.header('content-security-policy', own ? `${String(own)}; frame-ancestors 'none'` : html ? APP_CSP : "frame-ancestors 'none'");
+      reply.header('x-frame-options', 'DENY');
+    }
     if (!reply.hasHeader('x-content-type-options')) reply.header('x-content-type-options', 'nosniff');
     reply.header('referrer-policy', 'same-origin');
     done(null, payload);

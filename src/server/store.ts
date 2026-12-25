@@ -18,6 +18,7 @@ import {
   type PendingInput,
   type RepoPlacement,
   type PendingInputPayload,
+  type PlanPage,
   type Project,
   type ProjectCosts,
   type ProposedItem,
@@ -632,6 +633,31 @@ export class Store {
   planProjects(sessionId: number): Project[] {
     const r = this.db.get<{ project_ids: string }>('SELECT project_ids FROM plan_sessions WHERE session_id = ?', sessionId);
     return r ? (JSON.parse(r.project_ids) as number[]).flatMap((id) => this.project(id) ?? []) : [];
+  }
+
+  // ---------- pages of a planning session ----------
+  planPages(sessionId: number): PlanPage[] {
+    const versions = this.db.all<Row>('SELECT v.* FROM plan_page_versions v JOIN plan_pages p ON p.id = v.page_id WHERE p.session_id = ? ORDER BY v.version DESC', sessionId);
+    return this.db.all<Row>('SELECT * FROM plan_pages WHERE session_id = ? ORDER BY id', sessionId).map((r) => ({
+      id: Number(r.id), session_id: Number(r.session_id), name: String(r.name), kind: r.kind as PlanPage['kind'],
+      versions: versions.filter((v) => v.page_id === r.id).map((v) => ({
+        id: Number(v.id), page_id: Number(v.page_id), version: Number(v.version), note: String(v.note), size: Number(v.size), created_at: String(v.created_at),
+      })),
+    }));
+  }
+  /** Where a version is stored, and which page of which session it is. */
+  pageVersion(id: number): { id: number; version: number; file: string; page: string; kind: PlanPage['kind']; session_id: number } | undefined {
+    return this.db.get('SELECT v.id, v.version, v.file, p.name AS page, p.kind, p.session_id FROM plan_page_versions v JOIN plan_pages p ON p.id = v.page_id WHERE v.id = ?', id);
+  }
+  /** The next version of the page with this name, which is made when it is not there. */
+  addPageVersion(sessionId: number, name: string, kind: PlanPage['kind'], v: { note: string; file: string; size: number }): { id: number; version: number } {
+    return this.db.tx(() => {
+      this.db.run('INSERT INTO plan_pages (session_id, name, kind) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', sessionId, name, kind);
+      const page = this.db.get<{ id: number }>('SELECT id FROM plan_pages WHERE session_id = ? AND name = ?', sessionId, name)!.id;
+      const version = this.db.get<{ n: number }>('SELECT coalesce(max(version), 0) + 1 AS n FROM plan_page_versions WHERE page_id = ?', page)!.n;
+      const { lastId } = this.db.run('INSERT INTO plan_page_versions (page_id, version, note, file, size) VALUES (?, ?, ?, ?, ?)', page, version, v.note, v.file, v.size);
+      return { id: lastId, version };
+    });
   }
 
   /** The default worker: the setting, if it names a live worker, else the legacy one (no hash). */

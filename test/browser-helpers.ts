@@ -10,13 +10,17 @@ if (!exe) console.warn('No Chrome or Chromium here: the browser tests are skippe
 /** A server on this machine that answers with `handle`, and records the paths it was asked for. */
 export async function site(handle: (req: IncomingMessage, res: ServerResponse) => void) {
   const asked: string[] = [];
+  let connections = 0;
   const server = createServer((req, res) => {
     asked.push(req.url!);
     handle(req, res);
   });
+  server.on('connection', () => void connections++);
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const { port } = server.address() as AddressInfo;
   return {
+    /** also one that asked nothing (a preconnect) */
+    connections: () => connections,
     asked, port, url: `http://localhost:${port}`,
     close: () => {
       server.closeAllConnections();

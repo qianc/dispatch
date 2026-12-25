@@ -1,20 +1,83 @@
 // The pages of a planning session (DISP-317): what the worker checks and the server serves alike.
+import { sniffImage } from './chatImages.ts';
 
 /** One version of a page: an HTML file or an image. */
 export const MAX_PAGE_BYTES = 10 * 1024 * 1024;
+
+/** What a page's file is, from its content; null when it is no page. */
+export function pageKind(data: Uint8Array): 'html' | 'image' | null {
+  if (sniffImage(data)) return 'image';
+  try {
+    // tags first, maybe after a byte order mark (which the decoder drops), space or comments
+    return /^\s*(<!--[\s\S]*?-->\s*)*<(!doctype html|[a-z])/i.test(new TextDecoder('utf-8', { fatal: true }).decode(data)) ? 'html' : null;
+  } catch {
+    return null; // not text
+  }
+}
+
+/** Why a file of this size cannot be a page; null when it can. */
+export const pageTooLarge = (bytes: number) =>
+  bytes > MAX_PAGE_BYTES ? `A page is at most ${MAX_PAGE_BYTES / (1024 * 1024)} MB, and this one is ${(bytes / (1024 * 1024)).toFixed(1)} MB. Make its images smaller, or split it.` : null;
+
+/** Why a file cannot be a page; null when it can. */
+export function pageProblem(data: Uint8Array): string | null {
+  const large = pageTooLarge(data.length);
+  if (large) return large;
+  return pageKind(data) ? null : 'A page is one HTML file or an image (PNG, JPEG, GIF or WebP). Publish a PDF or slides as images, one page per sheet.';
+}
 
 /** The widths a screen or a page is looked at, in CSS pixels. */
 export const WIDTHS = { phone: 390, desktop: 1280 } as const;
 export type Width = keyof typeof WIDTHS;
 
 /**
- * The policy a page is served and checked with. Its content is untrusted: scripts run, in an origin
- * of the page's own, with no network, storage, forms or popups. What this cannot stop is a page that
+ * The policy a page is served and checked with, together with `sealed`. Its content is untrusted:
+ * scripts run, in an origin of the page's own, with no network, storage, forms or popups. What this cannot stop is a page that
  * sends itself to another address; only a frame inside Dispatch does (APP_CSP's frame-src), so the
  * server gives a page to a frame only.
  */
 export const PAGE_CSP = [
   'sandbox allow-scripts', "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'",
   'img-src data: blob:', 'font-src data:', 'media-src data: blob:', "form-action 'none'", "base-uri 'none'",
-  "webrtc 'block'", "frame-ancestors 'self'",
+  "frame-ancestors 'self'",
 ].join('; ');
+
+/**
+ * What the policy leaves open, closed by a script that runs before the page's own. No browser has a
+ * policy for WebRTC, which can send to any server, so its constructors go; and so does every frame
+ * inside the page (srcdoc and javascript: frames escape `default-src 'none'`), as it would have its own.
+ * Not covered: a frame in a closed shadow root that the HTML declares, and in Safari a preconnect,
+ * which looks up and connects to a host but sends nothing.
+ * The page may change every global after this, so it keeps the functions it uses.
+ */
+const PAGE_SEAL = `(() => {
+  for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) delete window[name];
+  const bound = (f) => Function.prototype.call.bind(f);
+  const remove = bound(Element.prototype.remove), error = console.error.bind(console);
+  const watch = (root, find) => {
+    const clear = () => {
+      const frames = find(root, 'iframe, frame');
+      for (let i = 0; frames[i]; i++) {
+        remove(frames[i]);
+        error('A page cannot hold another frame.');
+      }
+    };
+    observe(new MutationObserver(clear), root, { childList: true, subtree: true });
+  };
+  const observe = bound(MutationObserver.prototype.observe);
+  const inShadow = bound(DocumentFragment.prototype.querySelectorAll);
+  const attach = bound(Element.prototype.attachShadow);
+  Object.defineProperty(Element.prototype, 'attachShadow', { value(init) {
+    const root = attach(this, init);
+    watch(root, inShadow);
+    return root;
+  } });
+  watch(document, bound(Document.prototype.querySelectorAll));
+  document.currentScript.remove();
+})();`;
+
+/**
+ * The HTML as a browser gets it: our script first, whatever the page starts with. The browser
+ * ignores a second doctype, and gives the attributes of a late <html> to the document all the same.
+ */
+export const sealed = (html: string) => `<!doctype html><script>${PAGE_SEAL}</script>${html}`;

@@ -7,7 +7,7 @@ import { delimiter, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium, errors as playwrightErrors, type Browser, type Page } from 'playwright-core';
 import { z } from 'zod';
-import { WIDTHS, type Width } from '../shared/pages.ts';
+import { PAGE_CSP, WIDTHS, sealed, type Width } from '../shared/pages.ts';
 
 const isProgram = (file: string) => {
   try {
@@ -205,4 +205,36 @@ export async function look(exe: string, dir: string, input: LookInput): Promise<
   });
   shots.sort((a, b) => WIDTHS[a.width] - WIDTHS[b.width]);
   return { shots, errors: [...errors] };
+}
+
+// ---------- a page before it is published ----------
+
+/** Stands for Dispatch; nothing here goes to the network. */
+const APP = 'https://dispatch.test';
+
+/** Open a page the way the owner sees it: sealed off, in a frame of an app that lets frames go nowhere else. */
+async function openSealed(browser: Browser, html: string, width: Width, add: (error: string) => void): Promise<Page> {
+  const page = await browser.newPage({ viewport: { width: WIDTHS[width], height: VIEW_HEIGHT[width] }, deviceScaleFactor: 1, hasTouch: width === 'phone' });
+  watchErrors(page, add);
+  await page.route('**/*', (route) => {
+    const url = route.request().url();
+    if (url === `${APP}/`) return route.fulfill({ contentType: 'text/html', headers: { 'content-security-policy': "frame-src 'self'" }, body: `<!doctype html><style>body { margin: 0 } iframe { display: block; border: 0; width: 100vw; height: 100vh }</style><iframe sandbox="allow-scripts" src="/page"></iframe>` });
+    if (url === `${APP}/page`) return route.fulfill({ contentType: 'text/html; charset=utf-8', headers: { 'content-security-policy': PAGE_CSP }, body: sealed(html) });
+    return route.abort();
+  });
+  try {
+    await page.goto(`${APP}/`, { timeout: LOAD_MS });
+    await settled(page, 2_000);
+  } catch (e) {
+    if (!(e instanceof playwrightErrors.TimeoutError)) throw e;
+    add(`The page did not finish loading in ${LOAD_MS / 1000} seconds. It may be in an endless loop.`);
+  }
+  return page;
+}
+
+/** What goes wrong on a page once it is sealed off: script errors, console errors and refused loads. */
+export async function checkPage(exe: string, html: string): Promise<string[]> {
+  const errors = new Set<string>();
+  await withBrowser(exe, async (b) => void (await openSealed(b, html, 'phone', (e) => void (errors.size < MAX_ERRORS && errors.add(e.slice(0, 500))))));
+  return [...errors];
 }

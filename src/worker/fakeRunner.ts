@@ -9,6 +9,39 @@ import { imageMarkers } from '../shared/chatImages.ts';
 
 const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
+/** The mockup of a fake planning session: two screens, a button and an input. */
+const FAKE_PAGE = `<!doctype html>
+<html lang="en">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in</title>
+<style>
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #1c1c1e; background: #f4f4f6; }
+  main { max-width: 420px; margin: 0 auto; padding: 32px 20px; }
+  input, button { box-sizing: border-box; width: 100%; height: 48px; font: inherit; border-radius: 10px; }
+  input { margin: 6px 0 16px; padding: 0 14px; border: 1px solid #c7c7cc; }
+  button { border: 0; color: #fff; background: #3a3a3c; }
+  [hidden] { display: none; }
+</style>
+<main>
+  <section data-screen="login">
+    <h1>Sign in</h1>
+    <p>One account for both apps.</p>
+    <label>Email <input type="email" placeholder="you@example.com"></label>
+    <button id="continue">Continue</button>
+  </section>
+  <section data-screen="done" hidden>
+    <h1>Welcome back</h1>
+    <p>You are signed in.</p>
+  </section>
+</main>
+<script>
+  document.querySelector('#continue').addEventListener('click', () => {
+    for (const s of document.querySelectorAll('[data-screen]')) s.hidden = s.dataset.screen !== 'done';
+  });
+</script>
+</html>
+`;
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class FakeRunner implements AgentRunner {
@@ -256,6 +289,11 @@ export class FakeRunner implements AgentRunner {
 
   /** A planning session: it says back what it got. */
   private async planTurn(text: string) {
+    if (/mockup/i.test(text)) {
+      const { page, version } = (await this.deps.rpc('publish_page', { name: 'Sign in', data: Buffer.from(FAKE_PAGE).toString('base64'), note: 'A first try' })) as { page: string; version: number };
+      this.say(`(fake) I published "${page}" version ${version}.`);
+      return this.finishTurn();
+    }
     this.say(this.turn === 1 ? '(fake) What should it look like?' : `(fake) You said: ${text.split('\n')[0]}`);
     this.finishTurn();
   }

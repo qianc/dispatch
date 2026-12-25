@@ -235,6 +235,8 @@ export type RpcMethod = 'list_items' | 'get_item' | 'get_image' | 'add_to_batch'
   /** a run merges a dependency bot's PR, or writes its report (DISP-294, DISP-295) */
   | 'merge_pr' | 'report_findings'
   /** an orchestrator's plan and its steps */
+  /** a planning session's pages (DISP-317) */
+  | 'publish_page' | 'page_content'
   | 'set_plan' | 'start_step' | 'update_step' | 'get_session' | 'finish' | 'cannot_run'
   /** an orchestrator changes its approved plan by itself when the change is minor, or retries a failed step once (DISP-119) */
   | 'amend_plan' | 'retry_step'
