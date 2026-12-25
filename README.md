@@ -197,6 +197,7 @@ started from Activity; the planning chat above picks the next batch and is somet
   Dispatch's own, whatever your Claude settings, plugins or claude.ai connect. A dev server that it
   leaves running as a background task of Claude is stopped at the end of a turn; one that a command
   detached by itself (`nohup … &`) is not, and Claude is told not to do that.
+  A restart of the worker's systemd unit closes such leftovers, as it stops everything in the unit.
 - *Pages.* Its mockups, diagrams and pictures come in the session's **Pages** tab, each with all its
   versions. An open page has two modes: **Use** (try it: buttons and screens work) and **Comment**
   (tap a place and say what should change). **Phone** and **Desktop** set the width.
@@ -204,7 +205,7 @@ started from Activity; the planning chat above picks the next batch and is somet
   session together, as one message. The next version answers each one: done, or not done and why.
 - *Pages are sealed.* A page is one file that loads nothing from elsewhere. It runs in a frame that
   cannot read Dispatch, act as you or load anything from the network, and it does not open outside Dispatch.
-  Two limits, which the owner has not accepted yet. A page can make the browser look up a host name of
+  Two known limits, which the owner accepted. A page can make the browser look up a host name of
   its choice, and such a name can carry a little data. And no browser has a policy against WebRTC, so a
   script in front of the page blocks it by a list: every way we know of is tested, but a page written to
   attack may find another, and send what is in it or typed into it. So keep real data and passwords out of a page, as Claude is told to.

@@ -69,6 +69,7 @@ questions, takes pasted images, and is resumed by a message.
   change the tracker or publish code. Skills and plugins load, as in a work session.
 - Servers it starts are stopped at the end of its turn, so they do not keep the session "running".
   This holds for Claude's own background tasks, not for a process that a command detached itself.
+  A restart of the worker's systemd unit closes those.
   (New: today a session's background commands run on until it closes.)
 
 ### Looking at a screen
@@ -103,7 +104,7 @@ away (tested in Chrome and WebKit). That needs a browser that says what it loads
 16.4 or newer), and https or localhost. Today every response forbids being framed; only the route
 that serves these pages may be framed, and only by Dispatch itself.
 
-**Known limits, pending the owner's acceptance.**
+**Known limits, accepted by the owner on 2026-12-25.**
 
 1. A page can still make the browser look up a host name of its choice (`dns-prefetch`, `preconnect`;
    in Safari a `preconnect` also opens a connection). No request is sent, but the name itself can carry

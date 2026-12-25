@@ -61,7 +61,7 @@ export const PAGE_CSP = [
  * Not closed, and we know of no full fix: a page can make the browser look up a host name of its choice
  * (<link rel=dns-prefetch> or preconnect; in Safari a preconnect also connects). Nothing is asked of that
  * host, but the name itself can carry a little data, such as what was typed in the page.
- * Both limits are pending the owner's acceptance (the design, "Known limits").
+ * The owner accepted both limits on 2026-12-25 (the design, "Known limits").
  * A nuisance only: in Safari a page can call history.back(), which takes the app a page back.
  */
 const PAGE_SEAL = `(() => {
