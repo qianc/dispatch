@@ -18,7 +18,7 @@ const message = z.object({
 })
   .refine((b) => b.text.trim() || b.images.length, 'Write a message or paste an image.');
 export function sessionRoutes(app: FastifyInstance, ctx: Ctx) {
-  const { store, sessions, hub, workers, users, github, bus, janitor, orchestrator } = ctx;
+  const { store, sessions, hub, workers, users, github, bus, janitor, orchestrator, records } = ctx;
   const project = (key: unknown) => {
     const p = store.projectByKey(String(key));
     if (!p) throw notFound('Project');
@@ -170,6 +170,7 @@ export function sessionRoutes(app: FastifyInstance, ctx: Ctx) {
     }).parse(Object.fromEntries(Object.entries(req.query as Record<string, string>).filter(([, v]) => v !== '')));
     const page = q.limit ? store.eventsPage(s.id, q.limit, q.before, q.after) : { events: store.events(s.id, q.after), earlier: false };
     const prs = store.prs({ session_id: s.id });
+    const plan = s.kind === 'plan' ? records.ofSession(s.id) : undefined;
     return {
       session: s,
       events: page.events,
@@ -186,7 +187,7 @@ export function sessionRoutes(app: FastifyInstance, ctx: Ctx) {
       // an orchestrator's plan and steps; for a step's batch, which orchestration and step it is
       orchestration: s.kind === 'orchestrator' && store.orchestration(s.id) ? orchestrator.view(s.id) : null,
       part_of: orchestrator.partOf(s),
-      plan: s.kind === 'plan' ? { project_keys: store.planProjects(s.id).map((p) => p.key) } : null,
+      plan: plan ? { id: plan.id, project_keys: plan.project_keys } : null,
       // a failed session (DISP-81): why, the session that retries it, and the open discussion of it
       failure: s.status === 'failed' ? {
         reason: failureReason(s, store.lastError(s.id)),

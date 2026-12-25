@@ -294,7 +294,7 @@ export class FakeRunner implements AgentRunner {
     /** the id of a phase, as the plan in front of the message says it */
     const phase = (n: string) => Number(full.match(new RegExp(`^Phase ${n} \\(id (\\d+)\\)`, 'm'))?.[1]);
     if (/write the phases/i.test(text)) {
-      await this.deps.rpc('set_plan_info', { title: 'Shared sign-in', summary: 'One place to sign in, for every app.', main_repo: this.spec.plan!.projects[0].repos[0].dir });
+      await this.deps.rpc('set_plan_info', { title: 'Shared sign-in', summary: 'One place to sign in, for every app.', main_repo: this.spec.plan!.projects[0].repos[0]?.dir });
       await this.deps.rpc('set_phases', { phases: [
         { title: 'Sign-in service', goal: 'One service signs people in.', outline: '- A service with a login page\n- Tokens that every app can check', done_when: 'A person signs in on a test page.' },
         { title: 'Move both apps', goal: 'Both apps use the service.', outline: '- Replace the login pages', done_when: 'Nobody sees an old login page.' },

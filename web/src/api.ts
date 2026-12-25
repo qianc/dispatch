@@ -110,8 +110,8 @@ export interface SessionDetail {
   orchestration?: Orchestration | null;
   /** a step's batch: the orchestration and step it is part of */
   part_of?: PartOf | null;
-  /** a planning session: the projects it plans for (DISP-317) */
-  plan?: { project_keys: string[] } | null;
+  /** a planning session: its plan, and the projects it plans for (DISP-317) */
+  plan?: { id: number; project_keys: string[] } | null;
 }
 
 /** A planning session's pages, and the comments on them: drafts only for who drives it (DISP-317). */

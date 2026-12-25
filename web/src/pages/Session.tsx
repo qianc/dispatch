@@ -23,6 +23,7 @@ import type { Quote } from '../quote.ts';
 import { CheckProgressCard } from '../components/checkProgress.tsx';
 import { SessionPrompt } from '../components/sessionPrompt.tsx';
 import { OrchestrationPanel } from '../components/orchestration.tsx';
+import { PlanOutline, PlanView, RemovalCard, usePlan } from '../components/planRecord.tsx';
 import { PageList, TOUCH, UnsentBar, sureToEnd, useSessionPages } from '../components/planSession.tsx';
 import { NoticeCount } from '../components/noticeLog.tsx';
 import { orchBusyLabel, planLink } from '../orchestration.ts';
@@ -147,7 +148,9 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
   const plans = data?.session.kind === 'plan';
   const { data: planPages } = useSessionPages(id, plans);
   const [search, setSearch] = useSearchParams();
-  const onPages = plans && !sidePanel && search.get('tab') === 'pages';
+  const { data: plan } = usePlan(data?.plan?.id);
+  const tab = plans && !sidePanel ? (['plan', 'pages'] as const).find((t) => t === search.get('tab')) ?? 'chat' : 'chat';
+  const away = tab !== 'chat';
 
   // keep the view pinned to the bottom while new events arrive, unless the user scrolled up
   const endRef = useRef<HTMLDivElement>(null);
@@ -157,7 +160,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
     mutationFn: () => fetchEarlier(qc, id, () => { heightBefore.current = endRef.current?.closest('.scroll-area')?.scrollHeight ?? null; }),
   });
   const pinned = useRef(true);
-  const pagesShown = useRef(onPages);
+  const awayNow = useRef(away);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
   const [unseen, setUnseen] = useState(false);
   // Back from an item opened in a card (phone): the chat is where you left it, not at the newest message
@@ -167,7 +170,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
     const el = endRef.current?.closest('.scroll-area');
     if (!el) return;
     const onScroll = () => {
-      if (pagesShown.current) return; // the chat is not what scrolls now
+      if (awayNow.current) return; // the chat is not what scrolls now
       pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
       setAwayFromBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 400);
       if (pinned.current) setUnseen(false);
@@ -176,7 +179,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
     // keyboard opening/closing resizes the chat area: stay at the newest message if we were there
     // (asked again in the frame: you may have scrolled up since)
     const onViewport = () => {
-      if (pinned.current) requestAnimationFrame(() => { if (pinned.current) el.scrollTop = el.scrollHeight; });
+      if (pinned.current) requestAnimationFrame(() => { if (pinned.current && !awayNow.current) el.scrollTop = el.scrollHeight; });
     };
     window.addEventListener('dispatch:viewport', onViewport);
     return () => {
@@ -195,7 +198,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
     // set the chat area's own scrollTop: scrollIntoView() also scrolls the locked page on iOS,
     // which shifts the layout so taps on the tab bar land in the wrong place
     const el = endRef.current?.closest('.scroll-area');
-    if (!el || pagesShown.current) return;
+    if (!el || awayNow.current) return;
     if (heightBefore.current !== null) {
       el.scrollTop += el.scrollHeight - heightBefore.current;
       heightBefore.current = null;
@@ -219,23 +222,25 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
     if (pinned.current) el.scrollTop = el.scrollHeight;
     else setUnseen(true); // something new arrived below while you read further up
   }, [data?.events.length, data?.inputs.length, pending.length]);
-  // the manual tests load after the chat and stand under it: stay at the bottom if we were there
+  // the manual tests, and Claude's wish to drop a phase, come after the chat and stand under it: stay at the bottom if we were there
   useLayoutEffect(() => {
     const el = endRef.current?.closest('.scroll-area');
-    if (el && placed.current && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [manual?.tests.length]);
-  // from the Pages tab back to the chat: where it was, or at the newest message
+    if (el && placed.current && pinned.current && !awayNow.current) el.scrollTop = el.scrollHeight;
+  }, [manual?.tests.length, plan?.removal?.id]);
+  // from another tab back to the chat: where it was, or at the newest message
   const chatTop = useRef<number | null>(null);
-  const showTab = (tab: 'chat' | 'pages') => {
-    if (tab === 'pages') chatTop.current = pinned.current ? null : endRef.current?.closest('.scroll-area')?.scrollTop ?? null;
-    setSearch(tab === 'pages' ? { tab } : {}, { replace: true });
+  const shownTab = useRef(tab);
+  const showTab = (to: typeof tab) => {
+    if (!away) chatTop.current = pinned.current ? null : endRef.current?.closest('.scroll-area')?.scrollTop ?? null;
+    setSearch(to === 'chat' ? {} : { tab: to }, { replace: true });
   };
   useLayoutEffect(() => {
-    const was = pagesShown.current;
-    pagesShown.current = onPages;
+    const was = shownTab.current;
+    shownTab.current = tab;
+    awayNow.current = away;
     const el = endRef.current?.closest('.scroll-area');
-    if (el && was !== onPages) el.scrollTop = onPages ? 0 : chatTop.current ?? el.scrollHeight;
-  }, [onPages]);
+    if (el && was !== tab) el.scrollTop = away ? 0 : chatTop.current ?? el.scrollHeight;
+  }, [tab]);
   // The plan is at the top of the chat (below xl; from xl it is in the side panel). "#plan", from one
   // of its batches, opens the page there and not at the newest message (DISP-100, DISP-101).
   const { hash } = useLocation();
@@ -297,6 +302,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
             </div>
           )}
           {data.orchestration && <OrchestrationPanel o={data.orchestration} mine={drive} />}
+          {plan && <PlanOutline plan={plan} />}
           {plans && (
             <div>
               <h2 className="text-[12px] font-semibold uppercase tracking-wide text-muted mb-1.5">Pages</h2>
@@ -366,7 +372,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
           {!isAssistant && <Button small variant="ghost" onClick={() => setMenu(true)} aria-label="Session actions">•••</Button>}
         </>
       }
-      footer={onPages ? drive && <UnsentBar sessionId={s.id} className="px-4 py-2" /> : drive && (<>
+      footer={away ? tab === 'pages' && drive && <UnsentBar sessionId={s.id} className="px-4 py-2" /> : drive && (<>
         {testable && <SelectionButton onPick={setQuote} />}
         {s.status === 'waiting_input' && openInput && (
           <button
@@ -392,12 +398,13 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
     >
       {plans && !sidePanel && (
         <div className={cx('sticky top-0 z-10 px-3 py-2 border-b border-line bg-bg', TOUCH)}>
-          <Segmented row value={onPages ? 'pages' : 'chat'} onChange={showTab} options={[{ value: 'chat', label: 'Chat' }, { value: 'pages', label: `Pages${planPages?.pages.length ? ` (${planPages.pages.length})` : ''}` }]} />
+          <Segmented row value={tab} onChange={showTab} options={[{ value: 'chat', label: 'Chat' }, { value: 'plan', label: 'Plan' }, { value: 'pages', label: `Pages${planPages?.pages.length ? ` (${planPages.pages.length})` : ''}` }]} />
         </div>
       )}
-      {onPages && <div className="px-3 pt-3"><PageList sessionId={s.id} /></div>}
-      {/* the chat stays there under the Pages tab: what you typed and where you were are not lost */}
-      <div hidden={onPages}>
+      {tab === 'plan' && plan && <PlanView plan={plan} />}
+      {tab === 'pages' && <div className="px-3 pt-3"><PageList sessionId={s.id} /></div>}
+      {/* the chat stays there under the other tabs: what you typed and where you were are not lost */}
+      <div hidden={away}>
       {/* below xl these sit above the conversation; from xl they are in the side panel */}
       {(chat || !sidePanel) && (<div>
       {(s.kind === 'work' || (accounts?.claude.length ?? 0) > 1 || workers.length > 1) && (
@@ -447,6 +454,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
       )}
       <Transcript session={s} events={data.events} inputs={data.inputs} project={project} readOnly={!drive} partial={!!data.earlier} />
       <PendingMessages pending={pending} onEdit={editAgain} />
+      {plan && <RemovalCard plan={plan} className="mx-4 my-2" />}
       {s.status === 'queued' && (
         <div className="mx-4 my-2 rounded-xl border border-line bg-panel px-3 py-2.5 text-[14px]">
           <p>{s.waiting_reason ?? 'Waiting for a free worker slot…'}</p>

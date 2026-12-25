@@ -1,6 +1,6 @@
 // Server-sent events → React Query cache.
 import type { QueryClient } from '@tanstack/react-query';
-import type { LiveEvent } from '../../src/shared/types.ts';
+import type { LiveEvent, Plan } from '../../src/shared/types.ts';
 import type { AssistantChat, Inbox, PrDetail, Session, SessionDetail, SessionEvent } from './api.ts';
 import { prPageStale } from './prs.ts';
 import { dropDeletedItem, patchItemList } from './itemsCache.ts';
@@ -58,6 +58,16 @@ function patchSessionLists(qc: QueryClient, s: Session) {
     Array.isArray(d) ? put(d) : d && 'pages' in d ? { ...d, pages: d.pages.map((p) => ({ ...p, sessions: put(p.sessions)! })) } : d,
   );
   qc.setQueryData<Inbox>(['inbox'], (d) => d && { ...d, idle: put(d.idle)!, failed: put(d.failed), sessions: put(d.sessions)! });
+}
+
+/** Read the plans again that `about` names (DISP-317): their own change, or one of an item or a review they show. */
+function refreshPlans(qc: QueryClient, about: (p: Plan) => boolean) {
+  const cached = [...(qc.getQueryData<Plan[]>(['plans']) ?? []), ...qc.getQueriesData<Plan>({ queryKey: ['plan'] }).flatMap(([, p]) => p ?? [])].filter(about);
+  if (!cached.length) return;
+  qc.invalidateQueries({ queryKey: ['plans'] });
+  for (const id of new Set(cached.map((p) => p.id))) qc.invalidateQueries({ queryKey: ['plan', id] });
+  // what its session needs from you comes from the plan too
+  for (const id of new Set(cached.map((p) => p.session_id))) qc.invalidateQueries({ queryKey: ['session', id] });
 }
 
 /** False until the stream has delivered an event; queries poll while it is false (see main.tsx). */
@@ -205,6 +215,7 @@ export function apply(qc: QueryClient, e: LiveEvent) {
       qc.invalidateQueries({ queryKey: ['inbox'] });
       return;
     case 'item':
+      refreshPlans(qc, (p) => p.phases.some((x) => x.item_ids.includes(e.item.id)));
       if (!patchItemList(qc, e.item)) qc.invalidateQueries({ queryKey: ['items', e.item.project_id] });
       qc.invalidateQueries({ queryKey: ['card-gone', e.item.project_id] });
       qc.invalidateQueries({ queryKey: ['card-items', e.item.project_id] });
@@ -248,6 +259,7 @@ export function apply(qc: QueryClient, e: LiveEvent) {
         qc.invalidateQueries({ queryKey: ['session', e.pr.session_id] });
         // an open pull request keeps it from moving to Finalize (DISP-314)
         qc.invalidateQueries({ queryKey: ['session-tests', e.pr.session_id] });
+        refreshPlans(qc, (p) => p.documents.some((d) => d.session_id === e.pr.session_id));
       }
       // its open page shows the diff it approves and merges: read it again when the branch moved on
       if (prPageStale(qc.getQueryData<PrDetail>(['pr', e.pr.id])?.pr, e.pr)) qc.invalidateQueries({ queryKey: ['pr', e.pr.id] });
@@ -258,6 +270,11 @@ export function apply(qc: QueryClient, e: LiveEvent) {
       qc.invalidateQueries({ queryKey: ['manual-tests'] });
       qc.invalidateQueries({ queryKey: ['session-tests', e.session_id] });
       qc.invalidateQueries({ queryKey: ['inbox'] });
+      return;
+    case 'plan':
+      refreshPlans(qc, (p) => p.id === e.plan_id);
+      // a plan the list does not have yet
+      qc.invalidateQueries({ queryKey: ['plans'] });
       return;
     case 'pages':
       qc.invalidateQueries({ queryKey: ['plan-pages', e.session_id] });

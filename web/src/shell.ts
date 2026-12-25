@@ -3,7 +3,7 @@
 // return address (e.g. /oauth2/callback?code=…) answered with the shell never finishes the sign-in.
 
 /** The app's pages (the routes in main.tsx, and /pair). */
-const SHELL = /^\/(?:$|(?:activity|finalize|projects|costs|settings|assistant|pair)(?:\/|$)|(?:p|items|s|sources|pr|files)\/)/;
+const SHELL = /^\/(?:$|(?:activity|finalize|projects|costs|settings|assistant|pair)(?:\/|$)|(?:p|items|s|sources|pr|files|plans)\/)/;
 
 /** True when a page load of `url` is the app's own page, to answer with the cached shell. */
 export function shellNavigation(url: { pathname: string; searchParams: URLSearchParams }): boolean {
