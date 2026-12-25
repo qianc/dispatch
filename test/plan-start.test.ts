@@ -293,6 +293,66 @@ describe('Create and start', () => {
   });
 });
 
+describe('Create and start starts what the owner approved', () => {
+  const agent = (patch: Record<string, string>) => p.rpc('set_phases', { phases: p.plan().phases.map((x, i) => ({ id: x.id, ...(i === 0 ? patch : {}) })) });
+  const owner = (patch: Record<string, string>) => s.call('PATCH', `/plan-records/${p.plan().id}/phases/${phase(1).id}`, { ...patch, version: p.plan().version });
+  const merge = async () => { for (const repo of ['aa', 'bb']) await p.onGitHub('merge', repo); };
+
+  it.each([['title', 'title'], ['goal', 'goal'], ['outline_md', 'outline'], ['done_when', 'done when']])('not when Claude changed its %s meanwhile: the plan and one push say why', async (field, word) => {
+    await setup({ start: true, mergeable: null });
+    await agent({ [field === 'outline_md' ? 'outline' : field]: 'Something else' });
+    expect(phase(1).start_when_merged).toBe(true);
+    await merge();
+    expect([orchestrations().length, statuses()[0], phase(1).start_when_merged]).toEqual([0, 'ready', false]);
+    expect(phase(1).start_note).toBe(`Phase 1 did not start by itself. Claude changed its ${word} after you pressed "Create and start". Read it, then start it.`);
+    expect(pushes('planPhases.notStarted')).toHaveLength(1);
+    // the owner starts it as it is now
+    expect((await start()).status).toBe(200);
+  });
+
+  it('nor when it changed while Create was at work', async () => {
+    s = await startServer();
+    p = await planWorld(s);
+    await p.phases();
+    await p.propose();
+    const refs = p.plan().proposal!.steps.filter((x) => x.kind === 'documents').map((x) => x.ref);
+    p.world.trip = (o) => { if (o === 'item Login page') s.ctx.records.setPhase(phase(1).id, { goal: 'Something else' }, 'agent'); return null; };
+    await p.create({ start: true, leave_out: refs });
+    expect([orchestrations().length, statuses()[0], p.plan().proposal]).toEqual([0, 'ready', null]);
+    expect(phase(1).start_note).toMatch(/Claude changed its goal/);
+  });
+
+  it('a new note does not stop it, and is in the goal', async () => {
+    await setup({ start: true, mergeable: null });
+    await p.rpc('note_phase', { phase: phase(1).id, text: 'Keep the redirect' });
+    await merge();
+    expect(orchestrations()[0].goal).toMatch(/Notes from the planning:\n- Keep the redirect/);
+  });
+
+  it('what the owner changed after pressing counts as approved, and nothing besides it', async () => {
+    await setup({ start: true, mergeable: null });
+    expect((await owner({ goal: 'Mine' })).status).toBe(200);
+    await merge();
+    expect(orchestrations()[0].goal).toContain('Goal: Mine');
+  });
+
+  it('a change of the owner does not approve what Claude changed in another field', async () => {
+    await setup({ start: true, mergeable: null });
+    await agent({ outline: 'Something else' });
+    await owner({ goal: 'Mine' });
+    await merge();
+    expect([orchestrations().length, phase(1).start_note]).toEqual([0, expect.stringMatching(/changed its outline after/)]);
+  });
+
+  it('a phase that the owner merges into it counts as approved too', async () => {
+    await setup({ start: true, mergeable: null });
+    await p.rpc('propose_phase_removal', { phase: phase(2).id, into: phase(1).id, reason: 'One thing' });
+    await s.call('POST', `/phase-removals/${p.plan().removal!.id}`, { accept: true, version: p.plan().version });
+    await merge();
+    expect(orchestrations()[0].goal).toContain('Both use it');
+  });
+});
+
 describe('the end of a phase', () => {
   const run = async () => {
     await setup({ merged: true });

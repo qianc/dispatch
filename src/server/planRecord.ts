@@ -26,6 +26,10 @@ const IS: Record<PhaseStatus, string> = { outline: 'an outline', ready: 'ready',
 const over = (p: Pick<PlanPhase, 'status'>) => p.status === 'done' || p.status === 'dropped';
 const started = (p: Pick<PlanPhase, 'status'>) => p.status === 'running' || p.status === 'done';
 
+/** The text of a phase that its owner approves with "Create and start", and what each part is called. */
+const APPROVED = { title: 'title', goal: 'goal', outline_md: 'outline', done_when: 'done when' } as const;
+type Approved = Record<keyof typeof APPROVED, string>;
+
 export const STALE_PLAN = 'The plan changed since you opened it. Read it again.';
 
 /** What an agent gave, checked, with its problems in words. */
@@ -211,7 +215,10 @@ export class PlanRecords {
 
   setPhase(phaseId: number, { title, goal, outline_md, done_when }: PhasePatch, by: By): PlanPhase {
     const p = this.open(phaseId, by, 'text');
-    this.set('plan_phases', phaseId, p, { title, goal, outline_md, done_when }, p.plan_id);
+    this.db.tx(() => {
+      this.set('plan_phases', phaseId, p, { title, goal, outline_md, done_when }, p.plan_id);
+      if (by === 'owner') this.approveMore(phaseId, { title, goal, outline_md, done_when });
+    });
     return this.phase(phaseId);
   }
 
@@ -343,7 +350,10 @@ export class PlanRecords {
       for (const x of into ? [p, into] : [p]) if (x.status !== 'outline' && x.status !== 'ready') throw new SessionError(`Phase ${x.position} is ${IS[x.status]} now: this cannot be done any more.`, 409);
       if (into) {
         const from = [`From "${p.title}":`, p.goal, p.outline_md, p.done_when && `Done when: ${p.done_when}`].filter(Boolean).join('\n\n');
-        this.db.run('UPDATE plan_phases SET outline_md = ? WHERE id = ?', [into.outline_md, from].filter(Boolean).join('\n\n'), into.id);
+        const outline_md = [into.outline_md, from].filter(Boolean).join('\n\n');
+        // approved with it, unless what it is added to was not
+        if (this.approved(into.id)?.outline_md === into.outline_md) this.approveMore(into.id, { outline_md });
+        this.db.run('UPDATE plan_phases SET outline_md = ? WHERE id = ?', outline_md, into.id);
         for (const n of p.notes.filter((x) => !x.done)) this.db.run('INSERT INTO plan_phase_notes (phase_id, text, author) VALUES (?, ?, ?)', into.id, n.text, n.author);
         this.db.run('UPDATE plan_phase_items SET phase_id = ? WHERE phase_id = ?', into.id, p.id);
       }
@@ -394,6 +404,29 @@ export class PlanRecords {
     this.move(phaseId, 'running');
     // the owner has acted on it: when it is stopped and ready again, that is no news
     this.db.run("UPDATE plan_phases SET orchestration_id = ?, next_up = 'later' WHERE id = ?", orchestrationId, phaseId);
+  }
+
+  /** The owner pressed "Create and start": the phase may start by itself with the text it has now. */
+  approve(phaseId: number) {
+    const p = this.phase(phaseId);
+    this.db.run('UPDATE plan_phases SET approved = ? WHERE id = ?', JSON.stringify({ title: p.title, goal: p.goal, outline_md: p.outline_md, done_when: p.done_when } satisfies Approved), phaseId);
+  }
+
+  private approved(phaseId: number): Approved | null {
+    return JSON.parse(this.db.get<{ approved: string | null }>('SELECT approved FROM plan_phases WHERE id = ?', phaseId)?.approved ?? 'null') as Approved | null;
+  }
+
+  /** What the owner changes after that is approved as well: these parts, and no others. */
+  private approveMore(phaseId: number, patch: Partial<Approved>) {
+    const was = this.approved(phaseId);
+    if (was) this.db.run('UPDATE plan_phases SET approved = ? WHERE id = ?', JSON.stringify({ ...was, ...JSON.parse(JSON.stringify(patch)) as Partial<Approved> }), phaseId);
+  }
+
+  /** The parts of a phase that are not what its owner approved, by name. */
+  notApproved(phaseId: number): string[] {
+    const was = this.approved(phaseId);
+    const p = this.phase(phaseId);
+    return was ? (Object.keys(APPROVED) as (keyof Approved)[]).filter((k) => was[k] !== p[k]).map((k) => APPROVED[k]) : [];
   }
 
   /** The phase starts by itself once these reviews are merged. */

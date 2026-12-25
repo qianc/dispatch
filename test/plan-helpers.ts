@@ -145,9 +145,9 @@ export function realDocs(files: Record<string, string>) {
   return {
     docs: (cmd: WorkerCommand) => link.command(cmd),
     git: (name: string, ...a: string[]) => git(at(name), ...a),
-    /** the files on the branch of the plan's documents, with their text; {} without a branch */
+    /** the files on the newest branch of the plan's documents, with their text; {} without a branch */
     branch: (name: string) => {
-      const [ref] = git(at(name), 'for-each-ref', '--format=%(refname:short)', '--sort=-creatordate', 'refs/heads/dispatch').split('\n').filter(Boolean);
+      const [ref] = git(at(name), 'for-each-ref', '--format=%(refname:short)', '--sort=-version:refname', 'refs/heads/dispatch').split('\n').filter(Boolean);
       return Object.fromEntries(ref ? git(at(name), 'ls-tree', '-r', '--name-only', ref).split('\n').map((f) => [f, git(at(name), 'show', `${ref}:${f}`)]) : []);
     },
   };

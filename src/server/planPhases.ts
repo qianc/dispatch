@@ -157,16 +157,18 @@ export class PlanPhases {
   }
 
   /** "Create and start": now, or once the documents are merged. `made` is kept in the transaction that does it. */
-  async startAfterCreate(phase: PlanPhase, made: () => void) {
-    await this.finishes.readReviews(phase.plan_id);
-    const open = this.open(this.records.get(phase.plan_id));
-    const closed = this.finishes.closedDocuments(phase.plan_id);
-    if (closed.length) {
+  async startAfterCreate({ id, plan_id }: PlanPhase, made: () => void) {
+    await this.finishes.readReviews(plan_id);
+    const phase = this.records.phase(id);
+    const open = this.open(this.records.get(plan_id));
+    const closed = this.finishes.closedDocuments(plan_id);
+    const not = closed.length ? this.closedReview(closed) : this.changedText(id);
+    if (not) {
       made();
-      return this.giveUp(phase, this.closedReview(closed));
+      return this.giveUp(phase, not);
     }
     if (!open.length) return this.beginByItself(phase, made);
-    this.records.wait(phase.id, open.map((x) => x.id), made);
+    this.records.wait(id, open.map((x) => x.id), made);
   }
 
   /** The owner is not to be asked about this phase, and it does not start by itself. */
@@ -192,11 +194,19 @@ export class PlanPhases {
       if (open.some((x) => !waits.includes(x.id))) this.records.wait(phase.id, [...new Set([...waits, ...open.map((x) => x.id)])]);
       return this.finishes.mergeByItself(planId, true);
     }
+    const changed = this.changedText(phase.id);
+    if (changed) return this.giveUp(phase, changed);
     try {
       this.beginByItself(phase);
     } catch (e) {
       this.giveUp(phase, (e as Error).message);
     }
+  }
+
+  /** Claude can still change the text of a phase that waits: that starts nothing the owner has not read. Null: it is as approved. */
+  private changedText(phaseId: number): string | null {
+    const parts = this.records.notApproved(phaseId);
+    return parts.length ? `Claude changed its ${parts.join(' and ')} after you pressed "Create and start". Read it, then start it.` : null;
   }
 
   private closedReview = (repos: string[]) => `The review of the documents in ${repos.join(' and ') || 'a repo'} was closed without a merge.`;

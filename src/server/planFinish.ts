@@ -327,7 +327,9 @@ export class PlanFinishes {
       this.db.tx(() => {
         for (const x of open) this.db.run('UPDATE plan_finish_steps SET state = ?, error = NULL WHERE finish_id = ? AND ref = ?', input.leave_out.includes(x.ref) ? 'left_out' : 'waiting', id, x.ref);
         this.db.run("DELETE FROM plan_finish_steps WHERE finish_id = ? AND kind = 'start' AND state != 'made'", id);
-        if (input.start) this.db.run("INSERT INTO plan_finish_steps (finish_id, ref, kind, label) VALUES (?, 'start', 'start', ?) ON CONFLICT DO NOTHING", id, `Start phase ${phase!.position}`);
+        if (!input.start) return;
+        this.records.approve(phase!.id);
+        this.db.run("INSERT INTO plan_finish_steps (finish_id, ref, kind, label) VALUES (?, 'start', 'start', ?) ON CONFLICT DO NOTHING", id, `Start phase ${phase!.position}`);
       });
       this.records.changed(planId);
       const run = this.run(plan, id, phase?.id).catch((e) => console.error('finishing plan %s failed', planId, e)).finally(() => {
