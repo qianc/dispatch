@@ -186,8 +186,12 @@ presses a button.
   all phases, and the approved pages. Each other repo gets its own part, its pages, and the address
   of the main plan. Default folder: `docs/plans/<date>-<name>/`, unless the repo's instructions say otherwise.
   Dispatch writes them on a branch per repo and offers it for review as the owner: a pull request on
-  GitHub, a branch review for local and hosted repos. They belong to the planning session, so they
-  are reviewed and merged as a batch's are.
+  GitHub, a branch review for local and hosted repos.
+- **A documents batch per project.** A planning session has no project and no branch, and review and
+  merge need both. So the documents of each project belong to a batch of their own, "Plan documents:
+  (plan title)", linked from the plan. No agent runs in it: Dispatch writes its branch. It is reviewed
+  and merged as every batch is, and ends by itself when all its reviews are merged. If the owner
+  writes to it, an agent starts on its branch, for example to solve a conflict.
 - **The record in Dispatch is the truth; the documents are its copy** (my call). The phase list in
   the main plan is written from the record. When a phase ends, its handover and the changes the
   owner accepted go into the documents before the next phase starts, in the same way.

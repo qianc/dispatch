@@ -105,6 +105,9 @@ export function branchName(projectKey: string, sessionId: number, title: string)
   return `dispatch/${projectKey.toLowerCase()}-${sessionId}-${slug(title)}`;
 }
 
+const documentsPrompt = (title: string) =>
+  `This branch holds the documents of the plan "${title.replace(/\s+/g, ' ')}", and nothing else. Dispatch wrote them from the plan that the owner made in a planning session; no agent worked here before you. The plan in Dispatch is the truth and these files are its copy, so do not change what the plan says: Dispatch writes the folder again when the owner finishes the plan again. Do only what the owner asks for below, for example to solve a conflict with the base branch.`;
+
 const proposalSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('batch'),
@@ -865,6 +868,32 @@ export class Sessions {
     return this.store.session(session.id)!;
   }
 
+  /**
+   * A documents batch (DISP-317): the batch that a project's plan documents are reviewed and merged as.
+   * Dispatch writes its branch (`commit_docs`); no agent runs, and none is queued. It is idle from the
+   * start. An agent starts on its branch when the owner writes to it. The caller checked the worker.
+   */
+  startDocuments(project: Project, input: { title: string; worker_id: number; auto_merge: RunOptions['auto_merge'] }, startedBy: string): Session {
+    assertWritable(this.store, project.id);
+    const workerId = this.workerFor(project, input.worker_id, startedBy);
+    this.checkAccounts(workerId, null, project, this.preflight(startedBy, project, workerId));
+    const created = this.store.createSession({
+      project_id: project.id, kind: 'work', title: `Plan documents: ${input.title}`, status: 'idle', force_plan: false, branch: null,
+      initial_prompt: documentsPrompt(input.title), source_id: null, item_ids: [], claude_account: this.claudeAccountFor(project, null, undefined, workerId),
+      // base_check would start an agent only to bring the default branch in; these files are nobody else's
+      options: { ...DEFAULT_RUN_OPTIONS, worker_id: workerId, auto_merge: input.auto_merge, base_check: false },
+      worker_id: workerId, started_by: startedBy,
+    });
+    const session = this.store.updateSession(created.id, { branch: branchName(project.key, created.id, input.title) });
+    this.emitSession(session);
+    return session;
+  }
+
+  /** The text of a turn; a documents batch had none that told its first agent what the branch is for. */
+  private turnText(s: Session, text: string) {
+    return !s.sdk_session_id && this.store.documentsPlan(s.id) ? `${s.initial_prompt}\n\n${text}` : text;
+  }
+
   /** A line from Dispatch itself in a session's chat (not the owner's, not Claude's). */
   systemNote(sessionId: number, text: string) {
     this.addEvent(sessionId, { kind: 'system', text });
@@ -894,6 +923,7 @@ export class Sessions {
     const identity = this.identityOf(s);
     if (isRefusal(identity)) throw refusalError(identity);
     this.addEvent(s.id, { kind: 'system', text });
+    text = this.turnText(s, text);
     if (this.held(s) || !this.sendTurn(s.worker_id, { t: 'send', session_id: s.id, text, spec: this.spec(s, text, s.sdk_session_id, null, identity) })) {
       // its worker is away (or an update is about to stop it): the message waits, and the session resumes with it when the worker is back
       this.setStatus(s.id, 'queued', { pending_prompt: s.pending_prompt ? `${s.pending_prompt}\n\n${text}` : text });
@@ -1006,7 +1036,7 @@ export class Sessions {
     // before the message is kept: a session that may not act on GitHub now does not go on
     const identity = this.identityOf(s);
     if (isRefusal(identity)) throw refusalError(identity);
-    const text = this.userMessage(sessionId, ownText, images, opts);
+    const text = this.turnText(s, this.userMessage(sessionId, ownText, images, opts));
     const reopen = FINAL_STATUSES.includes(s.status);
     if (this.held(s) || !this.sendTurn(s.worker_id, { t: 'send', session_id: sessionId, text, spec: this.spec(s, text, s.sdk_session_id, null, identity) })) {
       // its worker is away (or an update is about to stop it): the reply waits, and the session resumes with it when the worker is back

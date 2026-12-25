@@ -11,7 +11,8 @@ import { checkQueue } from './checkQueue.ts';
 import type { GeneratorItem } from '../shared/generatorItems.ts';
 import { privatePatternsFile, redactPrivate } from '../shared/mergeMessage.ts';
 import { githubCredEnv } from '../shared/accounts.ts';
-import type { GithubCred, MergedHead, StartSpec } from '../shared/protocol.ts';
+import type { DocFile, DocsAnswer, DocsSpec, GithubCred, MergedHead, StartSpec } from '../shared/protocol.ts';
+import { docPathProblem } from '../shared/planDocs.ts';
 import { repoFolder, type Repo } from '../shared/types.ts';
 import { maxVersion, VERSION_RE } from '../shared/release.ts';
 import { diffFiles, mergedRange } from '../shared/mergedRange.ts';
@@ -164,6 +165,23 @@ async function git(args: string[], cwd?: string) {
   const r = await run('git', args, cwd);
   if (r.code !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.out}`);
   return r.out;
+}
+
+/** Empty a folder but for the files in `keep` (paths in it). A link in it goes, and is never followed. */
+async function clearDocs(dir: string, keep: Set<string>, prefix = ''): Promise<void> {
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return void await rm(dir, { force: true });
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    const path = prefix + e.name;
+    const inside = [...keep].some((k) => k.startsWith(`${path}/`));
+    if (e.isDirectory() && inside) await clearDocs(join(dir, e.name), keep, `${path}/`);
+    else if (!e.isFile() || !keep.has(path)) await rm(join(dir, e.name), { recursive: true, force: true });
+  }
+}
+
+/** The file in a worktree's git entry that says: nobody ran the repo's setup here yet. Null: not a worktree. */
+async function bareMark(wt: string): Promise<string | null> {
+  const dir = await run('git', ['rev-parse', '--absolute-git-dir'], wt);
+  return dir.code === 0 ? join(dir.out.trim(), 'dispatch-no-setup') : null;
 }
 
 /** A local merge's outcome; `check`: how the repo's check command went, when it ran */
@@ -431,7 +449,7 @@ export class Workspaces {
    * Make sure every repo of the session has its worktree; returns the cwd for Claude.
    * New worktrees are added to `created` (their setup command runs before the agent starts).
    */
-  async prepare(spec: StartSpec, created: { repo: Repo; wt: string }[] = []): Promise<string> {
+  async prepare(spec: Partial<StartSpec> & Pick<StartSpec, 'session_id' | 'kind' | 'branch' | 'repos'>, created: { repo: Repo; wt: string }[] = []): Promise<string> {
     // its agent can put a link here: removing a broken checkout would then remove what it points to
     if (spec.kind === 'plan' && isLink(this.sessionDir(spec.session_id))) await rm(this.sessionDir(spec.session_id));
     await mkdir(this.sessionDir(spec.session_id), { recursive: true });
@@ -447,6 +465,12 @@ export class Workspaces {
         if (spec.kind === 'plan' && (existsSync(wt) || isLink(wt)) && !(await this.putBack(wt, owner, base))) await rm(wt, { recursive: true, force: true });
         else if (existsSync(wt)) {
           if (spec.kind !== 'plan' && !spec.branch) await git(['checkout', '--detach', base], wt);
+          // Dispatch made it for a plan's documents, without the setup that an agent needs (DISP-317)
+          const bare = await bareMark(wt);
+          if (bare && existsSync(bare)) {
+            await rm(bare);
+            created.push({ repo, wt });
+          }
           return;
         }
         await run('git', ['worktree', 'prune'], owner);
@@ -738,6 +762,77 @@ export class Workspaces {
     if (Workspaces.isAttached(wt, repo)) return; // the branch already lives in the owner's repo
     const push = await this.withRepo(repo, () => run('git', ['push', '-u', 'origin', branch], wt), cred);
     if (push.code !== 0) throw new Error(explainRuleRefusal(push.out) ?? `git push -u origin ${branch} failed: ${push.out}`);
+  }
+
+  /**
+   * Write a plan's documents to its documents batch's branch, as one commit, and push it (DISP-317).
+   * No agent runs. `folder` then has `files` and nothing else, but the paths in `keep`. Nothing outside
+   * it is touched, and no path goes through a link: what is in the repo comes from its agents too.
+   * The push goes also when there is nothing to commit: an earlier call can have failed there.
+   */
+  async commitDocs(o: { spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; keep?: string[]; message: string; signed?: boolean; cred?: GithubCred | null }): Promise<DocsAnswer> {
+    const { repo, folder, files, spec: { session_id, branch } } = o;
+    const keep = new Set(o.keep ?? []);
+    for (const path of [folder, ...files.map((f) => f.path), ...keep]) {
+      const why = docPathProblem(path);
+      if (why) throw new Error(why);
+    }
+    if (new Set(files.map((f) => f.path)).size !== files.length) throw new Error('A document is in the list twice');
+    const created: { repo: Repo; wt: string }[] = [];
+    await this.prepare({ session_id, kind: 'work', branch, repos: [repo], github: o.cred ?? undefined }, created);
+    const wt = this.repoDir(session_id, repo);
+    const attached = Workspaces.isAttached(wt, repo);
+    return this.withRepo(repo, async () => {
+      if (created.length) await writeFile((await bareMark(wt))!, '');
+      const inFolder = (path: string) => path.startsWith(`${folder}/`);
+      const lines = async (args: string[]) => (await git([...args, '-z'], wt)).split('\0').filter(Boolean);
+      if ((await git(['branch', '--show-current'], wt)).trim() !== branch) throw new Error(`The checkout of ${repo.github_name} is not on ${branch}, so the documents were not written.`);
+      const staged = (await lines(['diff', '--cached', '--name-only', '--no-renames'])).filter((p) => !inFolder(p));
+      if (staged.length) throw new Error(`The commit would hold ${staged.slice(0, 5).join(', ')}, which ${staged.length === 1 ? 'is' : 'are'} not in ${folder}.`);
+      if (o.signed) {
+        const st = await signingStatus(wt, `${repo.github_owner}/${repo.github_name}`);
+        if (!st.ok) throw new Error(signingRefusal(`Worker ${hostname()}`, st.repo, st.detail));
+      }
+      // what the owner committed on the branch elsewhere comes first
+      if (!attached) await run('git', ['merge', '--ff-only', '--quiet', `refs/remotes/origin/${branch}`], wt);
+      const dirs = folder.split('/').map((_, i, all) => all.slice(0, i + 1).join('/'));
+      const linked = dirs.find((d) => isLink(join(wt, d)));
+      if (linked) throw new Error(`${linked} in ${repo.github_name} is a link, so the documents were not written there.`);
+      const before = (await git(['rev-parse', 'HEAD'], wt)).trim();
+      const literal = (...args: string[]) => ['--literal-pathspecs', ...args, '--', folder];
+      let sha: string | null = null;
+      try {
+        await clearDocs(join(wt, folder), keep);
+        for (const f of files) {
+          const to = join(wt, folder, f.path);
+          await mkdir(dirname(to), { recursive: true });
+          await writeFile(to, Buffer.from(f.data, 'base64'));
+        }
+        // -f: a repo can ignore its docs folder, and would then lose them without a word
+        await git(literal('add', '-A', '-f'), wt);
+        if ((await lines(['diff', '--cached', '--name-only', '--no-renames'])).length) {
+          await git(['commit', '-q', '-m', withoutPrivateWords(o.message)], wt);
+          // a hook of the repo can add to a commit
+          const strange = (await lines(['diff', '--name-only', '--no-renames', before, 'HEAD'])).filter((p) => !inFolder(p));
+          if (strange.length) throw new Error(`The commit would hold ${strange.slice(0, 5).join(', ')}, which ${strange.length === 1 ? 'is' : 'are'} not in ${folder}.`);
+          sha = (await git(['rev-parse', 'HEAD'], wt)).trim();
+        }
+      } catch (e) {
+        // as it was: the next call, or the owner's agent, finds no half-written documents
+        await run('git', ['reset', '-q', before], wt); // nothing else was staged
+        await rm(join(wt, folder), { recursive: true, force: true });
+        await run('git', literal('checkout', '-q', before), wt);
+        throw e;
+      }
+      if (attached) return { sha }; // the branch already lives in the owner's repo
+      const base = await run('git', ['merge-base', '--is-ancestor', 'HEAD', `refs/remotes/origin/${repo.default_branch}`], wt);
+      const there = await run('git', ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], wt);
+      if (base.code !== 0 && there.out.trim() !== (sha ?? (await git(['rev-parse', 'HEAD'], wt)).trim())) {
+        const push = await run('git', ['push', '-u', 'origin', branch], wt);
+        if (push.code !== 0) throw new Error(explainRuleRefusal(push.out) ?? `git push -u origin ${branch} failed: ${push.out}`);
+      }
+      return { sha };
+    }, o.cred);
   }
 
   /**

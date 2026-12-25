@@ -641,6 +641,10 @@ export class Store {
   planSessionId(planId: number): number | undefined {
     return this.db.get<{ session_id: number }>('SELECT session_id FROM plans WHERE id = ?', planId)?.session_id;
   }
+  /** The plan whose documents this batch holds. */
+  documentsPlan(sessionId: number): number | undefined {
+    return this.db.get<{ plan_id: number }>('SELECT plan_id FROM plan_documents WHERE session_id = ?', sessionId)?.plan_id;
+  }
   phaseNoteSessionId(noteId: number): number | undefined {
     return this.db.get<{ session_id: number }>('SELECT pl.session_id FROM plan_phase_notes n JOIN plan_phases p ON p.id = n.phase_id JOIN plans pl ON pl.id = p.plan_id WHERE n.id = ?', noteId)?.session_id;
   }
