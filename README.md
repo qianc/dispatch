@@ -193,7 +193,10 @@ started from Activity; the planning chat above picks the next batch and is somet
 - *What it can do.* It has a checkout of each repo in a folder of its own, set to the newest default
   branch at every message. It reads the code and the trackers, can run a project there and look at
   its screens in a browser, and asks you what is open. It has no GitHub access and no way to publish
-  code, and it does not change items. A dev server it leaves running is stopped at the end of a turn.
+  code, and it does not change items. It has no MCP server but
+  Dispatch's own, whatever your Claude settings, plugins or claude.ai connect. A dev server that it
+  leaves running as a background task of Claude is stopped at the end of a turn; one that a command
+  detached by itself (`nohup … &`) is not, and Claude is told not to do that.
 - *Pages.* Its mockups, diagrams and pictures come in the session's **Pages** tab, each with all its
   versions. An open page has two modes: **Use** (try it: buttons and screens work) and **Comment**
   (tap a place and say what should change). **Phone** and **Desktop** set the width.

@@ -332,7 +332,7 @@ export function planPrompt(spec: StartSpec, context: { label: string; text: stri
     '- Work in `_plan`, beside the checkouts: it is yours and stays as long as the plan is open. To base a mockup on a real screen, copy that front end into `_plan` and change the copy. Leave out its `.git` (e.g. `rsync -a --exclude .git ./web/ _plan/web/`): a copied one still belongs to the checkout, and git commands in the copy would change that.',
     "- Read each repo's own rules first (below, and what they point to). Use the design system, the skill or the screenshot tool that they name.",
     ...(setup.length ? ["- The setup commands above did not run. Run a repo's setup command only when you need that repo to run."] : []),
-    '- A server that you start in the background stops when your turn ends. Start it again when you need it again.',
+    '- Start a server with `run_in_background` of the Bash tool, never with `&`, `nohup` or `setsid`: it stops when your turn ends, and Dispatch cannot stop one that was started another way. Start it again when you need it again.',
     "- Use made-up data in everything you show or run: never the owner's real data or logins.",
     '',
     '## Screens and pages',

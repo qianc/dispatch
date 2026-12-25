@@ -65,7 +65,10 @@ questions, takes pasted images, and is resumed by a message.
   This is the same trust as a work session has, not a sandbox: on a worker that runs as the owner's
   own user, a command could still reach what that user can (`docs/worker-os-user.md`). My call.
 - **Uses made-up data.** The prompt says: never the owner's real data or logins.
+- **Has no MCP server but Dispatch's own**: one from the owner's settings, a plugin or claude.ai could
+  change the tracker or publish code. Skills and plugins load, as in a work session.
 - Servers it starts are stopped at the end of its turn, so they do not keep the session "running".
+  This holds for Claude's own background tasks, not for a process that a command detached itself.
   (New: today a session's background commands run on until it closes.)
 
 ### Looking at a screen
