@@ -117,9 +117,9 @@ export type WorkerCommand =
   | { c: 'push_branch'; repo: Repo; session_id: number; branch: string; github?: GithubCred | null }
   /**
    * write a plan's documents to the branch of its documents batch, as one commit, and push it
-   * (DISP-317; capability `docs`). `replaces`: the paths in `folder` that Dispatch wrote before; those
-   * that are not in `files` go. What else is in the folder is somebody's: it stays, and is not written
-   * over. `signed`: the repo's default branch requires signed commits. Answers a DocsAnswer
+   * (DISP-317; capability `docs`). `replaces`: the paths in `folder` that Dispatch is known to have
+   * written; those that are not in `files` go. What else is in the folder is somebody's: it stays, and is
+   * not written over. `message` starts with DOCS_COMMIT. `signed`: the repo's default branch requires signed commits. Answers a DocsAnswer
    */
   | { c: 'commit_docs'; spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; replaces?: string[]; message: string; github?: GithubCred | null; signed?: boolean }
   /** `items`: the export for the repo's generate command (DISP-56), when it has one */
@@ -159,6 +159,8 @@ export type WorkerCommand =
 export interface DocsSpec { session_id: number; branch: string; project_key: string }
 /** `path`: in the plan's folder; `data`: base64 */
 export interface DocFile { path: string; data: string }
+/** How the message of each commit with a plan's documents starts: the worker knows its own commits by it. */
+export const DOCS_COMMIT = 'Plan: ';
 /** null: the branch has these files already */
 export interface DocsAnswer { sha: string | null }
 

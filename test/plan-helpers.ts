@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import WebSocket from 'ws';
 import type { StartSpec, WorkerCommand, WorkerToServer } from '../src/shared/protocol.ts';
 import { DEFAULT_RUN_OPTIONS, type Repo, type WorkerFacts } from '../src/shared/types.ts';
@@ -70,10 +70,10 @@ export function seedRepo(files: Record<string, string>) {
 }
 
 /** A worker's link to a server that the test plays, with the fake runner over real git repos. */
-export function planLink(o: { remoteBase: string; localDirs?: string[]; repoEnvDir?: string; gitEnv?: (r: Repo) => Record<string, string> }) {
+export function planLink(o: { remoteBase: string; localDirs?: string[]; repoEnvDir?: string; gitEnv?: (r: Repo) => Record<string, string>; fake?: boolean }) {
   const entry = { name: 'default', url: 'ws://127.0.0.1:1/worker', token: 'dsw_t', local_repo_dirs: o.localDirs ?? [], read_dirs: [], claude_accounts: null, github_accounts: null, releases: [], repo_env_dir: o.repoEnvDir ?? '/nonexistent' };
   const link = new ServerLink(entry, {
-    fake: true, opts: { assistantReadDirs: [] } as never, workspacesDir: mkdtempSync(join(tmpdir(), 'dsp-plan-ws-')), slots: new Slots(2),
+    fake: o.fake ?? true, opts: { assistantReadDirs: [] } as never, workspacesDir: mkdtempSync(join(tmpdir(), 'dsp-plan-ws-')), slots: new Slots(2),
     claudeAccounts: () => [], githubAccounts: [], remoteBase: o.remoteBase, secrets: new Secrets(), gitEnv: o.gitEnv ?? (() => ({})),
   });
   const sent: WorkerToServer[] = [];
@@ -125,11 +125,40 @@ export async function useTool(tools: { name: string; handler: (p: never, extra: 
 }
 
 /**
+ * The worker's own `commit_docs` over real git, for `planWorld`: the repos me/aa and me/bb, with these
+ * files in aa. What the worker refuses is only seen with this one: the fake one writes anything.
+ */
+export function realDocs(files: Record<string, string>) {
+  const base = mkdtempSync(join(tmpdir(), 'dsp-plan-gh-'));
+  const at = (name: string) => join(base, 'me', `${name}.git`);
+  for (const name of ['aa', 'bb']) {
+    const { dir } = seedRepo({ 'a.txt': 'one\n' });
+    for (const [path, text] of Object.entries(name === 'aa' ? files : {})) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text);
+    }
+    git(dir, 'add', '-f', '.');
+    git(dir, 'commit', '-q', '--allow-empty', '-m', 'files');
+    git(base, 'clone', '-q', '--bare', dir, at(name));
+  }
+  const { link } = planLink({ remoteBase: base, gitEnv: () => AS, fake: false });
+  return {
+    docs: (cmd: WorkerCommand) => link.command(cmd),
+    git: (name: string, ...a: string[]) => git(at(name), ...a),
+    /** the files on the branch of the plan's documents, with their text; {} without a branch */
+    branch: (name: string) => {
+      const [ref] = git(at(name), 'for-each-ref', '--format=%(refname:short)', '--sort=-creatordate', 'refs/heads/dispatch').split('\n').filter(Boolean);
+      return Object.fromEntries(ref ? git(at(name), 'ls-tree', '-r', '--name-only', ref).split('\n').map((f) => [f, git(at(name), 'show', `${ref}:${f}`)]) : []);
+    },
+  };
+}
+
+/**
  * A planning session whose worker and GitHub remember what was made in them: branches with their
  * files, and pull requests. `trip` makes one operation fail: before it did anything, or after (the
  * work is done, and its answer is lost). Operations: `commit_docs aa`, `pulls.create aa`, `item <title>`, …
  */
-export async function planWorld(s: Server, o: { facts?: WorkerFacts; headers?: Record<string, string> } = {}) {
+export async function planWorld(s: Server, o: { facts?: WorkerFacts; headers?: Record<string, string>; docs?: (cmd: WorkerCommand) => Promise<unknown> } = {}) {
   const branches = new Map<string, { commits: number; files: Map<string, string> }>();
   const prs: { number: number; repo: string; head: string; title: string; state: string; merged_at: string | null }[] = [];
   const ops: string[] = [];
@@ -145,6 +174,7 @@ export async function planWorld(s: Server, o: { facts?: WorkerFacts; headers?: R
   };
   const onCmd = (cmd: WorkerCommand) => op(`${cmd.c} ${'repo' in cmd ? cmd.repo?.github_name : ''}`, () => {
     if (cmd.c !== 'commit_docs') return { ok: true };
+    if (o.docs) return o.docs(cmd);
     const key = `${cmd.repo.github_name}@${cmd.spec.branch}`;
     const b = branches.get(key) ?? { commits: 0, files: new Map() };
     const next = new Map(b.files);

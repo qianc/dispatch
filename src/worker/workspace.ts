@@ -11,7 +11,7 @@ import { checkQueue } from './checkQueue.ts';
 import type { GeneratorItem } from '../shared/generatorItems.ts';
 import { privatePatternsFile, redactPrivate } from '../shared/mergeMessage.ts';
 import { githubCredEnv } from '../shared/accounts.ts';
-import type { DocFile, DocsAnswer, DocsSpec, GithubCred, MergedHead, StartSpec } from '../shared/protocol.ts';
+import { DOCS_COMMIT, type DocFile, type DocsAnswer, type DocsSpec, type GithubCred, type MergedHead, type StartSpec } from '../shared/protocol.ts';
 import { docPathProblem } from '../shared/planDocs.ts';
 import { repoFolder, type Repo } from '../shared/types.ts';
 import { maxVersion, VERSION_RE } from '../shared/release.ts';
@@ -756,8 +756,10 @@ export class Workspaces {
   /**
    * Write a plan's documents to its documents batch's branch, as one commit, and push it (DISP-317).
    * No agent runs. `replaces`: what Dispatch wrote in the folder before; what of it is not in `files`
-   * goes. Nothing else is touched, in the folder or outside it, and no path goes through a link: what
-   * is in the repo comes from its agents too. The push goes also when there is nothing to commit: an
+   * goes. A file that is there and not in it is somebody's, and is refused by name, but for what an
+   * earlier call wrote on this branch that was cut off before its answer came. Nothing else is touched,
+   * in the folder or outside it, and no path goes through a link: what is in the repo comes from its
+   * agents too. The push goes also when there is nothing to commit: an
    * earlier call can have failed there.
    */
   async commitDocs(o: { spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; replaces?: string[]; message: string; signed?: boolean; cred?: GithubCred | null }): Promise<DocsAnswer> {
@@ -797,9 +799,19 @@ export class Workspaces {
         const at = path.split('/').map((_, i, all) => all.slice(0, i + 1).join('/')).find((p) => isLink(join(wt, p)));
         if (at) throw new Error(`${at} in ${repo.github_name} is a link, so the documents were not written there.`);
       }
-      const data = files.map((f) => ({ path: `${folder}/${f.path}`, mine: known.has(f.path), bytes: Buffer.from(f.data, 'base64') }));
-      const taken = data.filter((f) => !f.mine && existsSync(join(wt, f.path)) && !(lstatSync(join(wt, f.path)).isFile() && readFileSync(join(wt, f.path)).equals(f.bytes)));
-      if (taken.length) throw new Error(`${taken.slice(0, 5).map((f) => f.path).join(', ')} in ${repo.github_name} ${taken.length === 1 ? 'is there already and is' : 'are there already and are'} not from this plan. Choose another folder for the documents.`);
+      const data = files.map((f) => ({ path: `${folder}/${f.path}`, bytes: Buffer.from(f.data, 'base64') }));
+      const base = `${attached ? 'refs/heads' : 'refs/remotes/origin'}/${repo.default_branch}`;
+      // two names that differ only in case are one file on many machines
+      const onDefault = new Map((await lines(['ls-tree', '-r', '--name-only', base])).filter((p) => !paths.includes(p) || !known.has(p.slice(folder.length + 1))).map((p) => [p.toLowerCase(), p]));
+      const taken: string[] = [];
+      for (const { path, bytes } of data) {
+        if (known.has(path.slice(folder.length + 1))) continue;
+        // on the default branch and not kept as written by Dispatch: it is the owner's, whatever is in it
+        const theirs = onDefault.get(path.toLowerCase());
+        if (theirs) taken.push(theirs);
+        else if (existsSync(join(wt, path)) && !(await this.cutOff(wt, base, path, created.length > 0)) && !(lstatSync(join(wt, path)).isFile() && readFileSync(join(wt, path)).equals(bytes))) taken.push(path);
+      }
+      if (taken.length) throw new Error(`${taken.slice(0, 5).join(', ')} in ${repo.github_name} ${taken.length === 1 ? 'is there already and is' : 'are there already and are'} not from this plan. Choose another folder for the documents, or another path for the page.`);
 
       const before = await head();
       const gone = paths.filter((p) => !given.has(p.slice(folder.length + 1)));
@@ -834,6 +846,13 @@ export class Workspaces {
       }
       return { sha };
     }, o.cred);
+  }
+
+  /** A document that a `commitDocs` left here, on the branch only, without the server hearing of it. `alone`: no agent worked here since. */
+  private async cutOff(wt: string, base: string, path: string, alone: boolean): Promise<boolean> {
+    if ((await run('git', ['cat-file', '-e', `HEAD:${path}`], wt)).code !== 0) return alone;
+    const last = await run('git', ['--literal-pathspecs', 'log', '-1', '--format=%s', `${base}..HEAD`, '--', path], wt);
+    return last.code === 0 && last.out.startsWith(DOCS_COMMIT);
   }
 
   /**

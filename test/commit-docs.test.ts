@@ -146,6 +146,26 @@ describe('what a document may not do', () => {
     expect(paths(p)).toEqual(['a.txt', 'docs/README.md', 'docs/plan-2.md', 'docs/use.md']);
   });
 
+  it('a file that somebody else committed on the branch stays; what a call left that was cut off does not', async () => {
+    const p = local();
+    await write(p, { files: [FILES[0]] });
+    const wt = p.ws.repoDir(9, p.repo);
+    mkdirSync(join(wt, FOLDER, 'pages'));
+    writeFileSync(join(wt, FOLDER, 'pages', 'sign-in.html'), 'half of i');
+    // a worker that stopped between writing and committing leaves this
+    await write(p, { replaces: ['README.md'] });
+    expect(p.git('show', `${BRANCH}:${FOLDER}/pages/sign-in.html`)).toBe('<p>one</p>');
+    writeFileSync(join(wt, FOLDER, 'mine.html'), 'mine\n');
+    git(wt, 'add', '.');
+    git(wt, 'commit', '-q', '-m', 'mine');
+    await expect(write(p, { files: [file('mine.html', 'x')] })).rejects.toThrow(/mine\.html in app is there already/);
+    expect(p.git('show', `${BRANCH}:${FOLDER}/mine.html`)).toBe('mine');
+    // an agent worked here since: what is not committed is not Dispatch's either
+    await p.ws.prepare({ session_id: 9, kind: 'work', branch: BRANCH, repos: [p.repo], github: undefined }, []);
+    writeFileSync(join(wt, FOLDER, 'new.html'), 'not committed\n');
+    await write(p, { files: [file('new.html', 'x')] }).then(() => { throw new Error('it was written over'); }, (e: Error) => expect(e.message).toMatch(/new\.html in app is there already/));
+  });
+
   it('refuses a commit with something else in it, and keeps that where it was', async () => {
     const p = local();
     await write(p);

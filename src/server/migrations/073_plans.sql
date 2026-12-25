@@ -61,7 +61,8 @@ CREATE TABLE plan_documents (
 );
 CREATE INDEX plan_documents_plan ON plan_documents(plan_id);
 
--- what Dispatch wrote in a repo for a plan. The paths are kept before they are written, the rest after
+-- what Dispatch wrote in a repo for a plan. The paths are those it is known to have written: kept after each
+-- commit, the rest at the end
 CREATE TABLE plan_doc_repos (
   plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
   repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,

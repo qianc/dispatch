@@ -3,6 +3,7 @@
 // so it can stop anywhere and go on: each step looks at what is there before it makes something.
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { DOCS_COMMIT } from '../shared/protocol.ts';
 import { DOC_FILE, docPathProblem, docsFolder, mainDocument, partDocument, type DocPart } from '../shared/planDocs.ts';
 import { FINAL_STATUSES, ITEM_TYPES, tagList, type finishCreateInput, type Plan, type PlanFinish, type PlanFinishStep, type PlanPhase, type Project, type Repo, type Session } from '../shared/types.ts';
 import { effortLevel, importanceLevel } from './assistant.ts';
@@ -170,7 +171,7 @@ export class PlanFinishes {
     }
     const problem = docPathProblem(folder);
     if (problem) throw new Error(problem);
-    if (was && was.folder !== folder) throw new Error(`The documents of ${repo.github_name} are in ${was.folder}: they stay there. Leave \`folder\` out.`);
+    if (was?.paths.length && was.folder !== folder) throw new Error(`The documents of ${repo.github_name} are in ${was.folder}: they stay there. Leave \`folder\` out.`);
     if (taken(folder)) throw new Error(`${folder} in ${repo.github_name} holds the documents of another plan: choose another folder.`);
     const pages = (d.pages ?? []).map((p): PageRef => {
       const page = this.plans.page(s, p.name);
@@ -410,25 +411,28 @@ export class PlanFinishes {
       }
       calls.at(-1)!.push(f);
     }
-    // what Dispatch may write over or take away, kept before it writes: this call can be cut off
     const before = this.written(plan.id).find((x) => x.repo_id === repo.id);
     const paths = files.map((f) => f.path);
-    const known = [...new Set([...(before?.paths ?? []), ...paths])];
     this.db.run(
-      `INSERT INTO plan_doc_repos (plan_id, repo_id, folder, paths) VALUES (?, ?, ?, ?)
-       ON CONFLICT (plan_id, repo_id) DO UPDATE SET folder = excluded.folder, paths = excluded.paths, digest = NULL`, plan.id, repo.id, d.folder, JSON.stringify(known));
+      `INSERT INTO plan_doc_repos (plan_id, repo_id, folder) VALUES (?, ?, ?)
+       ON CONFLICT (plan_id, repo_id) DO UPDATE SET folder = excluded.folder, digest = NULL`, plan.id, repo.id, d.folder);
+    // what Dispatch may write over or take away: only what a call has written that came to its end. What one
+    // that was cut off wrote, the worker sees itself: any other file is the owner's
+    let mine = before?.paths ?? [];
     for (const [i, call] of calls.entries()) {
-      const mine = call.map((f) => f.path);
+      const now = call.map((f) => f.path);
+      // the files that no call has go with the first; those of another call are left to it
+      const replaces = mine.filter((x) => now.includes(x) || (i === 0 && !paths.includes(x)));
       await this.github.commitDocs(this.store.session(batch.id)!, repo, {
-        folder: d.folder, files: call.map((f) => ({ path: f.path, data: f.data.toString('base64') })),
-        // the files that no call has go with the first; those of another call are left to it
-        replaces: known.filter((x) => mine.includes(x) || (i === 0 && !paths.includes(x))),
-        message: `Plan: ${plan.title}${calls.length > 1 ? ` (${i + 1} of ${calls.length})` : ''}`,
+        folder: d.folder, files: call.map((f) => ({ path: f.path, data: f.data.toString('base64') })), replaces,
+        message: `${DOCS_COMMIT}${plan.title}${calls.length > 1 ? ` (${i + 1} of ${calls.length})` : ''}`,
       });
+      mine = [...new Set([...mine.filter((x) => !replaces.includes(x)), ...now])];
+      this.db.run('UPDATE plan_doc_repos SET paths = ? WHERE plan_id = ? AND repo_id = ?', JSON.stringify(mine), plan.id, repo.id);
     }
     const pr = await this.github.review(this.store.session(batch.id)!, repo);
     this.db.tx(() => {
-      this.db.run('UPDATE plan_doc_repos SET paths = ?, digest = ?, pages = ?, session_id = ? WHERE plan_id = ? AND repo_id = ?', JSON.stringify(paths), this.digest(d, texts.get(d.repo_id)!), JSON.stringify(d.pages), batch.id, plan.id, repo.id);
+      this.db.run('UPDATE plan_doc_repos SET digest = ?, pages = ?, session_id = ? WHERE plan_id = ? AND repo_id = ?', this.digest(d, texts.get(d.repo_id)!), JSON.stringify(d.pages), batch.id, plan.id, repo.id);
       this.step(id, `doc:${repo.id}`, { state: 'made', url: pr && `/pr/${pr.id}` });
     });
   }
