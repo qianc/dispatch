@@ -59,7 +59,6 @@ export const PAGE_BRIDGE = `(() => {
   };
 
   // ---------- comment mode: the page does not notice a tap ----------
-  // a pointer everywhere: iOS sends no click for what does not look like it can be clicked.
   // A disabled control gets no events, so its parent does, and elementFromPoint finds the control.
   const still = new CSSStyleSheet();
   const STILL = '* { cursor: pointer !important; -webkit-user-select: none !important; user-select: none !important } :disabled { pointer-events: none !important }';
@@ -74,20 +73,34 @@ export const PAGE_BRIDGE = `(() => {
     still.replaceSync(STILL);
     return el;
   };
-  const hold = (e) => {
-    if (!commenting || !e.isTrusted || e.target === host) return;
-    e.stopImmediatePropagation();
-    // not for touches: the page still scrolls
-    if (e.type === 'mousedown' || e.type === 'click' || e.type === 'dblclick' || e.type === 'submit') e.preventDefault();
-    if (e.type !== 'click') return;
-    // a click from the keyboard has no place
-    const at = e.detail ? elementAt(e.clientX, e.clientY) : e.target;
+  const take = (e, placed) => {
+    const at = placed ? elementAt(e.clientX, e.clientY) : e.target;
     if (!at || at === host) return;
     const el = at.closest('button, a, summary, svg') || at;
     const r = el.getBoundingClientRect();
-    pick(el, e.detail ? e.clientX : r.left + r.width / 2, e.detail ? e.clientY : r.top + r.height / 2);
+    pick(el, placed ? e.clientX : r.left + r.width / 2, placed ? e.clientY : r.top + r.height / 2);
   };
-  for (const t of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click', 'dblclick', 'auxclick', 'submit']) addEventListener(t, hold, true);
+  // the tap is taken when the finger lifts, not at its click: WebKit on a phone sends no click for an
+  // element that does nothing. A finger that moves scrolls the page (pointercancel, or too far away).
+  let down = null, taken = 0;
+  const hold = (e) => {
+    if (!commenting || !e.isTrusted || e.target === host) return;
+    e.stopImmediatePropagation();
+    if (e.type === 'pointerdown') down = e.isPrimary ? { x: e.clientX, y: e.clientY } : null;
+    if (e.type === 'pointercancel') down = null;
+    if (e.type === 'pointerup' && e.pointerType !== 'mouse' && down && e.isPrimary && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 10) {
+      taken = Date.now();
+      take(e, true);
+    }
+    // no click after a tap that is taken: the sheet that opens over the page would get it
+    if (e.type === 'touchend' && e.cancelable && Date.now() - taken < 100) e.preventDefault();
+    // not for touchstart: the page still scrolls
+    if (e.type === 'mousedown' || e.type === 'click' || e.type === 'dblclick' || e.type === 'submit') e.preventDefault();
+    // the click of a tap that is taken already; one from a keyboard or a screen reader is not
+    if (e.type !== 'click' || Date.now() - taken < 1000) return;
+    take(e, e.detail > 0);
+  };
+  for (const t of ['pointerdown', 'pointerup', 'pointercancel', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click', 'dblclick', 'auxclick', 'submit']) addEventListener(t, hold, true);
 
   // ---------- the pins ----------
   const host = document.createElement('dispatch-pins');

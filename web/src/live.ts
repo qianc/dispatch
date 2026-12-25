@@ -259,6 +259,9 @@ export function apply(qc: QueryClient, e: LiveEvent) {
       qc.invalidateQueries({ queryKey: ['session-tests', e.session_id] });
       qc.invalidateQueries({ queryKey: ['inbox'] });
       return;
+    case 'pages':
+      qc.invalidateQueries({ queryKey: ['plan-pages', e.session_id] });
+      return;
     case 'update':
       qc.invalidateQueries({ queryKey: ['update'] });
       return;

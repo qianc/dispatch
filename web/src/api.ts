@@ -1,5 +1,5 @@
 import type {
-  Attention, FailedSession, GithubAccess, GithubAccessAccount, GithubPermission, InputAnswer, ItemImage, Item, ManualTest, Orchestration, PendingInput, Project, PullRequest, ReleaseChannel, Repo, Schedule, Session, SessionEvent, Source,
+  Attention, FailedSession, GithubAccess, GithubAccessAccount, GithubPermission, InputAnswer, ItemImage, Item, ManualTest, Orchestration, PageComment, PendingInput, PlanPage, Project, PullRequest, ReleaseChannel, Repo, Schedule, Session, SessionEvent, Source,
 } from '../../src/shared/types.ts';
 import type { SessionAccess } from './access.ts';
 import type { ClaudeAccountInfo } from '../../src/shared/accounts.ts';
@@ -110,7 +110,12 @@ export interface SessionDetail {
   orchestration?: Orchestration | null;
   /** a step's batch: the orchestration and step it is part of */
   part_of?: PartOf | null;
+  /** a planning session: the projects it plans for (DISP-317) */
+  plan?: { project_keys: string[] } | null;
 }
+
+/** A planning session's pages, and the comments on them: drafts only for who drives it (DISP-317). */
+export interface SessionPages { pages: PlanPage[]; comments: PageComment[] }
 
 /** A session's manual tests (DISP-314), for who may drive it. */
 export interface SessionManualTests {

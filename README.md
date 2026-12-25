@@ -13,6 +13,8 @@ A personal, Linear-style tracker for your projects that also runs **Claude Code*
   another session.
 - Or open a **planning chat**: Claude reads the code and the tracker and proposes the next batch as
   a card you edit and start.
+- Or **plan a change** first, also over several projects: Claude reads the code, asks what is open and
+  shows mockups that you click through on your phone. Tap a place on a page to comment on it.
 - Sessions are normal multi-turn Claude Code. Claude's questions and plan approvals show up as
   cards, with a **push notification** to your phone. **Activity** shows all running work across
   projects and the open item discussions (drag one left, or **Close** on desktop, to close it; one
@@ -182,6 +184,25 @@ hold, in progress or in review, and it cannot take an item off hold. It can tria
 scope says so. The run shows in the session list, and its last message is the result. Times are in
 the server's time zone: `TZ`, default `UTC` in Docker (see [Configuration](#configuration)). A run missed while the server was down
 starts when the server is back, if that is less than 6 hours after its time.
+
+**Planning session.** To work out a change before anything is built, also over several projects:
+**Activity → Plan a change**. You give the topic (a few words are enough), the projects, and the
+model and effort (as set for the orchestrator, unless you pick others). It is a session of its own,
+started from Activity; the planning chat above picks the next batch and is something else.
+
+- *What it can do.* It has a checkout of each repo in a folder of its own, set to the newest default
+  branch at every message. It reads the code and the trackers, can run a project there and look at
+  its screens in a browser, and asks you what is open. It has no GitHub access and no way to publish
+  code, and it does not change items. A dev server it leaves running is stopped at the end of a turn.
+- *Pages.* Its mockups, diagrams and pictures come in the session's **Pages** tab, each with all its
+  versions. An open page has two modes: **Use** (try it: buttons and screens work) and **Comment**
+  (tap a place and say what should change). **Phone** and **Desktop** set the width.
+- *Comments* stay unsent, and only you see them, until you press **Send**: then they go to the
+  session together, as one message. The next version answers each one: done, or not done and why.
+- *Pages are sealed.* A page is one file that loads nothing from elsewhere. It runs in a frame that
+  cannot read Dispatch, act as you or load anything from the network, and it does not open outside Dispatch.
+- *It needs* a worker of this version with a Chrome or Chromium: `BROWSER_PATH`, or else the usual
+  places (see [Configuration](#configuration)). A worker without one is named when you press **Start**.
 
 **Orchestrator.** For a goal that takes several batches, also over several projects: **Activity →
 New orchestration**. You give the goal, the projects it may work in, how many batches may run at

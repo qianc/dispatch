@@ -32,10 +32,11 @@ describe.skipIf(!exe)('comment mode in a page', () => {
   });
 
   let n = 0;
-  async function open(body: string) {
+  async function open(body: string, first?: () => void) {
     const { id } = await p.publish(`Page ${++n}`, `<!doctype html>${body}`);
     await page?.close();
     page = await browser.newPage({ hasTouch: true });
+    if (first) await page.addInitScript(first);
     errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
@@ -99,6 +100,35 @@ describe.skipIf(!exe)('comment mode in a page', () => {
     expect((await picks()).map((x) => x.text)).toEqual(['button "Later"', 'field "Email"', 'heading "Sign in"']);
     // it did not go into the field
     expect(await frame.evaluate(() => document.activeElement?.tagName)).toBe('BODY');
+  });
+
+  // WebKit on a phone sends no click for plain text, only the pointer events
+  it('takes a tap that brings no click, and not a scroll or a pinch', async () => {
+    // before the bridge listens: it gets no click, and we see if the browser made one
+    await open(`<style>body { margin: 0; height: 3000px }</style><p id="x">Text</p>`, () => {
+      Object.assign(window, { clicks: 0 });
+      addEventListener('click', (e) => { (window as unknown as { clicks: number }).clicks++; e.stopImmediatePropagation(); }, true);
+    });
+    await mode('comment');
+    const f = (await (await page.$('iframe'))!.boundingBox())!;
+    const touch = await page.context().newCDPSession(page);
+    const send = (type: string, points: [number, number][]) => touch.send('Input.dispatchTouchEvent', { type: type as 'touchStart', touchPoints: points.map(([x, y], id) => ({ x: f.x + 2 + x, y: f.y + 2 + y, id })) });
+    await send('touchStart', [[20, 25]]);
+    await send('touchEnd', []);
+    await expect.poll(picks).toHaveLength(1);
+    // a late click would hit the sheet that opens over the page
+    await page.waitForTimeout(400);
+    expect(await frame.evaluate('clicks')).toBe(0);
+    // a finger that moves
+    await send('touchStart', [[20, 300]]);
+    for (const y of [280, 200, 100]) await send('touchMove', [[20, y]]);
+    await send('touchEnd', []);
+    // two fingers
+    await send('touchStart', [[20, 200], [120, 200]]);
+    await send('touchEnd', []);
+    await page.waitForTimeout(200);
+    expect(await frame.evaluate('scrollY')).toBeGreaterThan(0);
+    expect(await picks()).toHaveLength(1);
   });
 
   it('names the screen: the nearest data-screen, else the hash, else the first visible heading', async () => {

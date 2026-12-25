@@ -186,6 +186,7 @@ export function sessionRoutes(app: FastifyInstance, ctx: Ctx) {
       // an orchestrator's plan and steps; for a step's batch, which orchestration and step it is
       orchestration: s.kind === 'orchestrator' && store.orchestration(s.id) ? orchestrator.view(s.id) : null,
       part_of: orchestrator.partOf(s),
+      plan: s.kind === 'plan' ? { project_keys: store.planProjects(s.id).map((p) => p.key) } : null,
       // a failed session (DISP-81): why, the session that retries it, and the open discussion of it
       failure: s.status === 'failed' ? {
         reason: failureReason(s, store.lastError(s.id)),
