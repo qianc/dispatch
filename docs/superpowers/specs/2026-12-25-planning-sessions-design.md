@@ -94,8 +94,10 @@ other document. Publishing the same name again makes a new version.
 
 **Sealed off.** Page content is untrusted. It runs scripts, so mockups are interactive, but in a
 sandboxed frame with an origin of its own: no cookies, no storage, no access to Dispatch, no
-network, no popups, no top-level navigation. The response carries that policy itself, so opening
-the address directly is no way around it. Today every response forbids being framed; only the route
+network, no popups, no top-level navigation. Dispatch's own page keeps the frame from leaving for another
+address, so the route answers only a request from a frame: a page opened directly could send itself
+away (tested in Chrome and WebKit). That needs a browser that says what it loads a page for (iOS
+16.4 or newer), and https or localhost. Today every response forbids being framed; only the route
 that serves these pages may be framed, and only by Dispatch itself.
 
 **The Pages tab** of the session lists them with version and time. A page opens full screen, with a
