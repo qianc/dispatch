@@ -57,7 +57,9 @@ CREATE INDEX plan_phase_items_phase ON plan_phase_items(phase_id);
 CREATE TABLE plan_documents (
   plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  session_id INTEGER NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE
+  session_id INTEGER NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
+  -- Dispatch turned its auto-merge on for a phase that waits: that one goes off again, no other
+  merges INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX plan_documents_plan ON plan_documents(plan_id);
 
@@ -68,6 +70,8 @@ CREATE TABLE plan_doc_repos (
   repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
   folder TEXT NOT NULL,
   paths TEXT NOT NULL DEFAULT '[]',
+  -- those of the last review that was merged: what is left of `paths` when the next one is closed
+  merged TEXT NOT NULL DEFAULT '[]',
   -- of the documents that are on the branch now; null: none were written to the end
   digest TEXT,
   pages TEXT NOT NULL DEFAULT '[]',

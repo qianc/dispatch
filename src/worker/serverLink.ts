@@ -716,7 +716,7 @@ export class ServerLink {
     const outside = folders.find((f) => !insideDirs(f, this.entry.local_repo_dirs, '/'));
     if (outside) throw new Error(`${outside} is outside the folders this worker allows for server ${this.entry.name}`);
     // leftovers / tidy only look at real folders, so they run in fake mode too
-    if (this.shared.fake && !local && cmd.c === 'commit_docs') return { sha: 'fa4e'.repeat(10) } satisfies DocsAnswer;
+    if (this.shared.fake && !local && cmd.c === 'commit_docs') return { sha: 'fa4e'.repeat(10), head: 'fa4e'.repeat(10) } satisfies DocsAnswer;
     if (this.shared.fake && !local && !['read_file', 'inspect_local_repo', 'leftovers', 'tidy', 'check_login', 'make_title', 'self_update'].includes(cmd.c)) return { ok: true };
     switch (cmd.c) {
       case 'self_update':

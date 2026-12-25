@@ -158,36 +158,39 @@ export class PlanPhases {
 
   /** "Create and start": now, or once the documents are merged. `made` is kept in the transaction that does it. */
   async startAfterCreate(phase: PlanPhase, made: () => void) {
+    await this.finishes.readReviews(phase.plan_id);
     const open = this.open(this.records.get(phase.plan_id));
+    const closed = this.finishes.closedDocuments(phase.plan_id);
+    if (closed.length) {
+      made();
+      return this.giveUp(phase, this.closedReview(closed));
+    }
     if (!open.length) return this.beginByItself(phase, made);
     this.records.wait(phase.id, open.map((x) => x.id), made);
   }
 
   /** The owner is not to be asked about this phase, and it does not start by itself. */
   putOff(phaseId: number) {
-    const p = this.records.phase(phaseId);
     this.records.later(phaseId);
-    if (p.start_when_merged) this.mergeByItself(p.plan_id, false);
   }
 
   /** A phase that waits for the documents: it starts at the last merge, and not when one was closed. */
   private startMerged(planId: number) {
     const plan = this.records.get(planId);
     const phase = plan.phases.find((p) => p.start_when_merged);
-    if (!phase) return;
+    if (!phase) return this.finishes.mergeByItself(planId, false);
     // while the documents are being written, or that stopped halfway, nothing of them is merged
-    if (['running', 'stopped', 'stopped_old'].includes(finishState(plan))) return this.mergeByItself(planId, false, HALF);
+    if (['running', 'stopped', 'stopped_old'].includes(finishState(plan))) return this.finishes.mergeByItself(planId, false, HALF);
     const open = this.open(plan);
     const waits = this.records.waitsFor(phase.id);
     const closed = waits.map((id) => this.store.pr(id)).filter((x) => x?.state !== 'merged' && x?.state !== 'open');
     if (closed.length) {
-      const repos = closed.flatMap((x) => (x ? [x.repo_full_name] : [])).join(' and ');
-      return this.giveUp(phase, `The review of the documents in ${repos || 'a repo'} was closed without a merge.`);
+      return this.giveUp(phase, this.closedReview(closed.flatMap((x) => (x ? [x.repo_full_name] : []))));
     }
     if (open.length) {
       // the documents changed meanwhile, in a new review: that one counts too
       if (open.some((x) => !waits.includes(x.id))) this.records.wait(phase.id, [...new Set([...waits, ...open.map((x) => x.id)])]);
-      return this.mergeByItself(planId, true);
+      return this.finishes.mergeByItself(planId, true);
     }
     try {
       this.beginByItself(phase);
@@ -196,23 +199,13 @@ export class PlanPhases {
     }
   }
 
+  private closedReview = (repos: string[]) => `The review of the documents in ${repos.join(' and ') || 'a repo'} was closed without a merge.`;
+
   /** It does not start by itself: the plan says why, and one push does. */
   private giveUp(phase: PlanPhase, why: string) {
     const plan = this.records.get(phase.plan_id);
     this.records.gaveUp(phase.id, `Phase ${phase.position} did not start by itself. ${why}`);
-    this.mergeByItself(plan.id, false);
     this.tell(plan, phase, 'planPhases.notStarted', `${line(plan.title)}: phase ${phase.position} did not start`, why);
-  }
-
-  /** The documents merge by themselves only while a phase waits for them. */
-  private mergeByItself(planId: number, on: boolean, why = on ? 'A phase starts once this is merged: Dispatch merges it when its checks pass.' : 'No phase waits for this any more: it is merged when you say so.') {
-    const half = this.finishes.halfWritten(planId);
-    for (const d of this.records.get(planId).documents) {
-      const s = this.store.session(d.session_id)!;
-      if (!d.prs.some((x) => x.state === 'open') || (s.options.auto_merge !== 'off') === on || (on && d.prs.some((x) => x.state === 'open' && half.includes(x.repo)))) continue;
-      this.sessions.setOptions(s.id, { auto_merge: on ? 'github' : 'off' }, why);
-      if (on) void this.github.syncSession(this.store.session(s.id)!).catch((e) => console.warn('reading the reviews of session %s failed: %s', s.id, (e as Error).message));
-    }
   }
 
   /** A batch whose reviews are all merged is through; one that an agent works in ends its turn first. */

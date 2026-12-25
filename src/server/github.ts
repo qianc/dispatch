@@ -1408,12 +1408,25 @@ export class GitHub {
     return this.hub.cmd<DocsAnswer>(s.worker_id, { c: 'commit_docs', spec: { session_id: s.id, branch: s.branch!, project_key: s.project_key! }, repo, ...docs, github: acting?.cred ?? this.credOf(s), ...(signed ? { signed } : {}) });
   }
 
-  /** The review of this batch's branch in a repo: the one that is there, else a new one. Null: the branch has nothing to review. */
-  async review(s: Session, repo: Repo): Promise<PullRequest | null> {
+  /** Did this merged pull request hold a commit below its last one? */
+  private async mergedWith(s: Session, repo: Repo, pr: PullRequest, sha: string): Promise<boolean> {
+    const t = this.target(repo);
+    const octo = t && pr.number > 0 && pr.head_sha ? this.as(s, repo, 'read').octo : null;
+    return !!octo && this.within(octo, { owner: t!.owner, repo: t!.repo }, sha, [pr.head_sha!]);
+  }
+
+  /**
+   * The review of this batch's branch in a repo, with its commit `head`: the one that is there, else a
+   * new one. Null: the branch has nothing to review. 'over': its review was closed, or merged without
+   * this commit, so nobody would see it.
+   */
+  async review(s: Session, repo: Repo, head: string): Promise<PullRequest | 'over' | null> {
     const there = await this.syncRepo(s, repo);
     this.flushMergeNotice(s.id);
-    const found = there.find((p) => p.state === 'open') ?? there.at(0);
-    if (found) return found;
+    const open = there.find((p) => p.state === 'open');
+    if (open) return open;
+    for (const p of there) if (p.state === 'merged' && (p.head_sha === head || await this.mergedWith(s, repo, p, head))) return p;
+    if (there.length) return 'over';
     try {
       return await this.createPr(s, repo.id);
     } catch (e) {

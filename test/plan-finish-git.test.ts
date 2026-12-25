@@ -1,6 +1,6 @@
 // DISP-317: Finish through the worker's real commit_docs and real git. The fake worker of the other tests
 // writes whatever it is told: what must never be written over can only be seen here.
-import { mkdtempSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -118,6 +118,27 @@ describe('what Dispatch wrote', () => {
     expect(failed()).toBeUndefined();
     expect(p.prs.filter((x) => x.repo === 'aa')).toHaveLength(2);
     expect(real.git('aa', 'log', '--all', '--format=%s', '--', 'docs/README.md').split('\n')).toHaveLength(3);
+  });
+
+  it('in a review that was closed is not Dispatch\'s any more: a file the owner made there since stays', async () => {
+    await setup();
+    await propose('docs');
+    await p.create();
+    await p.onGitHub('close', 'aa');
+    const wt = mkdtempSync(join(tmpdir(), 'dsp-plan-own-'));
+    real.git('aa', 'worktree', 'add', '-q', wt, 'main');
+    mkdirSync(join(wt, 'docs'));
+    writeFileSync(join(wt, 'docs', 'README.md'), 'by hand\n');
+    git(wt, 'add', '.');
+    git(wt, 'commit', '-q', '-m', 'mine');
+    real.git('aa', 'worktree', 'remove', wt);
+    await propose(undefined, [], 'Two.');
+    await p.create();
+    expect(failed()).toMatch(/^docs\/README\.md in aa is there already/);
+    await propose('docs/plan', [], 'Two.');
+    await p.create();
+    expect(failed()).toBeUndefined();
+    expect(real.branch('aa')).toMatchObject({ 'docs/README.md': 'by hand', 'docs/plan/README.md': expect.stringContaining('Two.') });
   });
 
   it('of a call that was cut off is written over: also when the plan changed meanwhile', async () => {

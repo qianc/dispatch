@@ -68,8 +68,8 @@ describe.each([['GitHub', () => github()], ['local', () => local()], ['local, in
     expect(p.git('log', '-1', '--format=%s', BRANCH)).toBe('Plan: Shared sign-in');
     expect(p.git('rev-parse', 'main')).toBe(main);
     expect(paths(p, 'main')).toEqual(['a.txt']);
-    // the same again: nothing new
-    expect(await write(p)).toEqual({ sha: null });
+    // the same again: nothing new, and where it is
+    expect(await write(p)).toMatchObject({ sha: null, head: sha });
     expect(commits(p)).toBe(2);
   });
 
@@ -87,7 +87,7 @@ describe.each([['GitHub', () => github()], ['local', () => local()], ['local, in
     const calls: Extra[] = [{ files: [FILES[0]], replaces: ['README.md'] }, { files: [FILES[1]], replaces: ['pages/sign-in.html'] }];
     for (const c of calls) expect((await write(p, c)).sha).toBeTruthy();
     expect(paths(p)).toEqual(['a.txt', `${FOLDER}/README.md`, `${FOLDER}/pages/sign-in.html`]);
-    for (const c of calls) expect(await write(p, c)).toEqual({ sha: null });
+    for (const c of calls) expect(await write(p, c)).toMatchObject({ sha: null });
   });
 });
 
@@ -211,8 +211,8 @@ describe('the owner\'s things', () => {
   it('writes documents that the repo ignores', async () => {
     const p = local({ '.gitignore': 'docs/\n' });
     // and says so, each time
-    expect(await write(p)).toEqual({ sha: expect.any(String), ignored: true });
-    expect(await write(p)).toEqual({ sha: null, ignored: true });
+    expect(await write(p)).toMatchObject({ sha: expect.any(String), ignored: true });
+    expect(await write(p)).toMatchObject({ sha: null, ignored: true });
     expect(paths(p)).toContain(`${FOLDER}/README.md`);
   });
 
@@ -236,7 +236,7 @@ describe('the owner\'s things', () => {
     await expect(write(p)).rejects.toThrow(/push/);
     expect(p.git('branch', '--list', BRANCH)).toBe('');
     writeFileSync(join(bare, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    expect(await write(p)).toEqual({ sha: null });
+    expect(await write(p)).toMatchObject({ sha: null });
     expect(paths(p)).toContain(`${FOLDER}/README.md`);
     expect(commits(p)).toBe(2);
   });
@@ -272,7 +272,7 @@ describe('the worker\'s command', () => {
     const r = repo(1, 'app', { github_owner: 'local', local_path: dir });
     const cmd = { c: 'commit_docs' as const, spec: { session_id: 9, branch: BRANCH, project_key: 'AA' }, repo: r, folder: FOLDER, files: FILES, message: 'Plan' };
     const ok = planLink({ remoteBase: '/nonexistent', localDirs: [dir], gitEnv: () => AS });
-    expect(await ok.link.command(cmd)).toEqual({ sha: git(dir, 'rev-parse', BRANCH) });
+    expect(await ok.link.command(cmd)).toEqual({ sha: git(dir, 'rev-parse', BRANCH), head: git(dir, 'rev-parse', BRANCH) });
     const no = planLink({ remoteBase: '/nonexistent', localDirs: [] });
     await expect(no.link.command(cmd)).rejects.toThrow(/outside the folders/);
   });

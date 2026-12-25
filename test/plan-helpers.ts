@@ -160,7 +160,7 @@ export function realDocs(files: Record<string, string>) {
  */
 export async function planWorld(s: Server, o: { facts?: WorkerFacts; headers?: Record<string, string>; docs?: (cmd: WorkerCommand) => Promise<unknown> } = {}) {
   const branches = new Map<string, { commits: number; files: Map<string, string> }>();
-  const prs: { number: number; repo: string; head: string; title: string; state: string; merged_at: string | null }[] = [];
+  const prs: { number: number; repo: string; head: string; title: string; state: string; merged_at: string | null; sha?: string }[] = [];
   const ops: string[] = [];
   /** `mergeable` null: GitHub still works it out, so nothing merges by itself */
   const world = { trip: (_op: string): 'before' | 'after' | null => null, mergeable: true as boolean | null };
@@ -181,11 +181,14 @@ export async function planWorld(s: Server, o: { facts?: WorkerFacts; headers?: R
     for (const p of cmd.replaces ?? []) next.delete(`${cmd.folder}/${p}`);
     for (const f of cmd.files) next.set(`${cmd.folder}/${f.path}`, Buffer.from(f.data, 'base64').toString());
     const flat = (m: Map<string, string>) => JSON.stringify([...m].sort());
-    if (flat(next) === flat(b.files)) return { sha: null };
+    if (flat(next) === flat(b.files)) return { sha: null, head: `sha${b.commits}` };
     branches.set(key, { commits: b.commits + 1, files: next });
-    return { sha: `sha${b.commits + 1}` };
+    return { sha: `sha${b.commits + 1}`, head: `sha${b.commits + 1}` };
   });
-  const gh = (pr: (typeof prs)[number]) => ({ data: { ...pr, html_url: `https://github.com/me/${pr.repo}/pull/${pr.number}`, mergeable: world.mergeable, mergeable_state: world.mergeable === null ? 'unknown' : 'clean', head: { ref: pr.head, sha: `head${pr.number}` } } });
+  /** the commit a branch is at; a review that ended stays where it was */
+  const tip = (pr: (typeof prs)[number]) => pr.sha ?? `sha${branches.get(`${pr.repo}@${pr.head}`)?.commits ?? 1}`;
+  const end = (pr: (typeof prs)[number], merged: boolean) => Object.assign(pr, { sha: tip(pr), state: 'closed', merged_at: merged ? '2026-01-02T00:00:00Z' : null });
+  const gh = (pr: (typeof prs)[number]) => ({ data: { ...pr, html_url: `https://github.com/me/${pr.repo}/pull/${pr.number}`, mergeable: world.mergeable, mergeable_state: world.mergeable === null ? 'unknown' : 'clean', head: { ref: pr.head, sha: tip(pr) } } });
   const calls = fakeGithub(s.ctx, {
     pulls: {
       list: (a: { repo: string; head: string }) => op(`pulls.list ${a.repo}`, () => ({ data: prs.filter((p) => p.repo === a.repo && a.head === `me:${p.head}`).map((p) => gh(p).data) })),
@@ -196,10 +199,12 @@ export async function planWorld(s: Server, o: { facts?: WorkerFacts; headers?: R
         return gh(prs.at(-1)!);
       }),
       merge: (a: { repo: string; pull_number: number }) => op(`pulls.merge ${a.repo}`, () => {
-        Object.assign(prs.find((p) => p.number === a.pull_number)!, { state: 'closed', merged_at: '2026-01-02T00:00:00Z' });
+        end(prs.find((p) => p.number === a.pull_number)!, true);
         return { data: { merged: true } };
       }),
     },
+    // nothing here is ahead of a review that ended, but what was pushed after it
+    repos: { compareCommits: async () => ({ data: { status: 'ahead', behind_by: 0 } }) },
     paginate: async () => [],
     checks: { listForRef: async () => ({ data: { check_runs: [] } }) },
   });
@@ -236,12 +241,13 @@ export async function planWorld(s: Server, o: { facts?: WorkerFacts; headers?: R
     for (const d of plan().documents) await s.ctx.github.syncSession(s.ctx.store.session(d.session_id)!);
     await settle();
   };
-  /** the owner merges or closes a review on GitHub */
+  /** the owner merges or closes a review on GitHub, and Dispatch has not read it yet */
+  const unseen = (what: 'merge' | 'close', repo: string) => void end(prs.find((x) => x.repo === repo && x.state === 'open')!, what === 'merge');
   const onGitHub = async (what: 'merge' | 'close', repo: string) => {
-    Object.assign(prs.find((x) => x.repo === repo && x.state === 'open')!, { state: 'closed', merged_at: what === 'merge' ? '2026-01-02T00:00:00Z' : null });
+    unseen(what, repo);
     await sync();
   };
   /** what waits for the current turn of the event loop has run */
   const settle = () => new Promise((r) => setTimeout(r, 5));
-  return { ...p, sync, onGitHub, settle, world, branches, prs, ops, calls, plan, phases, proposal, propose, create: create_, items };
+  return { ...p, sync, onGitHub, unseen, settle, world, branches, prs, ops, calls, plan, phases, proposal, propose, create: create_, items };
 }

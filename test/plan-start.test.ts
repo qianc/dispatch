@@ -126,6 +126,41 @@ describe('Create and start', () => {
     expect([orchestrations().length, statuses()[0], pushes('planPhases.notStarted').length]).toEqual([0, 'ready', 1]);
   });
 
+  it('starts nothing when a review was closed on GitHub and Dispatch had not seen that yet', async () => {
+    await setup();
+    p.unseen('merge', 'aa');
+    p.unseen('close', 'bb');
+    const { items } = p.proposal();
+    await p.propose({ items: [...items, { ...items[0], title: 'Third' }] });
+    await p.create({ start: true });
+    expect(p.items('AA').map((i) => i.title)).toContain('Third');
+    expect([orchestrations().length, statuses()[0]]).toEqual([0, 'ready']);
+    expect(phase(1)).toMatchObject({ start_when_merged: false, start_note: expect.stringMatching(/me\/bb was closed without a merge/) });
+    expect(p.plan().proposal).toBeNull();
+    // the owner still can
+    expect((await start()).status).toBe(200);
+  });
+
+  it('starts nothing when the owner leaves out the documents of a review that was closed', async () => {
+    await setup();
+    await p.onGitHub('merge', 'aa');
+    await p.onGitHub('close', 'bb');
+    await p.propose();
+    const doc = p.plan().proposal!.steps[0];
+    expect(doc.label).toContain('bb');
+    await p.create({ start: true, leave_out: [doc.ref] });
+    expect([orchestrations().length, statuses()[0], phase(1).start_note]).toEqual([0, 'ready', expect.stringMatching(/me\/bb was closed without a merge/)]);
+  });
+
+  it('starts at once when the reviews were merged on GitHub and Dispatch had not seen that yet', async () => {
+    await setup({ mergeable: null });
+    for (const repo of ['aa', 'bb']) p.unseen('merge', repo);
+    const { items } = p.proposal();
+    await p.propose({ items: [...items, { ...items[0], title: 'Third' }] });
+    await p.create({ start: true });
+    expect([orchestrations().length, statuses()[0]]).toEqual([1, 'running']);
+  });
+
   it('starts after a restart of the server between the merge and the start, once', async () => {
     await setup({ start: true, mergeable: null });
     s.ctx.github.onPrChange = null; // the server went away right after the merges
@@ -212,6 +247,42 @@ describe('Create and start', () => {
     await p.sync();
     await p.sync();
     expect([p.prs.map((x) => x.state), orchestrations().length, statuses()[0]]).toEqual([['closed', 'closed'], 1, 'running']);
+  });
+
+  it.each([
+    ['dropped', () => status(1, 'dropped', { reason: 'No need' })],
+    ['marked done', () => status(1, 'done')],
+    ['merged into another one', async () => {
+      await p.rpc('propose_phase_removal', { phase: phase(1).id, into: phase(2).id, reason: 'One thing' });
+      return s.call('POST', `/phase-removals/${p.plan().removal!.id}`, { accept: true, version: p.plan().version });
+    }],
+    ['put off', () => s.call('POST', `/plan-records/${p.plan().id}/phases/${phase(1).id}/later`, {})],
+  ])('merges nothing by itself any more once the phase that waited is %s', async (_n, end) => {
+    await setup({ start: true, mergeable: null });
+    expect(batch(0).options.auto_merge).toBe('github');
+    expect((await end()).status).toBe(200);
+    await p.settle();
+    expect([batch(0), batch(1)].map((b) => b.options.auto_merge)).toEqual(['off', 'off']);
+    p.world.mergeable = true;
+    await p.sync();
+    expect([p.prs.map((x) => x.state), orchestrations().length]).toEqual([['open', 'open'], 0]);
+  });
+
+  it('an auto-merge that Dispatch did not turn on stays as it is, on or off', async () => {
+    await setup({ mergeable: null });
+    s.ctx.sessions.setOptions(batch(0).id, { auto_merge: 'local' }, 'by the owner');
+    s.ctx.phases.resume();
+    await status(1, 'done');
+    await p.settle();
+    expect([batch(0), batch(1)].map((b) => b.options.auto_merge)).toEqual(['local', 'off']);
+  });
+
+  it('one that was turned off since stays off', async () => {
+    await setup({ start: true, mergeable: null });
+    s.ctx.sessions.setOptions(batch(0).id, { auto_merge: 'off' }, 'by somebody');
+    s.ctx.phases.resume();
+    await p.sync();
+    expect([batch(0), batch(1)].map((b) => b.options.auto_merge)).toEqual(['off', 'github']);
   });
 
   it('the owner can take the start back', async () => {

@@ -270,6 +270,71 @@ describe('Create', () => {
     expect(p.prs.filter((x) => x.state === 'open').map((x) => x.repo)).toEqual(['aa', 'bb']);
   });
 
+  describe('while GitHub knows more than Dispatch', () => {
+    const files = (repo: string) => [...p.branches].filter(([k]) => k.startsWith(`${repo}@`)).map(([, b]) => [b.commits, [...b.files.values()].some((t) => t.includes('Changed.'))]);
+    const again = async (body: Record<string, unknown> = {}) => {
+      const [doc, part] = p.proposal().documents;
+      await p.propose({ documents: [{ ...doc, body: 'Changed.' }, part] });
+      await p.create(body);
+    };
+
+    it.each(['merge', 'close'] as const)('a review that was ended there (%s) gets no more commits: the change gets a review of its own', async (what) => {
+      await setup();
+      await p.propose();
+      await p.create();
+      p.unseen(what, 'aa');
+      await again();
+      expect(p.plan().proposal).toBeNull();
+      expect(files('aa')).toEqual([[1, false], [1, true]]);
+      expect(p.prs.filter((x) => x.repo === 'aa').map((x) => x.state)).toEqual(['closed', 'open']);
+      expect(p.plan().documents.filter((d) => d.project_key === 'AA').map((d) => d.prs.map((x) => x.state))).toEqual([[what === 'merge' ? 'merged' : 'closed'], ['open']]);
+    });
+
+    it('also when it is merged while the change is written', async () => {
+      await setup();
+      await p.propose();
+      await p.create();
+      let once = 0;
+      p.world.trip = (o) => {
+        if (o === 'commit_docs aa' && !once++) p.unseen('merge', 'aa');
+        return null;
+      };
+      await again();
+      expect(p.plan().proposal).toBeNull();
+      expect(p.prs.filter((x) => x.repo === 'aa').map((x) => x.state)).toEqual(['closed', 'open']);
+      expect(files('aa').at(-1)).toEqual([1, true]);
+    });
+
+    it('a merge that has the change is enough', async () => {
+      await setup();
+      await p.propose();
+      await p.create();
+      let writes = 0;
+      p.world.trip = (o) => {
+        if (o === 'commit_docs aa') writes++;
+        else if (o === 'pulls.list aa' && writes === 1) { writes++; p.unseen('merge', 'aa'); }
+        return null;
+      };
+      await again();
+      expect(p.plan().proposal).toBeNull();
+      expect(p.prs.filter((x) => x.repo === 'aa')).toHaveLength(1);
+      expect(p.plan().documents.find((d) => d.project_key === 'AA')!.prs).toMatchObject([{ state: 'merged' }]);
+    });
+
+    it('a review that cannot be read stops it, before anything is made', async () => {
+      await setup();
+      await p.propose();
+      await p.create();
+      p.world.trip = (o) => (o === 'pulls.list aa' ? 'before' : null);
+      const [doc, part] = p.proposal().documents;
+      await p.propose({ documents: [{ ...doc, body: 'Changed.' }, part] });
+      const r = await p.create();
+      expect(r).toMatchObject({ status: 502, data: { error: expect.stringMatching(/^The reviews of the documents could not be read/) } });
+      expect(files('aa')).toEqual([[1, false]]);
+      expect(p.plan().proposal!.running).toBe(false);
+    });
+  });
+
   it('documents above 10 MB go in several commits, one after the other', async () => {
     await setup();
     const big = (c: string) => `<p>${c.repeat(6 * 1024 * 1024)}</p>`;

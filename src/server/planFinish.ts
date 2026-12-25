@@ -47,7 +47,7 @@ const oneTitle = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
 const slug = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'page';
 const json = <T>(v: unknown) => JSON.parse(String(v)) as T;
 
-interface Written { repo_id: number; folder: string; paths: string[]; digest: string | null; pages: PageRef[]; session_id: number | null }
+interface Written { repo_id: number; folder: string; paths: string[]; merged: string[]; digest: string | null; pages: PageRef[]; session_id: number | null }
 
 export class PlanFinishes {
   private store: Store;
@@ -103,7 +103,7 @@ export class PlanFinishes {
 
   private written(planId: number): Written[] {
     return this.db.all<Record<string, unknown>>('SELECT * FROM plan_doc_repos WHERE plan_id = ? ORDER BY repo_id', planId).map((r) => ({
-      repo_id: Number(r.repo_id), folder: String(r.folder), paths: json<string[]>(r.paths), digest: r.digest as string | null, pages: json<PageRef[]>(r.pages), session_id: r.session_id === null ? null : Number(r.session_id),
+      repo_id: Number(r.repo_id), folder: String(r.folder), paths: json<string[]>(r.paths), merged: json<string[]>(r.merged), digest: r.digest as string | null, pages: json<PageRef[]>(r.pages), session_id: r.session_id === null ? null : Number(r.session_id),
     }));
   }
 
@@ -236,6 +236,39 @@ export class PlanFinishes {
     return documents.filter((d) => written.some((w) => w.repo_id === d.repo_id && (w.digest !== this.digest(d, texts.get(d.repo_id)!) || this.closed(w)))).map((d) => d.repo);
   }
 
+  /** The repos (owner/name) whose last review was closed without a merge. */
+  closedDocuments(planId: number): string[] {
+    return this.written(planId).filter((w) => this.closed(w)).map((w) => this.store.repo(w.repo_id)!).map((r) => `${r.github_owner}/${r.github_name}`);
+  }
+
+  /** The reviews as they are now: the owner can have merged or closed one that Dispatch has not read since. */
+  async readReviews(planId: number, projectKey?: string) {
+    const at = this.records.get(planId).documents.filter((d) => (!projectKey || d.project_key === projectKey) && (!d.prs.length || d.prs.some((x) => x.state === 'open')));
+    try {
+      for (const d of at) await this.github.syncSession(this.store.session(d.session_id)!);
+    } catch (e) {
+      throw new SessionError(`The reviews of the documents could not be read: ${(e as Error).message}`, 502);
+    }
+  }
+
+  /**
+   * The documents merge by themselves only while a phase waits for them. What Dispatch turned on it turns
+   * off; an auto-merge that somebody else turned on, or off, stays as it is.
+   */
+  mergeByItself(planId: number, on: boolean, why = on ? 'A phase starts once this is merged: Dispatch merges it when its checks pass.' : 'No phase waits for this any more: it is merged when you say so.') {
+    const half = this.halfWritten(planId);
+    const mine = this.db.all<{ session_id: number }>('SELECT session_id FROM plan_documents WHERE plan_id = ? AND merges', planId).map((r) => r.session_id);
+    for (const d of this.records.get(planId).documents) {
+      const s = this.store.session(d.session_id)!;
+      const open = d.prs.filter((x) => x.state === 'open');
+      const is = s.options.auto_merge !== 'off';
+      if (on === mine.includes(s.id) || (on && (is || !open.length || open.some((x) => half.includes(x.repo))))) continue;
+      this.db.run('UPDATE plan_documents SET merges = ? WHERE session_id = ?', Number(on), s.id);
+      if (is !== on && (open.length || !FINAL_STATUSES.includes(s.status))) this.sessions.setOptions(s.id, { auto_merge: on ? 'github' : 'off' }, why);
+      if (on) void this.github.syncSession(this.store.session(s.id)!).catch((e) => console.warn('reading the reviews of session %s failed: %s', s.id, (e as Error).message));
+    }
+  }
+
   /** Where the plan's documents are read, the main one first: those that were merged. */
   addresses(plan: Plan): string[] {
     const main = (w: Written) => Number(w.repo_id === plan.main_repo_id);
@@ -281,8 +314,40 @@ export class PlanFinishes {
 
   /** Create, and Continue after it stopped: check everything, then make what is left. It answers when the making begins. */
   async create(id: number, input: Create): Promise<number> {
+    const { id: planId } = this.finish(id).plan;
+    if (this.records.making.has(planId)) throw new SessionError('Dispatch is making it already.', 409);
+    this.records.making.add(planId);
+    try {
+      this.asked(id, input);
+      // a phase may wait for these documents: they do not merge in the middle of this
+      this.mergeByItself(planId, false, HALF);
+      // which batch a document goes to depends on them, and whether a phase may start
+      await this.readReviews(planId);
+      const { plan, open, phase } = this.asked(id, input);
+      this.db.tx(() => {
+        for (const x of open) this.db.run('UPDATE plan_finish_steps SET state = ?, error = NULL WHERE finish_id = ? AND ref = ?', input.leave_out.includes(x.ref) ? 'left_out' : 'waiting', id, x.ref);
+        this.db.run("DELETE FROM plan_finish_steps WHERE finish_id = ? AND kind = 'start' AND state != 'made'", id);
+        if (input.start) this.db.run("INSERT INTO plan_finish_steps (finish_id, ref, kind, label) VALUES (?, 'start', 'start', ?) ON CONFLICT DO NOTHING", id, `Start phase ${phase!.position}`);
+      });
+      this.records.changed(planId);
+      const run = this.run(plan, id, phase?.id).catch((e) => console.error('finishing plan %s failed', planId, e)).finally(() => {
+        this.records.making.delete(planId);
+        this.runs.delete(planId);
+        this.records.changed(planId);
+      });
+      this.runs.set(planId, run);
+      return planId;
+    } catch (e) {
+      this.records.making.delete(planId);
+      // what happened to the plan meanwhile has waited for this
+      this.records.changed(planId);
+      throw e;
+    }
+  }
+
+  /** What the owner asks to make, if it can be made as things are now: a refusal makes nothing. */
+  private asked(id: number, input: Create) {
     const { plan, proposal } = this.finish(id);
-    if (this.records.making.has(plan.id)) throw new SessionError('Dispatch is making it already.', 409);
     if (input.version !== plan.version || proposal.plan_version !== plan.version) throw new SessionError(STALE_PLAN, 409);
     const open = proposal.steps.filter((x) => x.state !== 'made' && x.kind !== 'start');
     const strange = input.leave_out.find((ref) => !open.some((x) => x.ref === ref));
@@ -291,27 +356,8 @@ export class PlanFinishes {
     const phase = this.target(plan);
     if (input.start && !phase) throw new SessionError('There is no phase that can start now.', 409);
     if (!steps.length && !input.start && proposal.steps.every((x) => x.state !== 'made') && proposal.steps.length) throw new SessionError('Everything is left out: there is nothing to make.');
-
-    this.records.making.add(plan.id);
-    try {
-      this.check(plan, proposal, steps, input.start);
-      this.db.tx(() => {
-        for (const x of open) this.db.run('UPDATE plan_finish_steps SET state = ?, error = NULL WHERE finish_id = ? AND ref = ?', input.leave_out.includes(x.ref) ? 'left_out' : 'waiting', id, x.ref);
-        this.db.run("DELETE FROM plan_finish_steps WHERE finish_id = ? AND kind = 'start' AND state != 'made'", id);
-        if (input.start) this.db.run("INSERT INTO plan_finish_steps (finish_id, ref, kind, label) VALUES (?, 'start', 'start', ?) ON CONFLICT DO NOTHING", id, `Start phase ${phase!.position}`);
-      });
-    } catch (e) {
-      this.records.making.delete(plan.id);
-      throw e;
-    }
-    this.records.changed(plan.id);
-    const run = this.run(plan, id, phase?.id).catch((e) => console.error('finishing plan %s failed', plan.id, e)).finally(() => {
-      this.records.making.delete(plan.id);
-      this.runs.delete(plan.id);
-      this.records.changed(plan.id);
-    });
-    this.runs.set(plan.id, run);
-    return plan.id;
+    this.check(plan, proposal, steps, input.start);
+    return { plan, open, phase };
   }
 
   /** Everything that can be known before the first step: a refusal makes nothing. */
@@ -387,17 +433,19 @@ export class PlanFinishes {
     this.db.run('UPDATE plan_finish_steps SET state = ?, error = ?, url = ? WHERE finish_id = ? AND ref = ?', x.state, x.error ?? null, x.url ?? null, id, ref);
   }
 
-  private async makeDocuments(plan: Plan, id: number, d: Doc, texts: Map<number, string>) {
+  private async makeDocuments(plan: Plan, id: number, d: Doc, texts: Map<number, string>, again = false): Promise<void> {
     const project = this.projectOf(d);
     const repo = this.store.repo(d.repo_id)!;
     const session = this.store.session(plan.session_id)!;
+    // what is above it took its time: a review can have ended since
+    await this.readReviews(plan.id, project.key);
     const batch = this.batch(plan, d) ?? this.db.tx(() => {
       // auto-merge comes with the start step: a plan that stopped halfway merges nothing
       const made = this.sessions.startDocuments(project, { title: plan.title, worker_id: session.worker_id!, auto_merge: 'off' }, session.started_by!);
       this.db.run('INSERT INTO plan_documents (plan_id, project_id, session_id) VALUES (?, ?, ?)', plan.id, project.id, made.id);
       return made;
     });
-    // a phase may wait for its merge: not in the middle of this
+    // not in the middle of this, whoever turned it on
     if (batch.options.auto_merge !== 'off') this.sessions.setOptions(batch.id, { auto_merge: 'off' }, HALF);
     this.records.changed(plan.id);
 
@@ -420,12 +468,19 @@ export class PlanFinishes {
     }
     const before = this.written(plan.id).find((x) => x.repo_id === repo.id);
     const paths = files.map((f) => f.path);
-    this.db.run(
-      `INSERT INTO plan_doc_repos (plan_id, repo_id, folder) VALUES (?, ?, ?)
-       ON CONFLICT (plan_id, repo_id) DO UPDATE SET folder = excluded.folder, digest = NULL`, plan.id, repo.id, d.folder);
     // what Dispatch may write over or take away: only what a call has written that came to its end. What one
-    // that was cut off wrote, the worker sees itself: any other file is the owner's
-    let mine = before?.paths ?? [];
+    // that was cut off wrote, the worker sees itself: any other file is the owner's. In a new batch it is
+    // what was merged: what only a closed review had is not in the repo
+    const landed = before && this.closed(before) ? before.merged : before?.paths ?? [];
+    const fresh = before?.session_id !== batch.id;
+    let mine = fresh ? landed : before!.paths;
+    const start = mine;
+    const keep = () => this.db.run('UPDATE plan_doc_repos SET paths = ? WHERE plan_id = ? AND repo_id = ?', JSON.stringify(mine), plan.id, repo.id);
+    this.db.run(
+      `INSERT INTO plan_doc_repos (plan_id, repo_id, folder, paths, merged, session_id) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (plan_id, repo_id) DO UPDATE SET folder = excluded.folder, digest = NULL, paths = excluded.paths, merged = excluded.merged, session_id = excluded.session_id`,
+      plan.id, repo.id, d.folder, JSON.stringify(mine), JSON.stringify(fresh ? landed : before!.merged), batch.id);
+    let head = '';
     let ignored = false;
     for (const [i, call] of calls.entries()) {
       const now = call.map((f) => f.path);
@@ -437,11 +492,19 @@ export class PlanFinishes {
       });
       ignored ||= !!answer.ignored;
       mine = [...new Set([...mine.filter((x) => !replaces.includes(x)), ...now])];
-      this.db.run('UPDATE plan_doc_repos SET paths = ? WHERE plan_id = ? AND repo_id = ?', JSON.stringify(mine), plan.id, repo.id);
+      keep();
+      head = answer.head;
     }
-    const pr = await this.github.review(this.store.session(batch.id)!, repo);
+    const pr = await this.github.review(this.store.session(batch.id)!, repo, head);
+    if (pr === 'over') {
+      // the review ended while this was written, without it: it goes in a new one
+      if (again) throw new Error(`The review of the documents in ${d.repo} was ended while they were written. Try again.`);
+      mine = start;
+      keep();
+      return this.makeDocuments(plan, id, d, texts, true);
+    }
     this.db.tx(() => {
-      this.db.run('UPDATE plan_doc_repos SET digest = ?, pages = ?, session_id = ?, ignored = ? WHERE plan_id = ? AND repo_id = ?', this.digest(d, texts.get(d.repo_id)!), JSON.stringify(d.pages), batch.id, Number(ignored), plan.id, repo.id);
+      this.db.run('UPDATE plan_doc_repos SET digest = ?, pages = ?, ignored = ? WHERE plan_id = ? AND repo_id = ?', this.digest(d, texts.get(d.repo_id)!), JSON.stringify(d.pages), Number(ignored), plan.id, repo.id);
       this.step(id, `doc:${repo.id}`, { state: 'made', url: pr && `/pr/${pr.id}` });
     });
   }
