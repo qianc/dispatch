@@ -8,6 +8,7 @@ import { waitsOnOwner } from '../../../src/shared/attention.ts';
 import { crossProjectSummary } from '../../../src/shared/types.ts';
 import { Page } from '../components/Layout.tsx';
 import { NextSteps } from '../components/nextSteps.tsx';
+import { openTestCount, useFinalizeGroups } from '../components/manualTests.tsx';
 import { FailedActions } from '../components/failedActions.tsx';
 import { PrOpenedBy } from '../components/PrState.tsx';
 import { Button, Card, Chip, Empty, ErrorText, Section, cx, timeAgo } from '../components/ui.tsx';
@@ -77,6 +78,7 @@ function FailedCard({ s }: { s: FailedSession }) {
 export function Inbox() {
   const { data } = useQuery({ queryKey: ['inbox'], queryFn: () => api.get<InboxData>('/inbox') });
   const { data: worker } = useQuery({ queryKey: ['worker'], queryFn: () => api.get<{ connected: boolean }>('/worker'), refetchInterval: 15_000 });
+  const testsLeft = openTestCount(useFinalizeGroups().data);
   if (!data) return <Page title="Inbox"><Empty>Loading…</Empty></Page>;
   const sessionById = new Map(data.sessions.map((s) => [s.id, s]));
   const checking = data.idle.filter((s) => !waitsOnOwner(s.attention));
@@ -151,6 +153,13 @@ export function Inbox() {
         </Section>
       )}
       </div>
+      {/* the phone's way to the manual tests for later (DISP-314) */}
+      <Card className="mt-5">
+        <Link to="/finalize" className="flex items-center gap-2 px-3 py-2.5 active:bg-raised">
+          <span className="flex-1">Finalize</span>
+          {testsLeft > 0 && <span className="text-[13px] text-faint">{testsLeft}</span>}
+        </Link>
+      </Card>
     </Page>
   );
 }

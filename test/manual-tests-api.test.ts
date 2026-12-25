@@ -80,7 +80,7 @@ describe('manual tests', () => {
     expect(await card(x.id)).toBeUndefined();
     const group = (await list()).find((g) => g.session.id === x.id)!;
     expect(group).toMatchObject({ session: { id: x.id, title: 'Import flow', kind: 'work', project_key: 'MAN', ended_at: r.data.ended_at }, project_keys: ['MAN'] });
-    expect(Object.keys(group.session).sort()).toEqual(['ended_at', 'id', 'kind', 'project_key', 'title']);
+    expect(Object.keys(group.session).sort()).toEqual(['ended_at', 'id', 'kind', 'project_key', 'status', 'title']);
     expect(group.tests).toHaveLength(1);
     expect((await of(x.id)).can_move).toBe(false);
   });

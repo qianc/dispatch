@@ -9,6 +9,7 @@ import { useVeryWide, useWide } from '../wide.ts';
 import { Icon, icons } from './icons.tsx';
 import { cx } from './ui.tsx';
 import { Notices } from './Notices.tsx';
+import { openTestCount, useFinalizeGroups } from './manualTests.tsx';
 import type { Orchestration } from '../../../src/shared/types.ts';
 import { liveGroups, OPEN_STATUSES, waitingCount } from '../activity.ts';
 import { byName } from '../projectOrder.ts';
@@ -131,6 +132,7 @@ function Sidebar({ inbox, live, tabs }: { inbox?: Inbox; live: Session[]; tabs: 
   const { data: projects = [] } = useQuery({ queryKey: ['projects'], queryFn: () => api.get<ProjectSummary[]>('/projects'), enabled: wide });
   // same query as the Activity page: tells a paused orchestrator from one that waits for its steps
   const { data: orchestrations = [] } = useQuery({ queryKey: ['orchestrations'], queryFn: () => api.get<Orchestration[]>('/orchestrations'), enabled: wide });
+  const testsLeft = openTestCount(useFinalizeGroups(wide).data);
   const [width, setWidth] = useState(savedSidebarWidth);
   if (!wide) return null;
   const { needs, running: runningNow, waiting: waitingNow, queued: queuedNow } = liveGroups(live, inbox, orchestrations);
@@ -146,6 +148,8 @@ function Sidebar({ inbox, live, tabs }: { inbox?: Inbox; live: Session[]; tabs: 
       <div className="px-4 h-[52px] flex items-center font-semibold tracking-tight">Dispatch</div>
       <nav className="side-tabs px-2" aria-label="Main">{tabs}</nav>
       <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-4">
+        {/* manual tests for later (DISP-314): a quiet count, not something that needs you now */}
+        <div className="mt-2">{row('/finalize', <><span className="flex-1">Finalize</span>{testsLeft > 0 && <span className="text-[11px] text-faint">{testsLeft}</span>}</>, 'finalize')}</div>
         {needs.length > 0 && (
           <SideGroup title="Needs you">
             {needs.slice(0, 10).map((n) => row(`/s/${n.id}`, <>

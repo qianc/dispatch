@@ -2,7 +2,7 @@
 import { createElement } from 'react';
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_RUN_OPTIONS, type ManualTest, type Session } from '../src/shared/types.ts';
+import { DEFAULT_RUN_OPTIONS, type FinalizeGroup, type ManualTest, type Session } from '../src/shared/types.ts';
 import { attentionOf } from '../src/shared/attention.ts';
 import type { SessionDetail, SessionManualTests } from '../web/src/api.ts';
 import { renderPage, stubBrowser, textOf } from './web-render.ts';
@@ -11,12 +11,19 @@ vi.mock('../web/src/wide.ts', () => ({ useWide: () => true, useVeryWide: () => t
 
 let SessionView: typeof import('../web/src/pages/Session.tsx').SessionView;
 let SessionTests: typeof import('../web/src/components/manualTests.tsx').SessionTests;
+let openTestCount: typeof import('../web/src/components/manualTests.tsx').openTestCount;
+let Finalize: typeof import('../web/src/pages/Finalize.tsx').Finalize;
+let Inbox: typeof import('../web/src/pages/Inbox.tsx').Inbox;
+let Layout: typeof import('../web/src/components/Layout.tsx').Layout;
 let NextSteps: typeof import('../web/src/components/nextSteps.tsx').NextSteps;
 beforeEach(async () => {
   vi.resetModules();
   stubBrowser();
   ({ SessionView } = await import('../web/src/pages/Session.tsx'));
-  ({ SessionTests } = await import('../web/src/components/manualTests.tsx'));
+  ({ SessionTests, openTestCount } = await import('../web/src/components/manualTests.tsx'));
+  ({ Finalize } = await import('../web/src/pages/Finalize.tsx'));
+  ({ Inbox } = await import('../web/src/pages/Inbox.tsx'));
+  ({ Layout } = await import('../web/src/components/Layout.tsx'));
   ({ NextSteps } = await import('../web/src/components/nextSteps.tsx'));
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -83,6 +90,87 @@ describe('on the session page', () => {
     const other = textOf(page(session(), [test()], false));
     expect(other).not.toContain('Upload a CSV');
     expect(other).not.toContain('Add a test');
+  });
+});
+
+const group = (tests: ManualTest[], over: Partial<FinalizeGroup['session']> = {}): FinalizeGroup => ({
+  session: { id: 7, title: 'Import flow', kind: 'work', project_key: 'P', status: 'completed', ended_at: new Date(Date.now() - 2 * 86400_000 - 1000).toISOString(), ...over }, project_keys: ['P'], tests,
+});
+const listed = (groups: FinalizeGroup[]) => {
+  const qc = new QueryClient();
+  qc.setQueryData(['manual-tests'], groups);
+  return qc;
+};
+
+describe('what each test offers, on both pages', () => {
+  const row = (t: ManualTest) => renderPage(createElement(SessionTests, { session: session() }), { qc: seeded([t]) });
+
+  it('an open one: tick it, say it failed, edit or delete it', () => {
+    const html = row(test());
+    expect(html).toMatch(/<input type="checkbox"[^>]*aria-label="Upload a CSV"/);
+    expect(html).not.toContain('checked=""');
+    expect(textOf(html)).toMatch(/It failed Edit Delete/);
+  });
+
+  it('a ticked one can be unticked, but not fail', () => {
+    const html = row(test({ state: 'passed' }));
+    expect(html).toContain('checked=""');
+    expect(textOf(html)).not.toContain('It failed');
+    expect(textOf(html)).toMatch(/Edit Delete/);
+  });
+
+  it('a failed one links to its bug, and only goes', () => {
+    const html = row(test({ state: 'failed', item: { id: 9, key: 'P-9' } }));
+    expect(html).toContain('href="/items/9"');
+    expect(textOf(html)).toContain('Failed: P-9');
+    expect(textOf(html)).not.toMatch(/It failed|Edit/);
+    expect(html).not.toContain('type="checkbox"');
+    expect(textOf(row(test({ state: 'failed' })))).toContain('Failed. Its bug was deleted.');
+  });
+});
+
+describe('the Finalize page', () => {
+  it('lists the open tests per session, and folds the done ones', () => {
+    const html = renderPage(createElement(Finalize), { qc: listed([group([test(), test({ id: 2, quote: '', note: 'Sign out', state: 'passed' })])]) });
+    expect(html).toMatch(/<h1[^>]*>Finalize<\/h1>/);
+    expect(html).toMatch(/<a[^>]*href="\/s\/7"[^>]*>.*?Import flow/);
+    expect(textOf(html)).toContain('completed 2d ago');
+    expect(html).toMatch(/<input type="checkbox"[^>]*aria-label="Upload a CSV"/);
+    expect(html).toMatch(/<details[^>]*><summary[^>]*>Done \(1\)<\/summary>.*Sign out.*<\/details>/);
+    expect(html).not.toMatch(/<details[^>]*open/);
+  });
+
+  it('says how a session ended that was not completed', () => {
+    expect(textOf(renderPage(createElement(Finalize), { qc: listed([group([test()], { status: 'stopped' })]) }))).toContain('stopped 2d ago');
+  });
+
+  it('says so when there is nothing to do', () => {
+    expect(textOf(renderPage(createElement(Finalize), { qc: listed([]) }))).toContain('Nothing to finalize.');
+  });
+
+  it('counts the open tests only', () => {
+    expect(openTestCount([group([test(), test({ id: 2, state: 'passed' })]), group([test({ id: 3 }), test({ id: 4, state: 'failed' })])])).toBe(2);
+    expect(openTestCount(undefined)).toBe(0);
+  });
+});
+
+describe('the way to the Finalize page', () => {
+  const entry = (el: Parameters<typeof renderPage>[0], tests: ManualTest[]) => {
+    const qc = listed(tests.length ? [group(tests)] : []);
+    qc.setQueryData(['inbox'], { inputs: [], sessions: [], idle: [], failed: [], prs: [], cleanup: null });
+    const html = renderPage(el, { qc });
+    return { link: /<a[^>]*href="\/finalize"[^>]*>.*?<\/a>/.exec(html)?.[0] ?? '', text: textOf(html) };
+  };
+
+  it('the menu and the Inbox link to it with a quiet count, which is no "needs you"', () => {
+    for (const el of [() => createElement(Layout), () => createElement(Inbox)]) {
+      const { link, text } = entry(el(), [test(), test({ id: 2 }), test({ id: 3, state: 'passed' })]);
+      expect(textOf(link)).toBe('Finalize 2');
+      expect(link).toMatch(/text-faint[^>]*>2</);
+      expect(text).not.toMatch(/2 waiting/);
+      expect(textOf(entry(el(), []).link)).toBe('Finalize');
+    }
+    expect(entry(createElement(Inbox), [test()]).text).toContain('Nothing needs you right now.');
   });
 });
 

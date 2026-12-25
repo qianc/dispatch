@@ -46,7 +46,7 @@ export function manualTestRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/manual-tests', async (req) => store.endedWithOpenTests()
     .filter((s) => canDrive(req.principal!, s, users.installOwner))
     .map((s): FinalizeGroup => ({
-      session: { id: s.id, title: s.title, kind: s.kind, project_key: s.project_key, ended_at: s.ended_at },
+      session: { id: s.id, title: s.title, kind: s.kind, project_key: s.project_key, status: s.status, ended_at: s.ended_at },
       project_keys: projectKeys(s),
       tests: store.manualTests(s.id),
     })));

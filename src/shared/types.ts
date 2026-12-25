@@ -785,7 +785,7 @@ export interface ManualTest {
 }
 /** An ended session with open tests, on the Finalize page. */
 export interface FinalizeGroup {
-  session: Pick<Session, 'id' | 'title' | 'kind' | 'project_key' | 'ended_at'>;
+  session: Pick<Session, 'id' | 'title' | 'kind' | 'project_key' | 'status' | 'ended_at'>;
   /** where a bug can go */
   project_keys: string[];
   /** all its tests, closed ones too */

@@ -15,6 +15,10 @@ A personal, Linear-style tracker for your projects that also runs **Claude Code*
   projects and the open item discussions (drag one left, or **Close** on desktop, to close it; one
   untouched for 10 days drops out). Its search box finds older chats by their words, project, kind
   and dates.
+- **Manual tests for later**: select text in one of Claude's messages (or tap **Add a test**) to note
+  what you still have to test by hand, then **Move to Finalize**: the session is complete and leaves
+  your Inbox, and its tests wait on the **Finalize** page until you tick them off. A failed one
+  reopens the session with what you saw, or becomes a bug. The list never sends a push.
 - If a worker's Claude account is logged out, the session shows the steps to sign in again on that
   machine and a **Retry** that resumes the session where it stopped. Settings shows each account's
   state.
