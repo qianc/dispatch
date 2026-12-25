@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { MAX_PAGE_BYTES, PAGE_CSP } from '../src/shared/pages.ts';
+import { MAX_PAGE_BYTES, PAGE_CSP, pageKind } from '../src/shared/pages.ts';
 import type { LiveEvent } from '../src/shared/types.ts';
 import { checkPage } from '../src/worker/browser.ts';
 import { exe } from './browser-helpers.ts';
@@ -210,4 +210,15 @@ it('lets others read pages, and tells open screens', async () => {
   expect((await s.call('GET', '/sessions/999/pages', undefined, as('bob'))).status).toBe(404);
   await p.w.close();
   await s.app.close();
+});
+
+it('what a page is, is told by its first tag, and at once for any number of comments', () => {
+  const kind = (text: string) => pageKind(new TextEncoder().encode(text));
+  for (const html of ['<!doctype html><p>a', '\uFEFF \n<html>', '<!-- a --> <!----><!-- <b> -->\n<div>', '<P>']) expect(kind(html), html).toBe('html');
+  for (const other of ['', 'text', '<!-- a -->', '<!-- never closed <p>', '<!-- a --> text <p>', '<?xml version="1.0"?>', '< p>']) expect(kind(other), other).toBeNull();
+  const start = performance.now();
+  // a pattern that can split these in many ways takes seconds for 30, and for ever for more
+  expect(kind('<!--' + '--><!--'.repeat(28) + 'x')).toBeNull();
+  expect(kind('<!--' + '--><!--'.repeat(500_000) + 'x')).toBeNull();
+  expect(performance.now() - start).toBeLessThan(1500);
 });

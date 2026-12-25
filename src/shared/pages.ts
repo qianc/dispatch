@@ -4,12 +4,26 @@ import { sniffImage } from './chatImages.ts';
 /** One version of a page: an HTML file or an image. */
 export const MAX_PAGE_BYTES = 10 * 1024 * 1024;
 
+/** Is a tag the first thing in it, but for space and comments? A loop: a pattern for this can take for ever on many comments. */
+function startsWithTag(text: string): boolean {
+  const space = /\s*/y;
+  for (let at = 0; ;) {
+    space.lastIndex = at;
+    space.test(text);
+    at = space.lastIndex;
+    if (!text.startsWith('<!--', at)) return /^<(!doctype html|[a-z])/i.test(text.slice(at, at + 20));
+    const end = text.indexOf('-->', at + 4);
+    if (end < 0) return false;
+    at = end + 3;
+  }
+}
+
 /** What a page's file is, from its content; null when it is no page. */
 export function pageKind(data: Uint8Array): 'html' | 'image' | null {
   if (sniffImage(data)) return 'image';
   try {
-    // tags first, maybe after a byte order mark (which the decoder drops), space or comments
-    return /^\s*(<!--[\s\S]*?-->\s*)*<(!doctype html|[a-z])/i.test(new TextDecoder('utf-8', { fatal: true }).decode(data)) ? 'html' : null;
+    // the decoder drops a byte order mark
+    return startsWithTag(new TextDecoder('utf-8', { fatal: true }).decode(data)) ? 'html' : null;
   } catch {
     return null; // not text
   }
