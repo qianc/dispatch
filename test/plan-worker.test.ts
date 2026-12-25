@@ -1,6 +1,6 @@
 // DISP-317: a planning session on its worker: its folder, its checkouts, and no way to publish code.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -142,6 +142,55 @@ describe('a planning session on its worker', () => {
     await send();
     await turns(4);
     expect(git(wt, 'rev-parse', 'HEAD')).toBe(sha);
+  });
+
+  it("never resets or removes another session's worktree that its agent linked to", async () => {
+    await start();
+    // a work session's, of the same clone, with work that is not committed
+    const theirs = w.workspaces.repoDir(8, repos[0]);
+    git(w.workspaces.cacheDir(repos[0]), 'worktree', 'add', '-q', '-b', 'theirs', theirs, 'origin/main');
+    writeFileSync(join(theirs, 'page.txt'), 'their work\n');
+    const untouched = () => {
+      expect(readFileSync(join(theirs, 'page.txt'), 'utf8')).toBe('their work\n');
+      expect(git(theirs, 'branch', '--show-current')).toBe('theirs');
+    };
+    const wt = dir(repos[0]);
+    const fresh = () => {
+      expect(lstatSync(wt).isSymbolicLink()).toBe(false);
+      expect(git(wt, 'status', '--porcelain')).toBe('');
+      expect(git(wt, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('HEAD');
+    };
+    // the checkout is a link to it
+    rmSync(wt, { recursive: true });
+    symlinkSync(theirs, wt);
+    await send();
+    await turns(2);
+    untouched();
+    fresh();
+    // a folder of its own, with their .git
+    rmSync(wt, { recursive: true });
+    execFileSync('cp', ['-r', theirs, wt]);
+    git(theirs, 'add', '-A');
+    await send();
+    await turns(3);
+    untouched();
+    expect(git(theirs, 'diff', '--cached', '--name-only')).toBe('page.txt');
+    fresh();
+    // the session folder itself is the link
+    renameSync(session(), `${session()}-moved`);
+    symlinkSync(w.workspaces.sessionDir(8), session());
+    await send();
+    await turns(4);
+    untouched();
+    expect(lstatSync(session()).isSymbolicLink()).toBe(false);
+    fresh();
+    // and at the end
+    rmSync(wt, { recursive: true });
+    symlinkSync(theirs, wt);
+    await w.onMessage({ t: 'close', session_id: 7 });
+    await w.link.command({ c: 'tidy', session_id: 7, repos, branch: null, merged_repo_ids: [], delete_merged: false, force: true });
+    untouched();
+    expect(existsSync(session())).toBe(false);
   });
 
   it('keeps the checkouts, and gives the message, when the newest cannot be fetched', async () => {
