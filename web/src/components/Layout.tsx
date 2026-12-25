@@ -155,14 +155,14 @@ function Sidebar({ inbox, live, tabs }: { inbox?: Inbox; live: Session[]; tabs: 
         <div className="mt-2">{row('/finalize', <><span className="flex-1">Finalize</span>{testsLeft > 0 && <span className="text-[11px] text-faint">{testsLeft}</span>}</>, 'finalize')}</div>
         {needs.length > 0 && (
           <SideGroup title="Needs you">
-            {needs.slice(0, 10).map((n) => row(n.to, <>
+            {needs.slice(0, 10).map((n) => row(n.to ?? `/s/${n.id}`, <>
               <span className={cx('size-1.5 rounded-full shrink-0', n.tone === 'bad' ? 'bg-bad' : n.tone === 'ok' ? 'bg-ok' : 'bg-wait')} />
               <ProjectKey k={n.key} className="text-[11px]" />
               {n.reason
                 // a failed session: its title, and why it failed below (DISP-81)
                 ? <span className="min-w-0 flex flex-col leading-tight"><span className="truncate">{n.title}</span><span className="truncate text-[11px] text-bad" title={n.reason}>{n.reason}</span></span>
                 : <span className="truncate">{n.title}</span>}
-            </>, `n-${n.to}`, n.reason ? 'h-auto min-h-8 py-1' : undefined))}
+            </>, `n-${n.to ?? n.id}`, n.reason ? 'h-auto min-h-8 py-1' : undefined))}
           </SideGroup>
         )}
         {runningNow.length > 0 && (
