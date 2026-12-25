@@ -35,9 +35,9 @@ export function manualTestRoutes(app: FastifyInstance, ctx: Ctx) {
     return t;
   };
   const changed = (sessionId: number) => bus.emit({ t: 'manual_tests', session_id: sessionId });
-  /** a failed test is its bug's now */
-  const assertNotFailed = (t: ManualTest) => {
-    if (t.state === 'failed') throw new HttpError(409, t.item ? `This test failed and has a bug: ${t.item.key}.` : 'This test failed, and its bug was deleted.');
+  /** a failed test is its bug's now, until that is deleted */
+  const assertNoBug = (t: ManualTest) => {
+    if (t.item) throw new HttpError(409, `This test failed and has a bug: ${t.item.key}.`);
   };
   const movable = (s: Session) => canMove(s, sessionAttention(ctx, s, store.prs({ session_id: s.id })));
   /** where a bug of this session can go */
@@ -72,7 +72,7 @@ export function manualTestRoutes(app: FastifyInstance, ctx: Ctx) {
   app.patch('/api/manual-tests/:id', async (req) => {
     const t = test(req);
     const patch = z.object({ quote: z.string().optional(), note: z.string().optional(), state: z.enum(['open', 'passed']).optional() }).parse(req.body);
-    assertNotFailed(t);
+    assertNoBug(t);
     // the same limits as a new one, and one of the two stays
     const { quote, note } = manualTestInput.parse({ quote: patch.quote ?? t.quote, note: patch.note ?? t.note });
     const updated = store.updateManualTest(t.id, { quote, note, state: patch.state });
@@ -91,11 +91,13 @@ export function manualTestRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/manual-tests/:id/fail', async (req) => {
     const t = test(req);
     const input = failInput.parse(req.body);
-    assertNotFailed(t);
-    if (t.state !== 'open') throw new HttpError(409, 'This test is ticked: untick it first.');
+    assertNoBug(t);
+    if (t.state !== 'open') throw new HttpError(409, t.state === 'failed' ? 'This test failed already: open it again first.' : 'This test is ticked: untick it first.');
     const s = store.session(t.session_id)!;
     if (input.how === 'reopen') {
-      sessions.send(s.id, failedText(t, input.saw, 'Find the cause and fix it. The earlier work is merged, so start from the newest default branch.'));
+      const prs = store.prs({ session_id: s.id });
+      const merged = prs.some((p) => p.state === 'merged') && !prs.some((p) => p.state === 'open');
+      sessions.send(s.id, failedText(t, input.saw, `Find the cause and fix it.${merged ? ' The earlier work is merged, so start from the newest default branch.' : ''}`));
       if (s.kind === 'orchestrator') orchestrator.ownerWrote(s.id);
       return store.manualTest(t.id);
     }

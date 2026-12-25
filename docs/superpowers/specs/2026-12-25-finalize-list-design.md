@@ -37,8 +37,11 @@ Finalize (3)
 **It failed** asks what the owner saw, then offers:
 - **Reopen the session**: sends the test, the note and the owner's words as a message. The test
   stays open. It is off the Finalize page while the session is live, and back when it completes.
+  When all the session's pull requests are merged, the message also says to start from the newest
+  default branch.
 - **File a bug**: creates a bug with the same text and a link to the session, and closes the test
-  as failed with a link to the bug. The fix gets its own session and its own tests (my call).
+  as failed with a link to the bug. The fix gets its own session and its own tests (my call). If
+  that bug is deleted, the test can be edited and opened again ("Test again").
 
 ## Rules
 - A session with an open pull request, a running turn or an open question cannot move to Finalize.
@@ -49,6 +52,11 @@ Finalize (3)
   completes by itself.
 - Whoever may drive the session may add, change and see its tests. Agents do not see them; a test
   reaches Claude only through "It failed".
+- Retry and a move to another worker go on in a new session. The open tests go along, without the
+  link to the message they quote; passed and failed ones stay with the old session.
+- The install owner may stop someone else's session, but not see or change its tests or move it.
+- Completing a session cleans up its worktree and branches. Commits that are not merged stay, also
+  when an earlier pull request of the session is (DISP-318).
 - Work sessions and orchestrators only (my call): other chats have nothing to test.
 
 ## Shape

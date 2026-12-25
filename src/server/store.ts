@@ -616,6 +616,10 @@ export class Store {
     this.db.run('UPDATE manual_tests SET quote = ?, note = ?, state = ?, item_id = ?, closed_at = ? WHERE id = ?', n.quote, n.note, n.state, patch.item_id ?? old.item?.id ?? null, closedAt, id);
     return this.manualTest(id)!;
   }
+  /** The open ones go to the session that takes over; the messages they quote stay behind. Returns how many. */
+  moveOpenManualTests(from: number, to: number): number {
+    return this.db.run("UPDATE manual_tests SET session_id = ?, event_id = NULL WHERE session_id = ? AND state = 'open'", to, from).changes;
+  }
   deleteManualTest(id: number): void {
     this.db.run('DELETE FROM manual_tests WHERE id = ?', id);
   }

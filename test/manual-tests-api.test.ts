@@ -135,14 +135,28 @@ describe('manual tests', () => {
     const t = await add(x.id);
     const r = await s.call<ManualTest>('POST', `/manual-tests/${t.id}/fail`, { how: 'reopen', saw: 'The bar stops at 40%.' });
     expect(r).toMatchObject({ status: 200, data: { id: t.id, state: 'open' } });
-    expect(chat(x.id)).toEqual(['A manual test of this work failed.\n\nTest: Upload a CSV\nMy note: also on the iPad\nWhat I saw: The bar stops at 40%.\n\nFind the cause and fix it. The earlier work is merged, so start from the newest default branch.']);
+    expect(chat(x.id)).toEqual(['A manual test of this work failed.\n\nTest: Upload a CSV\nMy note: also on the iPad\nWhat I saw: The bar stops at 40%.\n\nFind the cause and fix it.']);
     expect(['queued', 'running']).toContain(status(x.id));
     expect(await listed(x.id)).toBe(false);
     // lines with nothing to say are left out
     const y = session('completed');
     const bare = await add(y.id, { note: 'Try it on the phone' });
     await s.call('POST', `/manual-tests/${bare.id}/fail`, { how: 'reopen', saw: '' });
-    expect(chat(y.id)[0]).toBe('A manual test of this work failed.\n\nMy note: Try it on the phone\n\nFind the cause and fix it. The earlier work is merged, so start from the newest default branch.');
+    expect(chat(y.id)[0]).toBe('A manual test of this work failed.\n\nMy note: Try it on the phone\n\nFind the cause and fix it.');
+  });
+
+  it('says to start from the newest default branch only when the earlier work is merged, all of it', async () => {
+    for (const [states, last] of [
+      [['merged'], 'Find the cause and fix it. The earlier work is merged, so start from the newest default branch.'],
+      [['merged', 'open'], 'Find the cause and fix it.'],
+      [['open'], 'Find the cause and fix it.'],
+    ] as const) {
+      const x = session('completed');
+      for (const state of states) pr(x.id, state);
+      const t = await add(x.id, { note: 'Sign out' });
+      await s.call('POST', `/manual-tests/${t.id}/fail`, { how: 'reopen', saw: '' });
+      expect(chat(x.id)[0], states.join()).toBe(`A manual test of this work failed.\n\nMy note: Sign out\n\n${last}`);
+    }
   });
 
   it('a refused message leaves the test open and the chat as it was', async () => {
@@ -173,6 +187,17 @@ describe('manual tests', () => {
     for (const patch of [{ state: 'open' }, { note: 'x' }]) {
       expect(await s.call('PATCH', `/manual-tests/${t.id}`, patch)).toMatchObject({ status: 409, data: { error: `This test failed and has a bug: ${key}.` } });
     }
+  });
+
+  it('a failed one whose bug was deleted is edited and opened again', async () => {
+    const x = session('completed');
+    const t = await add(x.id);
+    const { item } = (await s.call<ManualTest>('POST', `/manual-tests/${t.id}/fail`, { how: 'bug', saw: 'x', title: 'Not a bug' })).data;
+    s.ctx.store.deleteItem(item!.id);
+    expect(await s.call('PATCH', `/manual-tests/${t.id}`, { note: 'on the phone' })).toMatchObject({ status: 200, data: { state: 'failed', item: null, note: 'on the phone' } });
+    expect(await s.call('POST', `/manual-tests/${t.id}/fail`, { how: 'reopen', saw: 'x' })).toMatchObject({ status: 409, data: { error: 'This test failed already: open it again first.' } });
+    expect(await s.call('PATCH', `/manual-tests/${t.id}`, { state: 'open' })).toMatchObject({ status: 200, data: { state: 'open', item: null, closed_at: null } });
+    expect(await listed(x.id)).toBe(true);
   });
 
   it('a ticked test does not fail', async () => {
@@ -210,6 +235,52 @@ describe('manual tests', () => {
     await s.call('DELETE', `/manual-tests/${t.id}`);
     off();
     expect(seen).toEqual(Array.from({ length: 4 }, () => ({ t: 'manual_tests', session_id: x.id })));
+  });
+});
+
+describe('manual tests of a session that goes on in a new one', () => {
+  let s: Awaited<ReturnType<typeof startServer>>;
+  beforeAll(async () => {
+    s = await startServer();
+    await s.call('POST', '/projects', { key: 'NXT', name: 'Next' });
+    await s.call('POST', '/projects/NXT/repos', { github_owner: 'me', github_name: 'nxt' });
+  });
+  afterAll(() => s.app.close());
+
+  /** a session with an open, a passed and a failed test, each from one of its messages */
+  const tested = async (status: SessionStatus) => {
+    const x = s.ctx.store.createSession({
+      project_id: s.ctx.store.projectByKey('NXT')!.id, kind: 'work', title: 'Import flow', status, force_plan: false, branch: 'dispatch/nxt-1', initial_prompt: '', source_id: null,
+      item_ids: [], worker_id: s.ctx.store.defaultWorkerId(), started_by: OWNER,
+    });
+    const said = s.ctx.store.addEvent(x.id, { kind: 'assistant', text: 'open passed failed' });
+    const [open, passed, failed] = ['open', 'passed', 'failed'].map((quote) => s.ctx.store.createManualTest(x.id, { event_id: said.id, quote, note: '' }));
+    s.ctx.store.updateManualTest(passed.id, { state: 'passed' });
+    s.ctx.store.updateManualTest(failed.id, { state: 'failed' });
+    return { x, open, passed, failed };
+  };
+  const goesOn = async ({ x, open, passed, failed }: Awaited<ReturnType<typeof tested>>, go: () => Promise<{ status: number; data: Session }>) => {
+    const seen: number[] = [];
+    const off = s.ctx.bus.on((e) => { if (e.t === 'manual_tests') seen.push(e.session_id); });
+    const r = await go();
+    off();
+    expect(r.status).toBe(200);
+    expect(r.data.id).not.toBe(x.id);
+    // the message it quotes stays in the old chat
+    expect(s.ctx.store.manualTests(r.data.id)).toEqual([{ ...open, session_id: r.data.id, event_id: null }]);
+    expect(s.ctx.store.manualTests(x.id).map((t) => [t.id, t.state])).toEqual([[passed.id, 'passed'], [failed.id, 'failed']]);
+    expect(seen.sort()).toEqual([x.id, r.data.id]);
+  };
+
+  it('Retry takes the open ones along', async () => {
+    const t = await tested('failed');
+    await goesOn(t, () => s.call('POST', `/sessions/${t.x.id}/retry`));
+  });
+
+  it('so does a move to another worker', async () => {
+    const t = await tested('idle');
+    const other = s.ctx.workers.create('other', '', OWNER).worker.id;
+    await goesOn(t, () => s.call('POST', `/sessions/${t.x.id}/move`, { worker_id: other }));
   });
 });
 
@@ -253,21 +324,31 @@ describe('manual tests of an orchestrator', () => {
 });
 
 describe("another person's manual tests", () => {
-  it('are not theirs to see or change', async () => {
+  // alice is the install owner: she may stop bob's sessions, which is not enough here
+  it.each([['alice', 'bob'], ['bob', 'alice']])("%s's are not %s's to see or change", async (starter, other) => {
     const s = await startMultiUser();
-    await s.call('POST', '/projects', { key: 'TWO', name: 'Two' }, as('alice'));
-    const x = s.ctx.store.createSession({
-      project_id: s.ctx.store.projectByKey('TWO')!.id, kind: 'work', title: "alice's", status: 'completed', force_plan: false, branch: 'b', initial_prompt: '', source_id: null,
-      item_ids: [], worker_id: s.ctx.workers.legacy().id, started_by: 'alice',
-    });
-    const t = (await s.call<ManualTest>('POST', `/sessions/${x.id}/manual-tests`, { note: 'mine' }, as('alice'))).data;
-    for (const [method, path, body] of [
-      ['GET', `/sessions/${x.id}/manual-tests`, undefined], ['POST', `/sessions/${x.id}/manual-tests`, { note: 'x' }], ['POST', `/sessions/${x.id}/finalize`, undefined],
-      ['PATCH', `/manual-tests/${t.id}`, { state: 'passed' }], ['DELETE', `/manual-tests/${t.id}`, undefined], ['POST', `/manual-tests/${t.id}/fail`, { how: 'bug', saw: 'x', title: 'x' }],
-    ] as const) expect((await s.call(method, path, body, as('bob'))).status, `${method} ${path}`).toBe(403);
-    expect((await s.call('GET', '/manual-tests', undefined, as('bob'))).data).toEqual([]);
-    expect((await s.call('GET', '/manual-tests', undefined, as('alice'))).data).toHaveLength(1);
-    expect(s.ctx.store.manualTests(x.id)).toEqual([t]);
-    await s.app.close();
+    try {
+      await s.call('POST', '/projects', { key: 'TWO', name: 'Two' }, as('alice'));
+      const x = s.ctx.store.createSession({
+        project_id: s.ctx.store.projectByKey('TWO')!.id, kind: 'work', title: 'Import flow', status: 'idle', force_plan: false, branch: 'b', initial_prompt: '', source_id: null,
+        item_ids: [], worker_id: s.ctx.workers.legacy().id, started_by: starter,
+      });
+      const t = (await s.call<ManualTest>('POST', `/sessions/${x.id}/manual-tests`, { note: 'mine' }, as(starter))).data;
+      const refused = async () => {
+        for (const [method, path, body] of [
+          ['GET', `/sessions/${x.id}/manual-tests`, undefined], ['POST', `/sessions/${x.id}/manual-tests`, { note: 'x' }], ['PATCH', `/manual-tests/${t.id}`, { note: 'x' }],
+          ['POST', `/manual-tests/${t.id}/fail`, { how: 'bug', saw: 'x', title: 'x' }], ['DELETE', `/manual-tests/${t.id}`, undefined], ['POST', `/sessions/${x.id}/finalize`, undefined],
+        ] as const) expect((await s.call(method, path, body, as(other))).status, `${method} ${path}`).toBe(403);
+        expect((await s.call('GET', '/manual-tests', undefined, as(other))).data).toEqual([]);
+        expect(s.ctx.store.manualTests(x.id)).toEqual([t]);
+      };
+      await refused();
+      // and once it is on the starter's Finalize page
+      expect((await s.call('POST', `/sessions/${x.id}/finalize`, undefined, as(starter))).status).toBe(200);
+      expect((await s.call('GET', '/manual-tests', undefined, as(starter))).data).toHaveLength(1);
+      await refused();
+    } finally {
+      await s.app.close();
+    }
   });
 });
