@@ -99,8 +99,20 @@ const QuoteText = ({ children, className }: { children: string; className?: stri
 /** The first line of a text, as a bug's title. */
 const firstLine = (text: string) => text.trim().split('\n')[0].slice(0, 80).trim();
 
-/** "It failed": what the owner saw goes to the session, or into a bug. It stays here when the server refuses it. */
-function FailForm({ test, projectKeys, onDone }: { test: ManualTest; projectKeys: string[]; onDone: () => void }) {
+/** A test the owner says failed, and where a bug for it can go. */
+export interface Failing { test: ManualTest; projectKeys: string[] }
+
+/** "It failed". It belongs to the page, not to the test's row: the row goes when the session reopens elsewhere, and what is typed here must not. */
+export function FailSheet({ failing, onClose }: { failing: Failing | null; onClose: () => void }) {
+  return (
+    <Sheet open={!!failing} onClose={onClose} title="It failed">
+      {failing && <FailForm {...failing} onDone={onClose} />}
+    </Sheet>
+  );
+}
+
+/** What the owner saw goes to the session, or into a bug. It stays here when the server refuses it. */
+function FailForm({ test, projectKeys, onDone }: Failing & { onDone: () => void }) {
   const qc = useQueryClient();
   const nav = useNavigate();
   const here = useLocation().pathname;
@@ -110,15 +122,15 @@ function FailForm({ test, projectKeys, onDone }: { test: ManualTest; projectKeys
   const [typed, setTyped] = useState<string | null>(null);
   const [project, setProject] = useState(projectKeys.length === 1 ? projectKeys[0] : '');
   const title = typed ?? firstLine(saw);
-  const page = `/s/${test.session_id}`;
   const fail = useMutation({
     mutationFn: (how: 'reopen' | 'bug') => api.post<ManualTest>(`/manual-tests/${test.id}/fail`, how === 'bug' ? { how, saw, title, project_key: project } : { how, saw }),
-    onSuccess: (_t, how) => {
-      refresh(qc, test.session_id);
+    // its session as it is now: a retry or a move takes an open test along
+    onSuccess: ({ session_id }, how) => {
+      refresh(qc, session_id);
       onDone();
       if (how === 'bug') return;
-      void qc.invalidateQueries({ queryKey: ['session', test.session_id] });
-      if (here !== page) nav(page);
+      void qc.invalidateQueries({ queryKey: ['session', session_id] });
+      if (here !== `/s/${session_id}`) nav(`/s/${session_id}`);
     },
   });
   return (
@@ -168,44 +180,45 @@ const TestText = ({ test, className }: { test: ManualTest; className?: string })
 );
 
 /** One test, on its session's page and on the Finalize page: tick it, say it failed, edit or delete it. */
-export function TestRow({ test, projectKeys }: { test: ManualTest; projectKeys: string[] }) {
+export function TestRow({ test, onFail }: { test: ManualTest; onFail: () => void }) {
   const qc = useQueryClient();
-  const [sheet, setSheet] = useState<'edit' | 'fail' | null>(null);
+  const [editing, setEditing] = useState(false);
   const done = { onSuccess: () => refresh(qc, test.session_id) };
   const tick = useMutation({ mutationFn: (state: 'open' | 'passed') => api.patch(`/manual-tests/${test.id}`, { state }), ...done });
   const remove = useMutation({ mutationFn: () => api.del(`/manual-tests/${test.id}`), ...done });
   const busy = tick.isPending || remove.isPending;
   const failed = test.state === 'failed';
+  const text = <TestText test={test} className={cx('flex-1 min-w-0', test.state !== 'open' && 'opacity-60')} />;
   return (
-    <li className="flex gap-3 px-3 py-2.5 border-b border-line last:border-b-0">
-      {!failed && (
-        <input
-          type="checkbox"
-          aria-label={test.quote || test.note}
-          checked={test.state === 'passed'}
-          disabled={busy}
-          onChange={(e) => tick.mutate(e.target.checked ? 'passed' : 'open')}
-          className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent-strong)]"
-        />
+    <li className="border-b border-line last:border-b-0">
+      {failed ? <div className="px-3 pt-2.5">{text}</div> : (
+        // the text ticks it too, and at least 44 px high: the box alone is too small for a thumb
+        <label className="flex min-h-11 cursor-pointer gap-3 px-3 pt-2.5">
+          <input
+            type="checkbox"
+            checked={test.state === 'passed'}
+            disabled={busy}
+            onChange={(e) => tick.mutate(e.target.checked ? 'passed' : 'open')}
+            className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent-strong)]"
+          />
+          {text}
+        </label>
       )}
-      <div className="flex-1 min-w-0">
-        <TestText test={test} className={test.state === 'open' ? undefined : 'opacity-60'} />
+      <div className={cx('pr-3 pb-2.5', failed ? 'pl-3' : 'pl-11')}>
         {failed && (
           <p className="mt-1 text-[13px] text-bad">
             {test.item ? <>Failed: <Link to={`/items/${test.item.id}`} className="text-accent font-medium">{test.item.key}</Link></> : 'Failed. Its bug was deleted.'}
           </p>
         )}
         <div className={cx('flex gap-1.5 mt-1.5', test.state !== 'open' && '-ml-2.5')}>
-          {test.state === 'open' && <Button small disabled={busy} onClick={() => setSheet('fail')}>It failed</Button>}
-          {!failed && <Button small variant="ghost" disabled={busy} onClick={() => setSheet('edit')}>Edit</Button>}
+          {test.state === 'open' && <Button small disabled={busy} onClick={onFail}>It failed</Button>}
+          {failed && !test.item && <Button small variant="ghost" disabled={busy} onClick={() => tick.mutate('open')}>Test again</Button>}
+          {!test.item && <Button small variant="ghost" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
           <Button small variant="ghost" disabled={busy} onClick={() => confirm('Delete this test?') && remove.mutate()}>Delete</Button>
         </div>
         <ErrorText error={tick.error ?? remove.error} />
       </div>
-      <TestSheet sessionId={test.session_id} quote={null} test={test} open={sheet === 'edit'} onClose={() => setSheet(null)} />
-      <Sheet open={sheet === 'fail'} onClose={() => setSheet(null)} title="It failed">
-        <FailForm test={test} projectKeys={projectKeys} onDone={() => setSheet(null)} />
-      </Sheet>
+      <TestSheet sessionId={test.session_id} quote={null} test={test} open={editing} onClose={() => setEditing(false)} />
     </li>
   );
 }
@@ -214,6 +227,7 @@ export function TestRow({ test, projectKeys }: { test: ManualTest; projectKeys: 
 export function SessionTests({ session: s }: { session: Session }) {
   const { data } = useSessionTests(s.id);
   const [adding, setAdding] = useState(false);
+  const [failing, setFailing] = useState<Failing | null>(null);
   const tests = data?.tests ?? [];
   return (
     <div className="px-4 pt-2">
@@ -221,12 +235,13 @@ export function SessionTests({ session: s }: { session: Session }) {
         <section aria-label="Manual tests" className="mb-2">
           <h2 className="mb-1.5 text-[12px] font-semibold uppercase tracking-wide text-muted">Manual tests</h2>
           <ul className="rounded-xl border border-line bg-panel">
-            {tests.map((t) => <TestRow key={t.id} test={t} projectKeys={data!.project_keys} />)}
+            {tests.map((t) => <TestRow key={t.id} test={t} onFail={() => setFailing({ test: t, projectKeys: data!.project_keys })} />)}
           </ul>
         </section>
       )}
       <Button small variant="ghost" onClick={() => setAdding(true)}>Add a test</Button>
       <TestSheet sessionId={s.id} quote={null} open={adding} onClose={() => setAdding(false)} />
+      <FailSheet failing={failing} onClose={() => setFailing(null)} />
     </div>
   );
 }

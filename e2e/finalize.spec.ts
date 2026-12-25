@@ -65,6 +65,42 @@ for (const [name, size] of [['phone', null], ['desktop', { width: 1280, height: 
       await expect(page.getByText('Nothing to finalize.')).toBeVisible();
     });
 
+    test('it failed: what is typed stays when the session is reopened elsewhere meanwhile', async ({ page }) => {
+      const s = await idleSession(page, key('FE'));
+      const t = await (await note(page, s.id, { quote: 'Upload a CSV' })).json();
+      await page.request.post(`/api/sessions/${s.id}/finalize`);
+      await page.goto('/finalize');
+      await page.getByRole('main').getByRole('button', { name: 'It failed' }).click();
+      const sheet = page.getByRole('dialog', { name: 'It failed' });
+      await sheet.getByLabel('What did you see?').fill('The bar stays at 0%');
+      await page.request.post(`/api/manual-tests/${t.id}/fail`, { data: { how: 'reopen', saw: 'From the phone' } });
+      await expect(page.getByText('Nothing to finalize.')).toBeVisible();
+      await expect(sheet.getByLabel('What did you see?')).toHaveValue('The bar stays at 0%');
+      await sheet.getByRole('button', { name: 'Reopen the session' }).click();
+      await expect(page).toHaveURL(new RegExp(`/s/${s.id}$`));
+      await expect(page.getByText('What I saw: The bar stays at 0%').first()).toBeVisible();
+    });
+
+    test('a tap on the text ticks the test, and a deleted bug gives it back', async ({ page }) => {
+      const s = await idleSession(page, key('FG'));
+      const t = await (await note(page, s.id, { note: 'Sign out' })).json();
+      const row = page.getByRole('region', { name: 'Manual tests' }).getByRole('listitem');
+      const target = await row.locator('label').boundingBox();
+      expect(target!.height).toBeGreaterThanOrEqual(44);
+      await row.getByText('Sign out').click();
+      await expect(row.getByRole('checkbox', { name: 'Sign out' })).toBeChecked();
+      await row.getByText('Sign out').click();
+      await expect(row.getByRole('checkbox', { name: 'Sign out' })).not.toBeChecked();
+
+      const failed = await (await page.request.post(`/api/manual-tests/${t.id}/fail`, { data: { how: 'bug', saw: '', title: 'Not a bug' } })).json();
+      await expect(row.getByText('Failed:')).toBeVisible();
+      await page.request.delete(`/api/items/${failed.item.id}`);
+      await page.reload();
+      await row.getByRole('button', { name: 'Test again' }).click();
+      await expect(row.getByRole('checkbox', { name: 'Sign out' })).not.toBeChecked();
+      await expect(row.getByRole('button', { name: 'It failed' })).toBeVisible();
+    });
+
     test('it failed: a bug takes the test over', async ({ page }) => {
       const s = await idleSession(page, key('FC'));
       await note(page, s.id, { quote: 'Upload a CSV' });

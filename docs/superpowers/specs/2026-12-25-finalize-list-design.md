@@ -10,7 +10,9 @@ through the tests later.
 ## What the owner sees
 **In a session.** Select text in one of Claude's messages: a **Test later** button appears. It opens
 a small sheet with the quoted text and an optional note. The session page lists its tests. A test
-can also be written without selecting text (my call: selecting is fiddly on a phone).
+can also be written without selecting text (my call: selecting is fiddly on a phone). A selection
+that runs past the message is cut to the message, without its time; one with text of two of Claude's
+messages gives no button.
 
 **Move to Finalize** stands next to "Mark as complete" on the session page and its Inbox card. It
 marks the session complete, so it leaves Needs you.
@@ -33,8 +35,10 @@ Finalize (3)
 - Nothing on this list sends a push.
 - A ticked test moves to a folded "Done" part of its session's group. A session with no open tests
   leaves the page. Its tests stay readable on the session page.
+- The text of a test ticks it too, with at least 44 px to tap.
 
-**It failed** asks what the owner saw, then offers:
+**It failed** asks what the owner saw, then offers the two ways below. What is typed stays when the
+session is reopened elsewhere meanwhile and leaves the page.
 - **Reopen the session**: sends the test, the note and the owner's words as a message. The test
   stays open. It is off the Finalize page while the session is live, and back when it completes.
   When all the session's pull requests are merged, the message also says to start from the newest

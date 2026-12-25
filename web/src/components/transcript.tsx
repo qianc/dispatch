@@ -64,9 +64,11 @@ function workEvent(e: SessionEvent, results: Map<string, ToolResult>, project: P
   const b = e.body;
   if (b.kind === 'assistant') {
     return (
-      // data-event-id: selected text is quoted from this message (quote.ts, DISP-314)
-      <div key={e.seq} data-event-id={e.id}>
-        <AssistantText text={b.text} projectId={project?.id} projectKey={project?.key} sourceId={sourceId} />
+      <div key={e.seq}>
+        {/* data-event-id: selected text is quoted from this message, without its time (quote.ts, DISP-314) */}
+        <div data-event-id={e.id}>
+          <AssistantText text={b.text} projectId={project?.id} projectKey={project?.key} sourceId={sourceId} />
+        </div>
         <MessageTime at={e.created_at} />
       </div>
     );

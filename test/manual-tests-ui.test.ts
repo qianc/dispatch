@@ -79,7 +79,8 @@ describe('on the session page', () => {
   it("shows the tests and Move to Finalize, and marks Claude's messages for quoting", () => {
     const html = page(session());
     expect(textOf(html)).toMatch(/Upload a CSV.*Move to Finalize/);
-    expect(html).toContain('data-event-id="42"');
+    // only its text: the time under it is never quoted
+    expect(html).toMatch(/data-event-id="42"(?:(?!<time).)*Done\.(?:(?!<time).)*<\/div><\/div><time/);
     expect(textOf(page(session(), [test({ state: 'passed' })]))).not.toContain('Move to Finalize');
   });
 
@@ -107,7 +108,8 @@ describe('what each test offers, on both pages', () => {
 
   it('an open one: tick it, say it failed, edit or delete it', () => {
     const html = row(test());
-    expect(html).toMatch(/<input type="checkbox"[^>]*aria-label="Upload a CSV"/);
+    // the text ticks it too: a 20 px box is too small for a thumb
+    expect(html).toMatch(/<label class="[^"]*min-h-11[^"]*"><input type="checkbox"(?:(?!<\/label>).)*Upload a CSV(?:(?!<\/label>).)*also on the iPad.*<\/label>/);
     expect(html).not.toContain('checked=""');
     expect(textOf(html)).toMatch(/It failed Edit Delete/);
   });
@@ -125,7 +127,12 @@ describe('what each test offers, on both pages', () => {
     expect(textOf(html)).toContain('Failed: P-9');
     expect(textOf(html)).not.toMatch(/It failed|Edit/);
     expect(html).not.toContain('type="checkbox"');
-    expect(textOf(row(test({ state: 'failed' })))).toContain('Failed. Its bug was deleted.');
+  });
+
+  it('a failed one whose bug was deleted can be tested again', () => {
+    const html = row(test({ state: 'failed' }));
+    expect(textOf(html)).toMatch(/Failed\. Its bug was deleted\. Test again Edit Delete/);
+    expect(html).not.toContain('type="checkbox"');
   });
 });
 
@@ -135,7 +142,7 @@ describe('the Finalize page', () => {
     expect(html).toMatch(/<h1[^>]*>Finalize<\/h1>/);
     expect(html).toMatch(/<a[^>]*href="\/s\/7"[^>]*>.*?Import flow/);
     expect(textOf(html)).toContain('completed 2d ago');
-    expect(html).toMatch(/<input type="checkbox"[^>]*aria-label="Upload a CSV"/);
+    expect(html).toMatch(/<input type="checkbox"[^>]*>.*Upload a CSV/);
     expect(html).toMatch(/<details[^>]*><summary[^>]*>Done \(1\)<\/summary>.*Sign out.*<\/details>/);
     expect(html).not.toMatch(/<details[^>]*open/);
   });

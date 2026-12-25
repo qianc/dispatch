@@ -1,17 +1,19 @@
 // Manual tests still to do for sessions that have ended (DISP-314): the owner works through them later.
+import { useState } from 'react';
 import { Link } from 'react-router';
-import type { FinalizeGroup } from '../../../src/shared/types.ts';
+import type { FinalizeGroup, ManualTest } from '../../../src/shared/types.ts';
 import { Page } from '../components/Layout.tsx';
 import { ProjectKey } from '../components/ProjectBadge.tsx';
-import { TestRow, useFinalizeGroups } from '../components/manualTests.tsx';
+import { FailSheet, TestRow, useFinalizeGroups, type Failing } from '../components/manualTests.tsx';
 import { Card, Empty, loadingText, timeAgo } from '../components/ui.tsx';
 
 const ended = (iso: string) => (timeAgo(iso) === 'now' ? 'just now' : `${timeAgo(iso)} ago`);
 
 /** One session: its open tests, and the ones already done folded below them. */
-function Group({ group: { session: s, project_keys, tests } }: { group: FinalizeGroup }) {
+function Group({ group: { session: s, project_keys, tests }, onFail }: { group: FinalizeGroup; onFail: (f: Failing) => void }) {
   const open = tests.filter((t) => t.state === 'open');
   const done = tests.filter((t) => t.state !== 'open');
+  const row = (t: ManualTest) => <TestRow key={t.id} test={t} onFail={() => onFail({ test: t, projectKeys: project_keys })} />;
   return (
     <section aria-label={s.title} className="pt-4">
       <div className="flex items-center gap-2 px-4 mb-1.5">
@@ -22,11 +24,11 @@ function Group({ group: { session: s, project_keys, tests } }: { group: Finalize
         {s.ended_at && <span className="shrink-0 text-[12px] text-faint">{s.status} {ended(s.ended_at)}</span>}
       </div>
       <Card>
-        <ul>{open.map((t) => <TestRow key={t.id} test={t} projectKeys={project_keys} />)}</ul>
+        <ul>{open.map(row)}</ul>
         {done.length > 0 && (
           <details className="border-t border-line">
             <summary className="px-3 py-2 text-[13px] text-muted cursor-pointer">Done ({done.length})</summary>
-            <ul className="border-t border-line">{done.map((t) => <TestRow key={t.id} test={t} projectKeys={project_keys} />)}</ul>
+            <ul className="border-t border-line">{done.map(row)}</ul>
           </details>
         )}
       </Card>
@@ -36,11 +38,13 @@ function Group({ group: { session: s, project_keys, tests } }: { group: Finalize
 
 export function Finalize() {
   const { data, error } = useFinalizeGroups();
+  const [failing, setFailing] = useState<Failing | null>(null);
   return (
     <Page title="Finalize" subtitle="Manual tests left to do" back="/">
       {!data && <Empty>{loadingText(error)}</Empty>}
       {data?.length === 0 && <Empty>Nothing to finalize.</Empty>}
-      {data?.map((g) => <Group key={g.session.id} group={g} />)}
+      {data?.map((g) => <Group key={g.session.id} group={g} onFail={setFailing} />)}
+      <FailSheet failing={failing} onClose={() => setFailing(null)} />
     </Page>
   );
 }
