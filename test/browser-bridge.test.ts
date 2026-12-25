@@ -146,31 +146,51 @@ describe.skipIf(!exe)('comment mode in a page', () => {
     expect(await view('<p>x</p>')).toBe('');
   });
 
+  const pin = (id: number, selector: string | null) => ({ id, n: id, selector, x: 0.5, y: 0.5 });
+  const tapAt = async (x: number, y: number) => {
+    await page.waitForTimeout(100);
+    const f = (await (await page.$('iframe'))!.boundingBox())!;
+    await page.mouse.click(f.x + 2 + x, f.y + 2 + y);
+    await page.waitForTimeout(100);
+    return (await said('pin')).map((m) => m.id);
+  };
+
   it('draws the pins on their elements, and none for an element that is gone', async () => {
     await open(`<style>body { margin: 0; height: 3000px } #a { margin-top: 300px; width: 200px; height: 100px; background: #eee }</style><div id="a">Here</div><div id="b" hidden>Hidden</div>`);
-    const pin = (id: number, selector: string | null) => ({ id, n: id, selector, x: 0.5, y: 0.5 });
     await tell({ dispatch: 'pins', pins: [pin(1, '#a'), pin(2, '#gone'), pin(3, '#b'), pin(4, 'not [a selector'), pin(5, null)] });
-    // a tap on the pin says which it is; elsewhere there is none
-    const tapAt = async (y: number) => {
-      await page.waitForTimeout(100);
-      const f = (await (await page.$('iframe'))!.boundingBox())!;
-      await page.mouse.click(f.x + 2 + 100, f.y + 2 + y);
-      await page.waitForTimeout(100);
-      return (await said('pin')).map((m) => m.id);
-    };
-    expect(await tapAt(350)).toEqual([1]);
+    // it is on the top right corner: a tap there says which it is; elsewhere there is none
+    expect(await tapAt(200, 300)).toEqual([1]);
+    expect(await tapAt(100, 350)).toEqual([1]);
     // it follows the element
     await frame.evaluate(() => scrollTo(0, 200));
-    expect(await tapAt(150)).toEqual([1, 1]);
-    expect(await tapAt(350)).toEqual([1, 1]);
+    expect(await tapAt(200, 100)).toEqual([1, 1]);
+    expect(await tapAt(200, 300)).toEqual([1, 1]);
     await tell({ dispatch: 'pins', pins: [] });
-    expect(await tapAt(150)).toEqual([1, 1]);
+    expect(await tapAt(200, 100)).toEqual([1, 1]);
     // in comment mode a pin is still a pin
     await tell({ dispatch: 'pins', pins: [pin(1, '#a')] });
     await mode('comment');
-    expect(await tapAt(150)).toEqual([1, 1, 1]);
+    expect(await tapAt(200, 100)).toEqual([1, 1, 1]);
     expect(await picks()).toEqual([]);
     expect(errors).toEqual([]);
+  });
+
+  it('keeps a pin inside the page, beside the others, and off a small element', async () => {
+    await open(`<style>body { margin: 0; height: 3000px } header { height: 60px; background: #eee } #small { position: absolute; left: 100px; top: 200px; width: 24px; height: 24px } #two { position: absolute; left: 50px; top: 300px; width: 200px; height: 60px }</style>
+      <header>Top</header><button id="small" onclick="small = 1">x</button><div id="two"><p id="in" style="margin: 0; height: 60px">Text</p></div>`);
+    await tell({ dispatch: 'pins', pins: [pin(1, 'header'), pin(2, '#small'), pin(3, '#two'), pin(4, '#two'), pin(5, '#in')] });
+    const wide = await frame.evaluate(() => document.documentElement.clientWidth);
+    // as wide as the page: its corner is the page's corner, and the pin is whole
+    expect(await tapAt(wide - 14, 14)).toEqual([1]);
+    expect(await tapAt(wide - 40, 40)).toEqual([1, 1]);
+    // the small element takes a tap itself, and so does its pin
+    expect(await tapAt(124, 200)).toEqual([1, 1, 2]);
+    expect(await tapAt(106, 217)).toEqual([1, 1, 2]);
+    expect(await frame.evaluate('small')).toBe(1);
+    // more on one corner: side by side
+    expect(await tapAt(250, 300)).toEqual([1, 1, 2, 3]);
+    expect(await tapAt(218, 300)).toEqual([1, 1, 2, 3, 4]);
+    expect(await tapAt(186, 300)).toEqual([1, 1, 2, 3, 4, 5]);
   });
 
   it('works on a page with names of its own, and does not show it our messages', async () => {

@@ -107,28 +107,44 @@ export const PAGE_BRIDGE = `(() => {
   host.style.cssText = 'all: initial; position: fixed; inset: 0; z-index: 2147483647; pointer-events: none';
   const shade = host.attachShadow({ mode: 'closed' });
   const style = new CSSStyleSheet();
-  style.replaceSync('button { all: initial; position: absolute; left: -22px; top: -22px; width: 44px; height: 44px; display: grid; place-items: center; pointer-events: auto; cursor: pointer; touch-action: manipulation } span { box-sizing: border-box; min-width: 24px; height: 24px; padding: 0 6px; border: 2px solid #fff; border-radius: 12px; background: #0a66d8; color: #fff; font: 600 12px/20px system-ui, sans-serif; text-align: center; box-shadow: 0 1px 4px rgba(0, 0, 0, .45) }');
+  style.replaceSync('button { all: initial; position: absolute; left: 0; top: 0; width: 44px; height: 44px; pointer-events: auto; cursor: pointer; touch-action: manipulation } span { position: absolute; transform: translate(-50%, -50%); box-sizing: border-box; min-width: 24px; height: 24px; padding: 0 6px; border: 2px solid #fff; border-radius: 12px; background: #0a66d8; color: #fff; font: 600 12px/20px system-ui, sans-serif; text-align: center; box-shadow: 0 1px 4px rgba(0, 0, 0, .45) }');
   shade.adoptedStyleSheets = [style];
+  const EDGE = 14, STEP = 32;
   let pins = [], running = false;
   const place = () => {
     running = pins.length > 0;
     if (!running) return host.remove();
     if (!host.isConnected && document.documentElement) document.documentElement.append(host);
-    for (const { pin, el } of pins) {
+    const wide = document.documentElement.clientWidth, placed = [];
+    const within = (n, min, max) => Math.max(min, Math.min(n, max));
+    for (const { pin, el, n } of pins) {
       const at = find(pin.selector), r = at && shown(at) ? at.getBoundingClientRect() : null;
-      el.style.display = r ? '' : 'none';
-      if (r) el.style.transform = 'translate(' + (r.left + r.width * pin.x) + 'px, ' + (r.top + r.height * pin.y) + 'px)';
+      const seen = r && r.right > 0 && r.left < wide;
+      el.style.display = seen ? '' : 'none';
+      if (!seen) continue;
+      // on the top right corner, which has no text; where that is the page's edge, just inside it
+      let x = within(r.right, EDGE, wide - EDGE);
+      const y = Math.max(r.top, r.top < 0 ? EDGE - scrollY : EDGE);
+      // the same corner again: to the left of the one that is there
+      while (x > STEP && placed.some((p) => Math.abs(p.x - x) < STEP && Math.abs(p.y - y) < 24)) x -= STEP;
+      placed.push({ x, y });
+      // the 44 px to tap reach out of the element, so that a small one can still be tapped itself
+      const left = within(x - EDGE, 0, wide - 44), top = y < EDGE ? y - 30 : Math.max(0, y - 30);
+      el.style.transform = 'translate(' + left + 'px, ' + top + 'px)';
+      n.style.left = x - left + 'px';
+      n.style.top = y - top + 'px';
     }
     requestAnimationFrame(place);
   };
   const setPins = (list) => {
-    pins = list.map((pin) => {
+    pins = list.map((pin, i) => {
       const el = document.createElement('button'), n = document.createElement('span');
       n.textContent = String(pin.n);
       el.setAttribute('aria-label', 'Comment ' + pin.n);
       el.append(n);
+      el.style.zIndex = list.length - i;
       el.addEventListener('click', () => say({ dispatch: 'pin', id: pin.id }));
-      return { pin, el };
+      return { pin, el, n };
     });
     shade.replaceChildren(...pins.map((p) => p.el));
     if (!running) place();
