@@ -1,4 +1,6 @@
 // DISP-317: `look`, a planning session's eyes: screenshots and errors of a screen on this machine.
+import { once } from 'node:events';
+import { connect, createServer, type AddressInfo } from 'node:net';
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -118,9 +120,17 @@ describe.skipIf(!exe)('look', { timeout: 60_000 }, () => {
   });
 
   it('says when nothing answers', async () => {
-    const s = await site((_req, res) => void res.end());
-    await s.close();
-    await expect(look(exe, dir, { target: s.url })).rejects.toThrow(/ERR_CONNECTION_REFUSED/);
+    // the client end of a connection: nobody listens on its port, and no other test can get it meanwhile
+    const server = createServer().listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const client = connect((server.address() as AddressInfo).port, '127.0.0.1');
+    await once(client, 'connect');
+    try {
+      await expect(look(exe, dir, { target: `http://127.0.0.1:${client.localPort}/` })).rejects.toThrow(/ERR_CONNECTION_REFUSED/);
+    } finally {
+      client.destroy();
+      server.close();
+    }
   });
 
   it('is a tool that gives the images, then the errors as text', async () => {
