@@ -1,6 +1,6 @@
 // The plan of a planning session and its phases (DISP-317): the record that Dispatch keeps. The
 // rules are here, not in a prompt: what may change, by whom, and which status follows which.
-import { itemKey, phaseInput, phasePatch, type PhaseInput, type PhaseNote, type PhasePatch, type PhaseStatus, type Plan, type PlanDocuments, type PlanFinish, type PlanFinishStep, type PlanPatch, type PlanPhase } from '../shared/types.ts';
+import { itemKey, phaseInput, phasePatch, type PhaseInput, type PhaseNote, type PhasePatch, type PhaseStatus, type Plan, type PlanDocuments, type PlanFinish, type PlanFinishStep, type PlanPatch, type PlanPhase, type PullRequest } from '../shared/types.ts';
 import { finishGaps } from '../shared/attention.ts';
 import type { Principal } from './access.ts';
 import type { Bus } from './bus.ts';
@@ -142,9 +142,14 @@ export class PlanRecords {
   }
 
   private documents(planId: number): PlanDocuments[] {
+    const ignored = this.db.all<{ repo_id: number; session_id: number; folder: string }>('SELECT repo_id, session_id, folder FROM plan_doc_repos WHERE plan_id = ? AND ignored', planId);
+    const note = (pr: PullRequest) => {
+      const x = ignored.find((i) => i.repo_id === pr.repo_id && i.session_id === pr.session_id);
+      return x ? { note: `This repo ignores ${x.folder}; the documents are added anyway.` } : {};
+    };
     return this.db.all<{ session_id: number; key: string }>('SELECT d.session_id, p.key FROM plan_documents d JOIN projects p ON p.id = d.project_id WHERE d.plan_id = ? ORDER BY d.session_id', planId).map((d) => ({
       project_key: d.key, session_id: d.session_id,
-      prs: this.store.prs({ session_id: d.session_id }).map((pr) => ({ id: pr.id, repo: pr.repo_full_name, state: pr.state, blocked: pr.blocked })),
+      prs: this.store.prs({ session_id: d.session_id }).map((pr) => ({ id: pr.id, repo: pr.repo_full_name, state: pr.state, blocked: pr.blocked, ...note(pr) })),
     }));
   }
 

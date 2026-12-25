@@ -837,14 +837,15 @@ export class Workspaces {
         for (const path of paths) if ((await literal(['checkout', '-q', before], path)).code !== 0) await rm(join(wt, path), { force: true });
         throw e;
       }
-      if (attached) return { sha }; // the branch already lives in the owner's repo
+      const answer: DocsAnswer = { sha, ...((await run('git', ['check-ignore', '--no-index', '--', ...data.map((f) => f.path)], wt)).code === 0 ? { ignored: true } : {}) };
+      if (attached) return answer; // the branch already lives in the owner's repo
       const merged = await run('git', ['merge-base', '--is-ancestor', 'HEAD', `refs/remotes/origin/${repo.default_branch}`], wt);
       const there = await run('git', ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], wt);
       if (merged.code !== 0 && there.out.trim() !== (await head())) {
         const push = await run('git', ['push', '-u', 'origin', branch], wt);
         if (push.code !== 0) throw new Error(explainRuleRefusal(push.out) ?? `git push -u origin ${branch} failed: ${push.out}`);
       }
-      return { sha };
+      return answer;
     }, o.cred);
   }
 

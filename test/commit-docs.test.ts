@@ -210,7 +210,9 @@ describe('the owner\'s things', () => {
 
   it('writes documents that the repo ignores', async () => {
     const p = local({ '.gitignore': 'docs/\n' });
-    await write(p);
+    // and says so, each time
+    expect(await write(p)).toEqual({ sha: expect.any(String), ignored: true });
+    expect(await write(p)).toEqual({ sha: null, ignored: true });
     expect(paths(p)).toContain(`${FOLDER}/README.md`);
   });
 

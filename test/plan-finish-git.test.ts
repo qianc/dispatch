@@ -90,6 +90,16 @@ it('a folder that is a link is refused, and the documents can go somewhere else'
   expect(Object.keys(real.branch('aa'))).toContain('plan/README.md');
 });
 
+it('a repo that ignores the folder gets the documents anyway, and the plan says so', async () => {
+  await setup({ '.gitignore': 'docs/\n' });
+  await propose('docs/plan');
+  await p.create();
+  expect(Object.keys(real.branch('aa'))).toContain('docs/plan/README.md');
+  const [aa, bb] = p.plan().documents.map((d) => d.prs[0]);
+  expect(aa.note).toBe('This repo ignores docs/plan; the documents are added anyway.');
+  expect(bb.note).toBeUndefined();
+});
+
 describe('what Dispatch wrote', () => {
   it('is written over and taken away in the next round, before and after its merge', async () => {
     await setup({ 'docs/use.md': 'how to use it\n' });

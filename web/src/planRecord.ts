@@ -17,6 +17,10 @@ export function planLine(p: Pick<Plan, 'state' | 'phases'>): string {
   return now ? `${now.position} of ${n} · ${now.status === 'running' ? 'running' : 'ready to start'}` : `${done} of ${n} done · nothing is ready`;
 }
 
+/** What an item of a proposal is, besides its title; `efforts`: its project's words for effort. */
+export const itemFacts = ({ item, page }: PlanFinish['items'][number], efforts: string[] = []): string =>
+  [item.type === 'bug' && 'Bug', item.effort !== null && efforts[item.effort] && `Effort ${efforts[item.effort]}`, [...item.modules, ...item.labels].join(', '), page && `Page: ${page}`].filter(Boolean).join(' · ');
+
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /** What a proposal still makes or made, without what was left out. */

@@ -289,6 +289,24 @@ describe('Create', () => {
     expect([...p.branches].find(([k]) => k.startsWith('aa@'))![1].files.size).toBe(3);
   });
 
+  it('an item that was made for another phase is not made again, and the agent hears where it is', async () => {
+    await setup();
+    await p.propose();
+    p.world.trip = (o) => (o === 'item Login page' ? 'before' : null);
+    await p.create();
+    p.world.trip = () => null;
+    expect(p.items('AA').map((i) => i.title)).toEqual(['Token store']);
+    // still a draft: the phases change places, and the items are for the other one now
+    const [one, two] = p.plan().phases;
+    await p.rpc('set_phases', { phases: [{ id: two.id }, { id: one.id }] });
+    const r = await p.propose();
+    expect(r.text).toMatch(/"Token store" is made already, for phase 2/);
+    expect(p.plan().proposal!.items.map((x) => x.item.title)).toEqual(['Login page']);
+    await p.create();
+    expect(made().items).toEqual(ALL.items);
+    expect(p.plan().phases.map((x) => x.items.map((i) => i.title))).toEqual([['Login page'], ['Token store']]);
+  });
+
   it('two plans never write in one folder', async () => {
     await setup();
     await p.propose();
@@ -305,9 +323,9 @@ describe('Create', () => {
 });
 
 describe('Create checks first', () => {
-  const refused = async (status: number, why: RegExp) => {
+  const refused = async (status: number, why: RegExp, start = false) => {
     const { proposal, version } = p.plan();
-    const r = await s.call('POST', `/plan-finishes/${proposal!.id}/create`, { version, leave_out: [], start: false });
+    const r = await s.call('POST', `/plan-finishes/${proposal!.id}/create`, { version, leave_out: [], start });
     expect(r).toMatchObject({ status, data: { error: expect.stringMatching(why) } });
     expect(made()).toEqual(NOTHING);
     expect(p.ops).toEqual([]);
@@ -319,6 +337,17 @@ describe('Create checks first', () => {
     await p.propose();
     await s.call('POST', '/projects/BB/disable', {});
     await refused(423, /BB is disabled/);
+  });
+
+  it('a disabled project that only the start needs', async () => {
+    await setup();
+    const { documents: [doc], items: [item] } = p.proposal();
+    await p.propose({ documents: [doc], items: [item] });
+    await s.call('POST', '/projects/BB/disable', {});
+    await refused(423, /BB is disabled/, true);
+    // without the start nothing of BB is touched
+    expect((await p.create()).status).toBe(200);
+    expect(made().items).toEqual(['Token store']);
   });
 
   it('a worker that is too old: update the worker', async () => {

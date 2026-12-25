@@ -76,6 +76,20 @@ test('Claude writes the phases down, and the owner notes on one and drops one', 
   await edit.getByRole('button', { name: 'Save' }).click();
   await expect(chip(page, 'Move all apps')).toBeVisible();
 
+  // another device changes the phase while the form is open: the form says so, and what I did not touch stays theirs
+  await phase(page, 'Move all apps').getByRole('button', { name: 'Edit' }).click();
+  await edit.getByLabel('Goal').fill('Mine');
+  await page.evaluate(async (session) => {
+    const { plan } = await (await fetch(`/api/sessions/${session}`)).json();
+    const { version, phases } = await (await fetch(`/api/plan-records/${plan.id}`)).json();
+    await fetch(`/api/plan-records/${plan.id}/phases/${phases[1].id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version, outline_md: 'Their outline', goal: 'Theirs' }) });
+  }, id);
+  await expect(edit.getByText('This changed while you typed. It now says: Theirs')).toBeVisible();
+  await expect(edit.getByLabel('Outline')).toHaveValue('Their outline');
+  await shot(page, 'phase-edit-changed', ['phone']);
+  await edit.getByRole('button', { name: 'Cancel' }).click();
+  await expect(phase(page, 'Move all apps').getByText('Theirs')).toBeVisible();
+
   // drop one: with a reason, and it stays there
   await phase(page, 'Remove the old path').getByRole('button', { name: 'Drop phase' }).click();
   const drop = page.getByRole('dialog', { name: 'Drop phase 3' });

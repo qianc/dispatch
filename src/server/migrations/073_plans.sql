@@ -72,6 +72,8 @@ CREATE TABLE plan_doc_repos (
   digest TEXT,
   pages TEXT NOT NULL DEFAULT '[]',
   session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+  -- the repo ignores the folder, and has the documents anyway: the owner is told
+  ignored INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (plan_id, repo_id)
 );
 

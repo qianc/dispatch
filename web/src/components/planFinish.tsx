@@ -1,11 +1,13 @@
 // Finish a plan (DISP-317): what Claude proposes to make, opened piece by piece, and the button that makes it.
 import { useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
+import { useQuery } from '@tanstack/react-query';
 import type { Plan, PlanFinish, PlanFinishStep } from '../../../src/shared/types.ts';
 import { mainDocument } from '../../../src/shared/planDocs.ts';
+import { api, type ProjectSummary } from '../api.ts';
 import { usePlanAction } from '../planData.ts';
 import { finishState } from '../../../src/shared/planState.ts';
-import { finishCounts, finishLines, finishText } from '../planRecord.ts';
+import { finishCounts, finishLines, finishText, itemFacts } from '../planRecord.ts';
 import { Button, Card, Chip, ErrorText, ImportanceIcon, Md, Section, Sheet, cx } from './ui.tsx';
 
 const linkCls = 'text-accent inline-flex items-center min-h-8 max-lg:min-h-11';
@@ -91,6 +93,7 @@ function FinishSheet({ plan, onClose, onAsk }: { plan: Plan; onClose: () => void
   const f = plan.proposal;
   /** what you left out, of which proposal; else what was left out before */
   const [mine, setMine] = useState<{ id: number; out: string[] } | null>(null);
+  const { data: projects = [] } = useQuery({ queryKey: ['projects'], queryFn: () => api.get<ProjectSummary[]>('/projects') });
   const act = usePlanAction(plan);
   const drop = usePlanAction(plan, onClose);
   // the proposal is gone when all of it is made: say so, and not when another device put it away
@@ -124,6 +127,9 @@ function FinishSheet({ plan, onClose, onAsk }: { plan: Plan; onClose: () => void
   const create = (start: boolean) => act.mutate({ path: `/plan-finishes/${f.id}/create`, body: { leave_out: out, start } });
   const left = f.steps.filter((x) => x.kind !== 'start' && x.state !== 'made' && !out.includes(x.ref)).length;
   const n = finishCounts(f);
+  // what the start of a phase does with the documents: said where it is pressed
+  const merges = (plan.documents.some((d) => d.prs.some((x) => x.state === 'open')) || f.steps.some((x) => x.kind === 'documents' && !out.includes(x.ref)))
+    && <p className="-mt-0.5 text-center text-[13px] text-muted">Dispatch merges the documents when their checks pass, and then starts the phase.</p>;
   const busy = act.isPending || drop.isPending;
 
   const row = (x: PlanFinishStep) => {
@@ -141,8 +147,9 @@ function FinishSheet({ plan, onClose, onAsk }: { plan: Plan; onClose: () => void
         </Row>
       );
     }
-    const { item, project_key, page } = f.items[Number(x.ref.split(':')[1])];
-    const facts = [item.type === 'bug' ? 'Bug' : '', item.effort ? `Effort ${item.effort}` : '', [...item.modules, ...item.labels].join(', '), page ? `Page: ${page}` : ''].filter(Boolean).join(' · ');
+    const made = f.items[Number(x.ref.split(':')[1])];
+    const { item, project_key } = made;
+    const facts = itemFacts(made, projects.find((p) => p.key === project_key)?.effort_scale);
     return (
       <Row key={x.ref} {...base} title={item.title} small={project_key} icon={<ImportanceIcon value={item.importance} />}>
         {facts && <p className="mb-1.5 text-[13px] text-muted">{facts}</p>}
@@ -180,11 +187,11 @@ function FinishSheet({ plan, onClose, onAsk }: { plan: Plan; onClose: () => void
         <div className="mt-4 flex flex-col gap-2">
           <ErrorText error={act.error ?? drop.error} />
           {old ? <Button variant="primary" className="max-lg:h-11" onClick={onAsk}>Ask Claude again</Button>
-            : stopped ? <Button variant="primary" className="max-lg:h-11" disabled={busy} onClick={() => create(!!startStep)}>Continue</Button>
+            : stopped ? <><Button variant="primary" className="max-lg:h-11" disabled={busy} onClick={() => create(!!startStep)}>Continue</Button>{startStep && merges}</>
             : (
               <>
                 <Button variant="primary" className="max-lg:h-11" disabled={busy || (!left && f.steps.length > 0)} onClick={() => create(false)}>{left || !f.steps.length ? 'Create' : 'Nothing is picked'}</Button>
-                {phase && <Button className="max-lg:h-11" disabled={busy} onClick={() => create(true)}>Create and start phase {phase.position}</Button>}
+                {phase && <><Button className="max-lg:h-11" disabled={busy} onClick={() => create(true)}>Create and start phase {phase.position}</Button>{merges}</>}
               </>
             )}
           <Button variant="ghost" className="max-lg:h-11" disabled={busy} onClick={() => drop.mutate({ path: `/plan-finishes/${f.id}`, method: 'del' })}>Keep planning</Button>
@@ -199,8 +206,8 @@ const PR_CHIP: Record<'open' | 'merged' | 'closed', ['wait' | 'accent' | 'neutra
 /** The reviews of the plan's documents, and the batches that hold them. */
 export function PlanDocuments({ plan }: { plan: Plan }) {
   if (!plan.documents.length) return null;
-  const rows = plan.documents.flatMap((d): { key: string; to: string; name: string; blocked: string | null; chip: (typeof PR_CHIP)['open'] }[] => (d.prs.length
-    ? d.prs.map((pr) => ({ key: `pr${pr.id}`, to: `/pr/${pr.id}`, name: pr.repo, blocked: pr.blocked, chip: PR_CHIP[pr.state] }))
+  const rows = plan.documents.flatMap((d): { key: string; to: string; name: string; blocked: string | null; note?: string; chip: (typeof PR_CHIP)['open'] }[] => (d.prs.length
+    ? d.prs.map((pr) => ({ key: `pr${pr.id}`, to: `/pr/${pr.id}`, name: pr.repo, blocked: pr.blocked, note: pr.note, chip: PR_CHIP[pr.state] }))
     : [{ key: `s${d.session_id}`, to: `/s/${d.session_id}`, name: d.project_key, blocked: null, chip: ['neutral', 'no review yet'] }]));
   return (
     <Section title="Documents">
@@ -210,6 +217,7 @@ export function PlanDocuments({ plan }: { plan: Plan }) {
             <span className="flex-1 min-w-0">
               <span className="block truncate text-[15px]">{x.name}</span>
               {x.blocked && <span className="block text-[13px] text-bad break-words">{x.blocked}</span>}
+              {x.note && <span className="block text-[13px] text-muted break-words">{x.note}</span>}
             </span>
             <Chip tone={x.chip[0]}>{x.chip[1]}</Chip>
             <span className="text-muted" aria-hidden>›</span>

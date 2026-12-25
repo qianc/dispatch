@@ -37,6 +37,7 @@ test('Finish shows what it makes, stops where it cannot go on, and Continue make
   const sheet = page.getByRole('dialog', { name: 'Finish plan' });
   await expect(sheet).toContainText('main plan → local/fna · part → local/fnb');
   await expect(sheet).toContainText('2 items, 2 projects');
+  await expect(sheet.getByText('Dispatch merges the documents when their checks pass, and then starts the phase.')).toBeVisible();
   await shot(page, 'finish-summary');
   // each document and item opens
   await sheet.locator('summary', { hasText: 'local/fna: main plan' }).click();

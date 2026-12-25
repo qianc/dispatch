@@ -1353,8 +1353,8 @@ export interface Plan {
 export interface InboxPhase { plan_id: number; phase_id: number; plan_title: string; position: number; title: string; note: string | null; project_keys: string[] }
 /** A phase the agent asks the owner to drop, or to merge into another one. */
 export interface PhaseRemoval { id: number; phase_id: number; into_phase_id: number | null; reason: string }
-/** The batch that holds a project's documents, and their reviews. */
-export interface PlanDocuments { project_key: string; session_id: number; prs: { id: number; repo: string; state: PullRequest['state']; blocked: string | null }[] }
+/** The batch that holds a project's documents, and their reviews. `note`: what the owner has to know about the files. */
+export interface PlanDocuments { project_key: string; session_id: number; prs: { id: number; repo: string; state: PullRequest['state']; blocked: string | null; note?: string }[] }
 
 /** What Finish would make: only what is not there yet. Older than the plan when its `plan_version` is. */
 export interface PlanFinish {

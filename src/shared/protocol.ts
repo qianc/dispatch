@@ -161,8 +161,8 @@ export interface DocsSpec { session_id: number; branch: string; project_key: str
 export interface DocFile { path: string; data: string }
 /** How the message of each commit with a plan's documents starts: the worker knows its own commits by it. */
 export const DOCS_COMMIT = 'Plan: ';
-/** null: the branch has these files already */
-export interface DocsAnswer { sha: string | null }
+/** `sha` null: the branch has these files already. `ignored`: the repo ignores them; they are committed anyway. */
+export interface DocsAnswer { sha: string | null; ignored?: true }
 
 /**
  * The head commit of a merged PR of the session (DISP-318): its branch is merged up to there, and

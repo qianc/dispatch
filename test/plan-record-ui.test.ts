@@ -4,7 +4,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PhaseStatus, Plan, PlanFinish, PlanFinishStep, PlanPhase } from '../src/shared/types.ts';
 import { apply } from '../web/src/live.ts';
-import { finishLines, planLine } from '../web/src/planRecord.ts';
+import { finishLines, itemFacts, planLine } from '../web/src/planRecord.ts';
 import { renderPage, stubBrowser, textOf } from './web-render.ts';
 
 vi.mock('../web/src/wide.ts', () => ({ useWide: () => false, useVeryWide: () => false }));
@@ -134,6 +134,13 @@ describe('Finish on the page of a plan', () => {
     expect(finishLines(p, finish([], { items: [] }))[0]).toEqual(['Documents', 'nothing new', '']);
   });
 
+  it('says what an item is, with the words of its project', () => {
+    const at = (effort: number | null) => { const x = item('AA', 'One'); return itemFacts({ ...x, page: 'Sign in', item: { ...x.item, effort, modules: ['api'], labels: ['web'] } }, ['Small', 'Medium']); };
+    expect(at(0)).toBe('Effort Small · api, web · Page: Sign in');
+    expect(at(1)).toContain('Effort Medium');
+    expect(at(null)).toBe('api, web · Page: Sign in');
+  });
+
   const show = async (p: Plan) => {
     vi.resetModules();
     stubBrowser();
@@ -162,7 +169,8 @@ describe('Finish on the page of a plan', () => {
   });
 
   it('shows where the documents are', async () => {
-    const documents = [{ project_key: 'AA', session_id: 40, prs: [{ id: 5, repo: 'acme/app', state: 'open' as const, blocked: null }, { id: 6, repo: 'acme/web', state: 'merged' as const, blocked: null }] }];
+    const documents = [{ project_key: 'AA', session_id: 40, prs: [{ id: 5, repo: 'acme/app', state: 'open' as const, blocked: null }, { id: 6, repo: 'acme/web', state: 'merged' as const, blocked: null, note: 'This repo ignores docs/x; the documents are added anyway.' }] }];
+    expect(await show(plan('open', ['ready'], { documents }))).toMatch(/acme\/web.*This repo ignores docs\/x/);
     expect(await show(plan('open', ['ready'], { documents }))).toMatch(/Documents.*acme\/app.*to review.*acme\/web.*merged/);
   });
 });

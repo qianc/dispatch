@@ -70,7 +70,8 @@ const PHASE_FIELDS: FieldDef[] = [
   { name: 'done_when', label: 'Done when', lines: 3, hint: 'How you see that it is done.', max: 4000 },
 ];
 
-type Open = { what: 'plan' } | { what: 'add' } | { what: 'edit' | 'note' | 'drop'; phase: PlanPhase };
+/** `phase`: its id. What it says is read from the plan each time: it can change while the form is open. */
+type Open = { what: 'plan' } | { what: 'add' } | { what: 'edit' | 'note' | 'drop'; phase: number };
 
 function Forms({ plan, open, onClose }: { plan: Plan; open: Open; onClose: () => void }) {
   const base = `/plan-records/${plan.id}`;
@@ -83,7 +84,8 @@ function Forms({ plan, open, onClose }: { plan: Plan; open: Open; onClose: () =>
     return <EditSheet {...common} title="Add a phase" draftKey={`phase-new:${plan.id}`} fields={PHASE_FIELDS} required="title" submit="Add"
       intro={<p className="text-[13px] text-muted mb-3">It comes last. Claude sees it with your next message.</p>} send={(body) => ({ path: `${base}/phases`, body })} />;
   }
-  const { phase } = open;
+  const phase = plan.phases.find((p) => p.id === open.phase);
+  if (!phase) return null;
   const path = `${base}/phases/${phase.id}`;
   if (open.what === 'edit') {
     return <EditSheet {...common} title={`Phase ${phase.position}`} draftKey={`phase:${phase.id}`} now={{ title: phase.title, goal: phase.goal, outline_md: phase.outline_md, done_when: phase.done_when }} fields={PHASE_FIELDS} required="title"
@@ -195,12 +197,12 @@ function Phase({ plan, phase: p, onOpen }: { plan: Plan; phase: PlanPhase; onOpe
           )}
           {plan.can_edit && (
             <div className="flex flex-wrap gap-2 pt-1">
-              <Button small className="max-lg:h-11" onClick={() => onOpen({ what: 'note', phase: p })}>Add a note</Button>
-              {open && <Button small className="max-lg:h-11" onClick={() => onOpen({ what: 'edit', phase: p })}>Edit</Button>}
+              <Button small className="max-lg:h-11" onClick={() => onOpen({ what: 'note', phase: p.id })}>Add a note</Button>
+              {open && <Button small className="max-lg:h-11" onClick={() => onOpen({ what: 'edit', phase: p.id })}>Edit</Button>}
               {p.status === 'outline' && plan.state === 'open' && !activePhase(plan) && <Button small className="max-lg:h-11" disabled={act.isPending} onClick={() => status('ready')}>Make it ready</Button>}
               {/* at any time; once its work ended, it is offered above */}
               {p.status === 'ready' && !p.ended && plan.state === 'open' && <Button small className="max-lg:h-11" disabled={act.isPending} onClick={() => confirm(`Mark phase ${p.position} done? This cannot be undone.`) && status('done')}>Mark phase done</Button>}
-              {open && <Button small variant="ghost" className="max-lg:h-11" onClick={() => onOpen({ what: 'drop', phase: p })}>Drop phase</Button>}
+              {open && <Button small variant="ghost" className="max-lg:h-11" onClick={() => onOpen({ what: 'drop', phase: p.id })}>Drop phase</Button>}
               {p.status === 'dropped' && <Button small className="max-lg:h-11" disabled={act.isPending} onClick={() => status('outline')}>Bring it back</Button>}
             </div>
           )}

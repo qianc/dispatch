@@ -129,15 +129,21 @@ export class PlanFinishes {
     if (phase && !items.length && !phase.items.length) throw new Error(`Phase ${phase.position} "${phase.title}" would have no items. Give them in full: it is the phase that is built next.`);
 
     // only what is not there yet
-    const made = phase ? this.db.all<{ title: string; now: string; project_id: number }>('SELECT x.title, i.title AS now, i.project_id FROM plan_phase_items x JOIN items i ON i.id = x.item_id WHERE x.phase_id = ?', phase.id) : [];
-    const isMade = (x: PlanFinish['items'][number]) => made.some((m) => m.project_id === this.store.projectByKey(x.project_key)!.id && [m.title, m.now].some((t) => oneTitle(t) === oneTitle(x.item.title)));
+    const made = this.db.all<{ title: string; now: string; project_id: number; phase_id: number }>('SELECT x.title, i.title AS now, i.project_id, x.phase_id FROM plan_phase_items x JOIN plan_phases p ON p.id = x.phase_id JOIN items i ON i.id = x.item_id WHERE p.plan_id = ?', plan.id);
+    const isMade = (x: PlanFinish['items'][number]) => made.find((m) => m.project_id === this.store.projectByKey(x.project_key)!.id && [m.title, m.now].some((t) => oneTitle(t) === oneTitle(x.item.title)));
     const proposal = { documents, items: items.filter((x) => !isMade(x)) };
+    // the phases can have changed places since: the item stays where it is, and the agent hears of it
+    const elsewhere = items.flatMap((x) => {
+      const m = isMade(x);
+      return m && m.phase_id !== phase?.id ? [`"${x.item.title}" is made already, for phase ${plan.phases.find((p) => p.id === m.phase_id)!.position}, and stays there.`] : [];
+    });
+    if (elsewhere.length) elsewhere.push('Give work that is not the same its own title, and propose again.');
     const texts = this.texts(plan, documents);
     const docs = documents.filter((d) => {
       const w = before.find((x) => x.repo_id === d.repo_id);
       return !w?.digest || w.digest !== this.digest(d, texts.get(d.repo_id)!) || this.closed(w);
     });
-    if (!docs.length && !proposal.items.length && plan.state !== 'draft') throw new Error('Nothing in this differs from what is made already. Tell the owner that everything is there.');
+    if (!docs.length && !proposal.items.length && plan.state !== 'draft') throw new Error(['Nothing in this differs from what is made already. Tell the owner that everything is there.', ...elsewhere].join(' '));
 
     this.db.tx(() => {
       this.db.run("UPDATE plan_finishes SET state = 'dropped' WHERE plan_id = ? AND state = 'open'", plan.id);
@@ -150,7 +156,7 @@ export class PlanFinishes {
     this.records.changed(plan.id);
     const n = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`;
     this.sessions.systemNote(s.id, `Proposed to finish the plan: ${n(docs.length, 'document')}, ${n(proposal.items.length, 'item')}`);
-    return `The owner sees a summary (${n(docs.length, 'document')}, ${n(proposal.items.length, 'item')}${documents.length - docs.length + items.length - proposal.items.length ? '; what is made already is left out' : ''}) and decides. Nothing is made until they press Create. End your turn. When the plan changes after this, propose again.`;
+    return `The owner sees a summary (${n(docs.length, 'document')}, ${n(proposal.items.length, 'item')}${documents.length - docs.length + items.length - proposal.items.length ? '; what is made already is left out' : ''}) and decides. Nothing is made until they press Create. End your turn. When the plan changes after this, propose again.${elsewhere.map((x) => ` ${x}`).join('')}`;
   }
 
   /** The review of what was written was closed without a merge: the repo does not have it. */
@@ -288,7 +294,7 @@ export class PlanFinishes {
 
     this.records.making.add(plan.id);
     try {
-      this.check(plan, proposal, steps);
+      this.check(plan, proposal, steps, input.start);
       this.db.tx(() => {
         for (const x of open) this.db.run('UPDATE plan_finish_steps SET state = ?, error = NULL WHERE finish_id = ? AND ref = ?', input.leave_out.includes(x.ref) ? 'left_out' : 'waiting', id, x.ref);
         this.db.run("DELETE FROM plan_finish_steps WHERE finish_id = ? AND kind = 'start' AND state != 'made'", id);
@@ -309,11 +315,12 @@ export class PlanFinishes {
   }
 
   /** Everything that can be known before the first step: a refusal makes nothing. */
-  private check(plan: Plan, proposal: PlanFinish, steps: PlanFinishStep[]) {
+  private check(plan: Plan, proposal: PlanFinish, steps: PlanFinishStep[], start: boolean) {
     const docs = proposal.documents.filter((d) => steps.some((x) => x.ref === `doc:${d.repo_id}`));
     const items = proposal.items.filter((_, i) => steps.some((x) => x.ref === `item:${i}`));
     for (const x of docs) if (!this.store.repo(x.repo_id)) throw new SessionError(`${x.repo} is not in Dispatch any more. Ask Claude to propose again.`, 409);
-    const projects = [...new Map([...docs.map((d) => this.projectOf(d)), ...items.map((i) => this.store.projectByKey(i.project_key)!)].map((p) => [p.id, p])).values()];
+    // the orchestration of a phase is for all projects of the plan
+    const projects = [...new Map([...docs.map((d) => this.projectOf(d)), ...[...items.map((i) => i.project_key), ...(start ? plan.project_keys : [])].map((k) => this.store.projectByKey(k)!)].map((p) => [p.id, p])).values()];
     for (const p of projects) assertWritable(this.store, p);
     if (!docs.length) return;
     const s = this.store.session(plan.session_id)!;
@@ -419,20 +426,22 @@ export class PlanFinishes {
     // what Dispatch may write over or take away: only what a call has written that came to its end. What one
     // that was cut off wrote, the worker sees itself: any other file is the owner's
     let mine = before?.paths ?? [];
+    let ignored = false;
     for (const [i, call] of calls.entries()) {
       const now = call.map((f) => f.path);
       // the files that no call has go with the first; those of another call are left to it
       const replaces = mine.filter((x) => now.includes(x) || (i === 0 && !paths.includes(x)));
-      await this.github.commitDocs(this.store.session(batch.id)!, repo, {
+      const answer = await this.github.commitDocs(this.store.session(batch.id)!, repo, {
         folder: d.folder, files: call.map((f) => ({ path: f.path, data: f.data.toString('base64') })), replaces,
         message: `${DOCS_COMMIT}${plan.title}${calls.length > 1 ? ` (${i + 1} of ${calls.length})` : ''}`,
       });
+      ignored ||= !!answer.ignored;
       mine = [...new Set([...mine.filter((x) => !replaces.includes(x)), ...now])];
       this.db.run('UPDATE plan_doc_repos SET paths = ? WHERE plan_id = ? AND repo_id = ?', JSON.stringify(mine), plan.id, repo.id);
     }
     const pr = await this.github.review(this.store.session(batch.id)!, repo);
     this.db.tx(() => {
-      this.db.run('UPDATE plan_doc_repos SET digest = ?, pages = ?, session_id = ? WHERE plan_id = ? AND repo_id = ?', this.digest(d, texts.get(d.repo_id)!), JSON.stringify(d.pages), batch.id, plan.id, repo.id);
+      this.db.run('UPDATE plan_doc_repos SET digest = ?, pages = ?, session_id = ?, ignored = ? WHERE plan_id = ? AND repo_id = ?', this.digest(d, texts.get(d.repo_id)!), JSON.stringify(d.pages), batch.id, Number(ignored), plan.id, repo.id);
       this.step(id, `doc:${repo.id}`, { state: 'made', url: pr && `/pr/${pr.id}` });
     });
   }
