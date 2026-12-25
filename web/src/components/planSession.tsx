@@ -4,6 +4,7 @@ import { Link, useNavigate } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { OrchestratorDefaults, PageComment, PagePin, PlanPage } from '../../../src/shared/types.ts';
 import { api, type ProjectSummary, type Session, type SessionPages } from '../api.ts';
+import { commentDraft, draft, editDraft, remarkDraft, setDraft, useDraft } from '../drafts.ts';
 import { ProjectChips, useOrchestratorDefaults } from './orchestration.tsx';
 import { opts } from './batch.tsx';
 import { Button, Chip, Empty, ErrorText, Field, Segmented, Sheet, cx, inputCls, loadingText, timeAgo } from './ui.tsx';
@@ -137,13 +138,24 @@ export function UnsentBar({ sessionId, className }: { sessionId: number; classNa
 
 function SendForm({ sessionId, data, onSent }: { sessionId: number; data: SessionPages; onSent: () => void }) {
   const qc = useQueryClient();
-  const [remark, setRemark] = useState('');
+  const remark = useDraft(remarkDraft(sessionId)) ?? '';
   const list = drafts(data.comments);
+  const pages = () => qc.invalidateQueries({ queryKey: ['plan-pages', sessionId] });
   const send = useMutation({
-    mutationFn: () => api.post(`/sessions/${sessionId}/page-comments/send`, { remark }),
+    mutationFn: async () => {
+      // what you see is what is sent: an edit that is still open is saved first
+      const edits = list.flatMap((c) => { const text = draft(editDraft(c.id)); return text === null ? [] : [{ c, text }]; });
+      if (edits.some((e) => !e.text.trim())) throw new Error('A comment is empty. Write it, or delete it.');
+      for (const { c, text } of edits) if (text.trim() !== c.text) await api.patch(`/page-comments/${c.id}`, { text });
+      if (edits.length) await pages();
+      for (const { c } of edits) setDraft(editDraft(c.id), null);
+      await api.post(`/sessions/${sessionId}/page-comments/send`, { remark });
+    },
+    onError: () => void pages(),
     onSuccess: async () => {
+      setDraft(remarkDraft(sessionId), null);
       void qc.invalidateQueries({ queryKey: ['session', sessionId] });
-      await qc.invalidateQueries({ queryKey: ['plan-pages', sessionId] });
+      await pages();
       onSent();
     },
   });
@@ -154,7 +166,7 @@ function SendForm({ sessionId, data, onSent }: { sessionId: number; data: Sessio
         {list.map((c) => <li key={c.id} className="rounded-xl border border-line px-3 py-2"><CommentCard sessionId={sessionId} pages={data.pages} comment={c} /></li>)}
       </ul>
       <Field label="Anything else? (optional)">
-        <textarea className={cx(inputCls, 'min-h-20')} value={remark} maxLength={10_000} onChange={(e) => setRemark(e.target.value)} />
+        <textarea className={cx(inputCls, 'min-h-20')} value={remark} maxLength={10_000} onChange={(e) => setDraft(remarkDraft(sessionId), e.target.value || null)} />
       </Field>
       <ErrorText error={send.error} />
       <Button type="submit" variant="primary" className="w-full max-lg:h-11" disabled={send.isPending || !(list.length || remark.trim())}>
@@ -183,10 +195,11 @@ const STATE: Record<PageComment['state'], { label: string; tone: 'wait' | 'run' 
 /** One comment with Claude's answer; a draft can be changed and deleted here. */
 export function CommentCard({ sessionId, pages, comment: c, onDeleted }: { sessionId: number; pages: PlanPage[]; comment: PageComment; onDeleted?: () => void }) {
   const qc = useQueryClient();
-  const [editing, setEditing] = useState(false);
+  const editing = useDraft(editDraft(c.id)) !== null && c.state === 'draft';
   const remove = useMutation({
     mutationFn: () => api.del(`/page-comments/${c.id}`),
     onSuccess: () => {
+      setDraft(editDraft(c.id), null);
       void qc.invalidateQueries({ queryKey: ['plan-pages', sessionId] });
       onDeleted?.();
     },
@@ -198,12 +211,12 @@ export function CommentCard({ sessionId, pages, comment: c, onDeleted }: { sessi
         {c.state !== 'draft' && <Chip tone={STATE[c.state].tone}>{STATE[c.state].label}</Chip>}
       </div>
       {editing
-        ? <CommentForm sessionId={sessionId} comment={c} onDone={() => setEditing(false)} />
+        ? <CommentForm sessionId={sessionId} comment={c} />
         : <p className="mt-1 whitespace-pre-wrap break-words text-[15px]">{c.text}</p>}
       {c.reply && <p className="mt-1.5 border-l-2 border-line-strong pl-2.5 whitespace-pre-wrap break-words text-[14px] text-muted">{c.reply}</p>}
       {c.state === 'draft' && !editing && (
         <div className="flex gap-2 mt-1">
-          <Button type="button" variant="ghost" className="max-lg:h-11 -ml-3.5" onClick={() => setEditing(true)}>Edit</Button>
+          <Button type="button" variant="ghost" className="max-lg:h-11 -ml-3.5" onClick={() => setDraft(editDraft(c.id), c.text)}>Edit</Button>
           <Button type="button" variant="ghost" className="max-lg:h-11" disabled={remove.isPending} onClick={() => remove.mutate()}>Delete</Button>
         </div>
       )}
@@ -212,23 +225,28 @@ export function CommentCard({ sessionId, pages, comment: c, onDeleted }: { sessi
   );
 }
 
-/** Write a comment on a place (`at`), or change a draft. No form element: it also stands in the send sheet's form. */
-export function CommentForm({ sessionId, at, comment, onDone }: { sessionId: number; at?: { version_id: number; pin: PagePin }; comment?: PageComment; onDone: () => void }) {
+/** Write a comment on a place (`at`), or change a draft. Its text is kept until you save or cancel. No form element: it also stands in the send sheet's form. */
+export function CommentForm({ sessionId, at, comment, onDone }: { sessionId: number; at?: { version_id: number; pin: PagePin }; comment?: PageComment; onDone?: () => void }) {
   const qc = useQueryClient();
-  const [text, setText] = useState(comment?.text ?? '');
+  const key = comment ? editDraft(comment.id) : commentDraft(sessionId);
+  const text = useDraft(key) ?? '';
+  const done = () => {
+    setDraft(key, null);
+    onDone?.();
+  };
   const save = useMutation({
     mutationFn: () => (comment ? api.patch(`/page-comments/${comment.id}`, { text }) : api.post(`/page-versions/${at!.version_id}/comments`, { pin: at!.pin, text })),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ['plan-pages', sessionId] });
-      onDone();
+      done();
     },
   });
   return (
     <div className="mt-2">
-      <textarea className={cx(inputCls, 'min-h-24')} aria-label="Comment" placeholder="What should change?" autoFocus value={text} maxLength={4000} onChange={(e) => setText(e.target.value)} />
+      <textarea className={cx(inputCls, 'min-h-24')} aria-label="Comment" placeholder="What should change?" autoFocus value={text} maxLength={4000} onChange={(e) => setDraft(key, e.target.value)} />
       <ErrorText error={save.error} />
       <div className="flex gap-2 mt-2">
-        <Button type="button" className="flex-1 max-lg:h-11" onClick={onDone}>Cancel</Button>
+        <Button type="button" className="flex-1 max-lg:h-11" onClick={done}>Cancel</Button>
         <Button type="button" variant="primary" className="flex-1 max-lg:h-11" disabled={save.isPending || !text.trim()} onClick={() => save.mutate()}>{save.isPending ? 'Saving…' : 'Save'}</Button>
       </div>
     </div>

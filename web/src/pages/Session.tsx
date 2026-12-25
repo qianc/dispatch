@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { Link, useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { CHAT_KINDS, FINAL_STATUSES } from '../../../src/shared/types.ts';
+import { chatDraft, setDraft, useDraft } from '../drafts.ts';
 import { api, type PartOf, type SessionDetail } from '../api.ts';
 import { EVENT_PAGE, fitWindow, pagedBack, withLive } from '../live.ts';
 import { ChatInput } from '../components/ChatInput.tsx';
@@ -96,7 +97,8 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
   const id = chat?.id ?? Number(params.id);
   const isAssistant = !!chat;
   const qc = useQueryClient();
-  const [text, setText] = useState('');
+  const text = useDraft(chatDraft(id)) ?? '';
+  const setText = (t: string) => setDraft(chatDraft(id), t || null);
   const [menu, setMenu] = useState(false);
   const { data: accounts } = useAccounts();
   const { data, error: loadError } = useQuery({
@@ -114,7 +116,7 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
     setText('');
   };
   const editAgain = (p: Pending) => {
-    setText((t) => (t ? `${t}\n${p.text}` : p.text));
+    setText(text ? `${text}\n${p.text}` : p.text);
     images.restore(p.images);
   };
   useEffect(() => { if (data) reconcile(pendingKey, data.events); }, [data?.events, pendingKey]);

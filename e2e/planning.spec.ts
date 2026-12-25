@@ -152,3 +152,81 @@ test('every control for the thumb is at least 44 px high', async ({ page }) => {
   expect(await small()).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test('what you type is not lost: a tap beside the sheet, opening a page, and an open edit when you send', async ({ page }) => {
+  await signIn(page);
+  const { id, page: p } = await page.evaluate(async () => {
+    const [s] = await (await fetch('/api/sessions?kind=plan')).json();
+    return { id: s.id, page: (await (await fetch(`/api/sessions/${s.id}/pages`)).json()).pages[0].id };
+  });
+  // the chat keeps its text while you look at a page, until it is sent
+  await page.goto(`/s/${id}`);
+  const chat = page.getByPlaceholder('Message Claude');
+  await chat.fill('Not sent yet');
+  await page.getByRole('radio', { name: /Pages/ }).click();
+  await page.getByRole('link', { name: /Sign in.*Version 1/ }).click();
+  await expect(page.locator('iframe[title="Sign in"]')).toBeVisible();
+  await page.goto(`/s/${id}`);
+  await expect(chat).toHaveValue('Not sent yet');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByText('(fake) You said: Not sent yet')).toBeVisible();
+  await page.reload();
+  await expect(chat).toHaveValue('');
+
+  // a comment keeps its text when the sheet closes by a tap beside it; Cancel drops it
+  await page.goto(`/s/${id}/pages/${p}`);
+  const mockup = page.frameLocator('iframe[title="Sign in"]');
+  const box = page.getByRole('dialog', { name: 'Comment' });
+  const field = box.getByLabel('Comment', { exact: true });
+  const beside = () => page.touchscreen.tap(195, 20);
+  const start = async () => {
+    await mockup.getByRole('textbox').tap();
+    await expect(box).toBeVisible();
+  };
+  await page.getByRole('radio', { name: 'Comment' }).click();
+  await start();
+  await field.fill('A long thought');
+  await beside();
+  await expect(box).toHaveCount(0);
+  await start();
+  await expect(field).toHaveValue('A long thought');
+  await box.getByRole('button', { name: 'Cancel' }).click();
+  await start();
+  await expect(field).toHaveValue('');
+  await field.fill('First text');
+  await box.getByRole('button', { name: 'Save' }).click();
+  await start();
+  await expect(field).toHaveValue('');
+  await box.getByRole('button', { name: 'Cancel' }).click();
+
+  // the send sheet: its remark and an open edit are still there
+  const send = page.getByRole('dialog', { name: 'Send comments' });
+  await page.getByRole('button', { name: 'Send' }).click();
+  await send.getByRole('button', { name: 'Edit' }).click();
+  await send.getByLabel('Comment', { exact: true }).fill('Second text');
+  await send.getByLabel('Anything else? (optional)').fill('My remark');
+  await beside();
+  await expect(send).toHaveCount(0);
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(send.getByLabel('Comment', { exact: true })).toHaveValue('Second text');
+  await expect(send.getByLabel('Anything else? (optional)')).toHaveValue('My remark');
+
+  // the edit cannot be saved: nothing is sent, and the text stays
+  await page.route('**/api/page-comments/*', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"The disk is full."}' }));
+  await send.getByRole('button', { name: 'Send 1 comment' }).click();
+  await expect(send.getByText('The disk is full.')).toBeVisible();
+  await expect(send.getByLabel('Comment', { exact: true })).toHaveValue('Second text');
+  const states = () => page.evaluate(async (sid) => (await (await fetch(`/api/sessions/${sid}/pages`)).json()).comments.map((c: { text: string; state: string }) => `${c.text}: ${c.state}`), id);
+  expect(await states()).toContain('First text: draft');
+  await page.unroute('**/api/page-comments/*');
+
+  // an open edit goes with it
+  await send.getByRole('button', { name: 'Send 1 comment' }).click();
+  await expect(page.getByText('Sent.', { exact: true })).toBeVisible();
+  expect(await states()).toContain('Second text: sent');
+  await start();
+  await field.fill('Another one');
+  await box.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(send.getByLabel('Anything else? (optional)')).toHaveValue('');
+});
