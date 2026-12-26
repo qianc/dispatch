@@ -22,9 +22,9 @@ export function FinishCard({ plan, className }: { plan: Plan; className?: string
   const state = finishState(plan);
   const f = plan.proposal;
   const can = plan.can_edit && plan.phases.length > 0 && plan.state !== 'closed';
-  const button = can && (asked === plan.version && (state === 'none' || state === 'old')
+  const button = (can || (plan.can_edit && plan.state === 'closed')) && asked === plan.version && (state === 'none' || state === 'old')
     ? <p role="status" className="text-[13px] text-muted">Claude writes down what to make. You see it here when it is ready; when something is still open, it asks you in <Link to={`/s/${plan.session_id}`} className="text-accent">the chat</Link>.</p>
-    : <Button className="max-lg:h-11" disabled={ask.isPending} onClick={() => ask.mutate({ path: `/plan-records/${plan.id}/finish` })}>Finish plan</Button>);
+    : can && <Button className="max-lg:h-11" disabled={ask.isPending} onClick={() => ask.mutate({ path: `/plan-records/${plan.id}/finish` })}>Finish plan</Button>;
   const box = (tone: string, title: string, text: ReactNode, action?: ReactNode) => (
     <div role="group" aria-label={name} className={cx('rounded-xl border px-3 py-2.5 text-[14px]', tone, className)}>
       <p className="font-medium">{title}</p>
@@ -148,7 +148,7 @@ function FinishSheet({ plan, onClose, onAsk, take }: { plan: Plan; onClose: () =
   const next = f.steps.find((x) => x.state === 'waiting');
   const phase = plan.phases.find((p) => p.id === f.phase_id);
   const startStep = f.steps.find((x) => x.kind === 'start');
-  const create = (start: boolean, over: string[] = []) => act.mutate({ path: `/plan-finishes/${f.id}/create`, body: { leave_out: out, start, over } });
+  const create = (start: boolean, over: { ref: string; blobs: string[] }[] = []) => act.mutate({ path: `/plan-finishes/${f.id}/create`, body: { leave_out: out, start, over } });
   // it stopped on a change by hand (DISP-328): going on needs the owner's choice
   const edited = f.steps.find((x) => x.edits && !out.includes(x.ref));
   const left = f.steps.filter((x) => x.kind !== 'start' && x.state !== 'made' && !out.includes(x.ref)).length;
@@ -218,8 +218,8 @@ function FinishSheet({ plan, onClose, onAsk, take }: { plan: Plan; onClose: () =
               <>
                 <Button variant="primary" className="max-lg:h-11" disabled={busy} onClick={() => take.mutate({ path: `/plan-finishes/${f.id}/take`, body: { ref: edited.ref } })}>Take it into the plan</Button>
                 <p className="-mt-0.5 text-center text-[13px] text-muted">Claude gets this change in the planning chat and proposes the documents with it.{startStep && ' The phase does not start yet.'}</p>
-                <Button className="max-lg:h-11" disabled={busy} onClick={() => create(!!startStep, [edited.ref])}>Write over it</Button>
-                <p className="-mt-0.5 text-center text-[13px] text-muted">The change is then only in the repo's history.{startStep && ' Dispatch goes on with the rest, and starts the phase after that.'}</p>
+                <Button className="max-lg:h-11" disabled={busy} onClick={() => create(!!startStep, [{ ref: edited.ref, blobs: edited.edits!.map((e) => e.blob) }])}>Write over it</Button>
+                <p className="-mt-0.5 text-center text-[13px] text-muted">The document loses this change.{startStep && ' Dispatch goes on with the rest, and starts the phase after that.'}</p>
                 {startStep && costs}
               </>
             )

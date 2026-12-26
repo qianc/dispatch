@@ -1400,8 +1400,8 @@ export interface PlanFinish {
 export interface PlanFinishStep { ref: string; kind: 'documents' | 'item' | 'start'; label: string; state: 'left_out' | 'waiting' | 'made' | 'failed'; error: string | null; url: string | null; /** it stopped on these changes by hand: the owner chooses (DISP-328) */ edits: DocsEdit[] | null }
 /** What somebody changed by hand in a plan's document. `blob`: what it is now (git); `diff`: from what Dispatch wrote to that. */
 export interface DocsEdit { path: string; blob: string; diff: string }
-/** `over`: the documents steps whose changes by hand are written over, as the owner saw them (DISP-328) */
-export const finishCreateInput = z.object({ version: z.number().int(), leave_out: z.array(z.string()).max(500), start: z.boolean(), over: z.array(z.string()).max(100).default([]) });
+/** `over`: the documents steps whose changes by hand are written over, with the blobs that the owner was shown (DISP-328) */
+export const finishCreateInput = z.object({ version: z.number().int(), leave_out: z.array(z.string()).max(500), start: z.boolean(), over: z.array(z.object({ ref: z.string(), blobs: z.array(z.string()).max(500) })).max(100).default([]) });
 
 const planText = (max: number) => z.string().trim().max(max);
 const phaseTitle = z.string().trim().min(1, 'Give the phase a title.').max(200);

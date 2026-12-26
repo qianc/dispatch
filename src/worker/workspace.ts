@@ -771,10 +771,10 @@ export class Workspaces {
    * agents too. The push goes also when there is nothing to commit: an
    * earlier call can have failed there.
    */
-  async commitDocs(o: { spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; replaces?: string[]; wrote?: Record<string, string[]>; fixed?: boolean; message: string; signed?: boolean; cred?: GithubCred | null }): Promise<DocsAnswer> {
+  async commitDocs(o: { spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; replaces?: string[]; wrote?: Record<string, string[]>; wrote_at?: string | null; fixed?: boolean; message: string; signed?: boolean; cred?: GithubCred | null }): Promise<DocsAnswer> {
     const { repo, folder, files, spec: { session_id, branch } } = o;
     const known = new Set(o.replaces ?? []);
-    for (const path of [folder, ...files.map((f) => f.path), ...known]) {
+    for (const path of [folder, ...files.map((f) => f.path), ...known, ...Object.keys(o.wrote ?? {})]) {
       const why = docPathProblem(path);
       if (why) throw new Error(why);
     }
@@ -831,14 +831,18 @@ export class Workspaces {
         // on the default branch and not kept as written by Dispatch: it is the owner's, whatever is in it
         const theirs = onDefault.get(path.toLowerCase());
         if (theirs) taken.push(theirs);
-        else if (existsSync(join(wt, path)) && !(await this.cutOff(wt, base, path, created.length > 0)) && !(lstatSync(join(wt, path)).isFile() && readFileSync(join(wt, path)).equals(bytes))) taken.push(path);
+        else if (existsSync(join(wt, path)) && !(await this.ownBefore(wt, base, path, created.length > 0, o.wrote?.[path.slice(folder.length + 1)])) && !(lstatSync(join(wt, path)).isFile() && readFileSync(join(wt, path)).equals(bytes))) taken.push(path);
       }
       if (taken.length) throw new Error(`${taken.slice(0, 5).join(', ')} in ${repo.github_name} ${taken.length === 1 ? 'is' : 'are'} there already, and Dispatch has no record of writing ${taken.length === 1 ? 'it' : 'them'}. ${elsewhere(taken.some(isPage))}`);
 
       const edited: DocsEdit[] = [];
-      for (const path of known) {
-        const e = await this.editedByHand(wt, base, `${folder}/${path}`, o.wrote?.[path] ?? [], data.find((f) => f.path === `${folder}/${path}`)?.bytes);
-        if (e) edited.push({ path, ...e });
+      /** what may go: the server keeps it, also of those that it knew nothing of */
+      const checked: Record<string, string> = {};
+      // all that Dispatch wrote, also what another call is for: it stops before anything is written
+      for (const path of Object.keys(o.wrote ?? {}).filter((x) => known.has(x) || !given.has(x))) {
+        const e = await this.editedByHand(wt, `${folder}/${path}`, o.wrote![path], o.wrote_at, data.find((f) => f.path === `${folder}/${path}`)?.bytes);
+        if (e?.diff != null) edited.push({ path, blob: e.blob, diff: e.diff });
+        else if (e) checked[path] = e.blob;
       }
       if (edited.length) return { sha: null, head: await head(), edited };
 
@@ -872,7 +876,7 @@ export class Workspaces {
       }
       const entries = data.length ? (await literal(['ls-tree', '-z', 'HEAD'], ...data.map((f) => f.path))).out.split('\0').filter(Boolean) : [];
       const blobs = Object.fromEntries(entries.map((e) => { const [info, path] = e.split('\t'); return [path.slice(folder.length + 1), info.split(' ')[2]]; }));
-      const answer: DocsAnswer = { sha, head: await head(), blobs, ...((await run('git', ['check-ignore', '--no-index', '--', ...data.map((f) => f.path)], wt)).code === 0 ? { ignored: true } : {}) };
+      const answer: DocsAnswer = { sha, head: await head(), blobs: { ...checked, ...blobs }, ...((await run('git', ['check-ignore', '--no-index', '--', ...data.map((f) => f.path)], wt)).code === 0 ? { ignored: true } : {}) };
       if (attached) return answer; // the branch already lives in the owner's repo
       const merged = await run('git', ['merge-base', '--is-ancestor', 'HEAD', `refs/remotes/origin/${repo.default_branch}`], wt);
       const there = await run('git', ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], wt);
@@ -884,26 +888,42 @@ export class Workspaces {
     }, o.cred);
   }
 
+  /** The blobs that this file is, as git would keep it and byte for byte: line endings and filters make them differ. */
+  private async blobsOf(wt: string, path: string): Promise<string[]> {
+    // without safecrlf git writes no warning about line endings beside the answer
+    const id = (...how: string[]) => git(['-c', 'core.safecrlf=false', 'hash-object', ...how, '--', path], wt);
+    return [(await id('-w')).trim(), (await id('--no-filters')).trim()];
+  }
+
   /**
-   * What somebody changed in a document since Dispatch wrote it (DISP-328), or null. `wrote`: the blobs that may
-   * go; none: written before they were kept. `bytes`: what is written there now.
+   * What somebody changed in a document since Dispatch wrote it (DISP-328), or null. `wrote`: the blobs that may go;
+   * `at`: the last commit that Dispatch wrote, for what was written before those were kept. `bytes`: what is written there now.
+   * One that was deleted by hand is written again: nothing of anybody's is lost.
    */
-  private async editedByHand(wt: string, base: string, path: string, wrote: string[], bytes?: Buffer): Promise<Omit<DocsEdit, 'path'> | null> {
-    const at = join(wt, path);
-    if (!wrote.length || !lstatSync(at, { throwIfNoEntry: false })?.isFile() || (bytes && readFileSync(at).equals(bytes))) return null;
-    const blob = (await git(['hash-object', '-w', '--', path], wt)).trim(); // the file as it is here, committed or not
-    if (wrote.includes(blob)) return null;
-    // an own commit whose answer never reached the server
-    const committed = await run('git', ['rev-parse', '--verify', '--quiet', `HEAD:${path}`], wt);
-    if (committed.code === 0 && committed.out.trim() === blob && await this.cutOff(wt, base, path, false)) return null;
-    let old: string | null = null;
-    for (const b of wrote) if ((await run('git', ['cat-file', '-e', b], wt)).code === 0) old = b;
+  private async editedByHand(wt: string, path: string, wrote: string[], at?: string | null, bytes?: Buffer): Promise<{ blob: string; diff: string | null } | null> {
+    const file = join(wt, path);
+    if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return null;
+    const [blob, raw] = await this.blobsOf(wt, path); // the file as it is here, committed or not
+    const kept = async () => { const r = at ? await run('git', ['rev-parse', '--verify', '--quiet', `${at}:${path}`], wt) : null; return r?.code === 0 ? r.out.trim() : null; };
+    let last = await kept();
+    const may = () => wrote.includes(blob) || wrote.includes(raw) || blob === last || !!bytes && readFileSync(file).equals(bytes);
+    // a branch that is gone from here: GitHub has its commits still
+    if (!may() && !last && at && (await run('git', ['fetch', '--quiet', 'origin', at], wt)).code === 0) last = await kept();
+    if (may()) return { blob, diff: null };
+    let old = last;
+    if (!old) for (const b of wrote) if ((await run('git', ['cat-file', '-e', b], wt)).code === 0) old = b;
     // not here any more: all of the file is shown
     old ??= (await git(['hash-object', '-w', '--', '/dev/null'], wt)).trim();
     const all = await git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', old, blob], wt);
     const from = all.search(/^@@ /m);
     const diff = from < 0 ? 'This file is no text: open it in the repo to see it.' : all.slice(from); // without the names of the blobs
     return { blob, diff: diff.length > MAX_EDIT_CHARS ? `${diff.slice(0, MAX_EDIT_CHARS)}\n… (the rest is not shown)` : diff };
+  }
+
+  /** Whether a file that the server has not heard of is what an earlier `commitDocs` left here. `wrote`: what those can have written; none: an older server. */
+  private async ownBefore(wt: string, base: string, path: string, alone: boolean, wrote?: string[]): Promise<boolean> {
+    if (!wrote || (await run('git', ['cat-file', '-e', `HEAD:${path}`], wt)).code !== 0) return this.cutOff(wt, base, path, alone);
+    return lstatSync(join(wt, path)).isFile() && (await this.blobsOf(wt, path)).some((b) => wrote.includes(b));
   }
 
   /** A document that a `commitDocs` left here, on the branch only, without the server hearing of it. `alone`: no agent worked here since. */

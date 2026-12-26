@@ -66,7 +66,18 @@ describe('orchestrator: how a step was merged', () => {
     await expect.poll(told).toContain('checks failed (unit-tests)');
     gh.merged = true;
     await sync();
-    await expect.poll(told).toContain(`${name}: merged on GitHub, not by Dispatch. It had stopped before (checks failed (unit-tests)`);
+    await expect.poll(told).toContain(`${name}: merged on GitHub (Dispatch has no record of merging it itself). It had stopped before (checks failed (unit-tests)`);
+  });
+
+  it('by hand, after an auto-merge that did not come to it because the branch had moved on', async () => {
+    const runs = [run('unit-tests', 'failure')];
+    const { child, gh, sync, told, name } = await step('github', runs);
+    await expect.poll(told).toContain('checks failed');
+    const pr = t.store.prs({ session_id: child })[0];
+    await expect(t.s.ctx.github.merge(pr.id, 'github', 'squash', null, 'older', 'by Dispatch (auto-merge)')).rejects.toThrow('new commits');
+    gh.merged = true;
+    await sync();
+    await expect.poll(told).toContain(`${name}: merged on GitHub (`);
   });
 
   it('by the owner in Dispatch, and only that merge counts as their hands on the PR page', async () => {
@@ -84,6 +95,6 @@ describe('orchestrator: how a step was merged', () => {
     await expect(t.s.ctx.github.merge(pr.id, 'github', 'squash', { user: OWNER, name: OWNER })).rejects.toThrow('GitHub is down');
     gh.merged = true;
     await sync();
-    await expect.poll(told).toContain(`${name}: merged on GitHub, not by Dispatch.`);
+    await expect.poll(told).toContain(`${name}: merged on GitHub (Dispatch has no record of merging it itself).`);
   });
 });

@@ -473,8 +473,9 @@ describe('Create checks first', () => {
     expect(made()).toEqual(ALL);
   });
 
-  it('a worker that is too old: update the worker', async () => {
-    await setup({ facts: facts({ caps: ['github_cred', 'self_update', 'plan', 'browser'] }) });
+  // one with `docs` alone would write over a change made by hand (DISP-328)
+  it.each([[[]], [['docs']]])('a worker that is too old, with %j: update the worker', async (docs) => {
+    await setup({ facts: facts({ caps: ['github_cred', 'self_update', 'plan', 'browser', ...docs] }) });
     await p.propose();
     await refused(409, /[Uu]pdate the worker/);
   });

@@ -236,7 +236,7 @@ export class ServerLink {
       optional_plugins: (this.shared.opts.optionalPlugins ?? []).map((p) => p.name),
       // runs a session as its user's own GitHub account (DISP-63); knows the update messages (DISP-112);
       // runs planning sessions, writes plan documents, and has a browser for pages (DISP-317; the fake runner needs none)
-      caps: ['github_cred', 'self_update', 'plan', 'docs', 'phases', ...(this.shared.fake || findBrowser(process.env) ? ['browser'] : [])],
+      caps: ['github_cred', 'self_update', 'plan', 'docs', 'docs_edits', 'phases', ...(this.shared.fake || findBrowser(process.env) ? ['browser'] : [])],
       signing: await workerSigning(this.workspaces.root).catch(() => []),
       ...(this.version() ? { version: this.version() } : {}),
     };

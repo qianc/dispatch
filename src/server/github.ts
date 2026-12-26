@@ -142,20 +142,23 @@ async function readBranchRules(octo: Octokit, owner: string, repo: string, branc
     octo.request('GET /repos/{owner}/{repo}/rules/branches/{branch}', opts).then((r) => r.data as RulesetRule[], () => null),
     octo.request('GET /repos/{owner}/{repo}/branches/{branch}', opts).then((r) => r.data as Branch, () => null),
   ]);
-  if (!rules) return last;
-  const full = classic?.protected
-    ? await octo.request('GET /repos/{owner}/{repo}/branches/{branch}/protection', opts).then((r) => r.data as Protection, () => null)
+  // half an answer is none: a required check that was not read would not count (DISP-332)
+  if (!rules || !classic) return last;
+  // 403 and 404: only an admin may read it
+  const full = classic.protected
+    ? await octo.request('GET /repos/{owner}/{repo}/branches/{branch}/protection', opts).then((r) => r.data as Protection, (e: { status?: number }) => (e.status === 403 || e.status === 404 ? null : undefined))
     : null;
+  if (full === undefined) return last;
   const has = (type: string) => rules.some((rule) => rule.type === type);
   return {
     signatures: has('required_signatures') || !!full?.required_signatures?.enabled,
     pull_request: has('pull_request') || !!full?.required_pull_request_reviews,
-    status_checks: has('required_status_checks') || requiresChecks(classic?.protection?.required_status_checks) || requiresChecks(full?.required_status_checks),
+    status_checks: has('required_status_checks') || requiresChecks(classic.protection?.required_status_checks) || requiresChecks(full?.required_status_checks),
     non_fast_forward: has('non_fast_forward') || (!!full && !full.allow_force_pushes?.enabled),
     linear_history: has('required_linear_history') || !!full?.required_linear_history?.enabled,
     required_checks: [...new Set([
       ...rules.flatMap((rule) => (rule.type === 'required_status_checks' ? rule.parameters?.required_status_checks ?? [] : []).map((c) => c.context)),
-      ...checkNames(classic?.protection?.required_status_checks),
+      ...checkNames(classic.protection?.required_status_checks),
       ...checkNames(full?.required_status_checks),
     ])],
   };
@@ -1008,10 +1011,11 @@ export class GitHub {
     if (pr.mergeable === null) return this.tell(s.id);
     if (pr.mergeable === false) return note('it has merge conflicts');
     // GitHub refused to merge this head already (DISP-209), or the merge failed here (DISP-233):
-    // no more tries until the head moves (the owner's own merge is not held back)
-    const refusedKey = `${pr.id}:${pr.head_sha}:refused`;
-    if (this.autoMergeNoted.has(refusedKey)) return;
+    // no more tries until the head moves, or the branch's rules change (the owner's own merge is not held back)
     const repo = this.store.repo(pr.repo_id)!;
+    const rules = pr.local ? NO_RULES : await this.branchRules(repo, s).ask;
+    const refusedKey = `${pr.id}:${pr.head_sha}:refused:${JSON.stringify(rules)}`;
+    if (this.autoMergeNoted.has(refusedKey)) return;
     if (s.options.base_check) {
       // tested against an older default branch? have the agent bring the branch up to date first
       const { behind, differs } = await this.behindBy(repo, pr);
@@ -1038,7 +1042,7 @@ export class GitHub {
       if (ci === 'none' && this.checksMayStart(repo, pr)) return this.tell(s.id);
     }
     // the checks the default branch requires decide; the others only report (DISP-329). None required: all decide.
-    const required = pr.local ? [] : (await this.branchRules(repo, s).ask).required_checks;
+    const required = rules.required_checks;
     const missing = required.filter((name) => !checks.some((c) => c.name === name));
     if (missing.length && !this.mayStillStart(`${pr.id}:${pr.head_sha}:required`)) return note(`required checks did not start (${missing.join(', ')})`);
     const deciding = decidingChecks(checks, required);
@@ -1059,11 +1063,11 @@ export class GitHub {
     const mergeHow = only ? 'github' : how;
     // for its orchestrator (DISP-334): its own merge, though a check that only reports is red
     const red = checks.filter((c) => !deciding.includes(c) && ciStateOf([c]) === 'failure').map((c) => c.name);
-    this.mergedBy.set(pr.id, `by Dispatch (auto-merge)${red.length ? `; red, but not required: ${red.join(', ')}` : ''}`);
+    const by = `by Dispatch (auto-merge)${red.length ? `; red, but not required: ${red.join(', ')}` : ''}`;
     let res: Awaited<ReturnType<GitHub['merge']>>;
     try {
       // pinned to the head whose checks were read (DISP-210): GitHub refuses it if the branch moved on
-      res = await this.merge(pr.id, mergeHow, 'squash', null, pr.local ? undefined : pr.head_sha ?? undefined);
+      res = await this.merge(pr.id, mergeHow, 'squash', null, pr.local ? undefined : pr.head_sha ?? undefined, by);
     } catch (e) {
       // GitHub's 4xx (branch protection, a review it needs): told once, not tried again for this head.
       // A 5xx, a network error, or Dispatch's own refusal (no `response`; e.g. a starter taken off
@@ -1109,7 +1113,7 @@ export class GitHub {
     const state = row.state;
     const pr = this.store.upsertPr({ ...row, session_id: s.id, repo_id: repo.id });
     if (state === 'merged' && before?.state !== 'merged') {
-      const how = this.mergedBy.get(pr.id) ?? (pr.local ? 'in the repo, not by Dispatch' : 'on GitHub, not by Dispatch');
+      const how = this.mergedBy.get(pr.id) ?? `${pr.local ? 'in the repo' : 'on GitHub'} (Dispatch has no record of merging it itself)`;
       this.mergedBy.delete(pr.id);
       this.store.addMergeEvent(s.id, 'merged', pr.id, `${how}${before?.blocked ? `. It had stopped before (${before.blocked}): that is over` : ''}`);
     }
@@ -1232,7 +1236,7 @@ export class GitHub {
    * `caller`: who merges a PR that has no session (a session's PR merges as its starter). `sha`: the
    * head commit the caller looked at; a branch that moved on since is not merged (GitHub checks it too).
    */
-  async merge(prId: number, how: 'github' | 'local', method: 'squash' | 'merge' | 'rebase', caller?: Caller | null, sha?: string) {
+  async merge(prId: number, how: 'github' | 'local', method: 'squash' | 'merge' | 'rebase', caller?: Caller | null, sha?: string, by = 'by the owner, in Dispatch') {
     const pr = this.store.pr(prId);
     if (!pr) throw new Error('Unknown PR');
     if (pr.state !== 'open') throw new Error(`PR is ${pr.state}`);
@@ -1244,7 +1248,7 @@ export class GitHub {
       if (how === 'local' || pr.local) throw refused(NO_SESSION);
     }
     this.mergingNow.add(prId);
-    if (!this.mergedBy.has(prId)) this.mergedBy.set(prId, 'by the owner, in Dispatch');
+    this.mergedBy.set(prId, by);
     this.bus.emit({ t: 'pr', pr });
     let ok = false;
     try {
@@ -1454,7 +1458,7 @@ export class GitHub {
   }
 
   /** Write documents on the branch of this batch, as its starter (the worker's `commit_docs`). */
-  async commitDocs(s: Session, repo: Repo, docs: { folder: string; files: DocFile[]; replaces: string[]; wrote?: Record<string, string[]>; fixed: boolean; message: string }): Promise<DocsAnswer> {
+  async commitDocs(s: Session, repo: Repo, docs: { folder: string; files: DocFile[]; replaces: string[]; wrote?: Record<string, string[]>; wrote_at?: string | null; fixed: boolean; message: string }): Promise<DocsAnswer> {
     const acting = repo.local_path || repo.kind === 'hosted' ? null : this.as(s, repo, 'write');
     const signed = !!acting && await this.requiresSignatures(repo, s).ask;
     return this.hub.cmd<DocsAnswer>(s.worker_id, { c: 'commit_docs', spec: { session_id: s.id, branch: s.branch!, project_key: s.project_key! }, repo, ...docs, github: acting?.cred ?? this.credOf(s), ...(signed ? { signed } : {}) });

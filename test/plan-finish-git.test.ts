@@ -206,14 +206,66 @@ describe('what Dispatch wrote', () => {
       await between();
       await again();
       const ref = p.plan().proposal!.steps.find((x) => x.edits)!.ref;
+      const seen = edits()!.map((e) => e.blob);
       // changed once more after the owner looked at it
       byHand({ [README]: `${onMain()}\nAnd one more\n` });
-      await p.create({ over: [ref] });
+      await p.create({ over: [{ ref, blobs: seen }] });
       expect(edits()).toMatchObject([{ diff: expect.stringContaining('+And one more') }]);
-      await p.create({ over: [ref] });
+      await p.create({ over: [{ ref, blobs: seen }] }); // an older screen: it does not count for what came since
+      expect(edits()).toMatchObject([{ diff: expect.stringContaining('+And one more') }]);
+      await p.create({ over: [{ ref, blobs: edits()!.map((e) => e.blob) }] });
       expect(failed()).toBeUndefined();
       expect(real.branch('aa')[README]).toMatch(/What was built:\*\* The service/);
       expect(real.branch('aa')[README]).not.toContain('My own line');
+    });
+
+    it('in a plan from before the versions were kept: it stops too, and only for what was changed', async () => {
+      await between();
+      s.ctx.store.db.run("UPDATE plan_doc_repos SET blobs = '{}'");
+      await again();
+      stopped();
+      const [{ ref }] = p.plan().proposal!.steps;
+      await p.create({ over: [{ ref, blobs: edits()!.map((e) => e.blob) }] });
+      expect(failed()).toBeUndefined();
+    });
+
+    it('asks nothing about what Dispatch wrote itself, though its answer was lost and that was merged', async () => {
+      await setup();
+      await propose('docs');
+      await p.create();
+      await propose(undefined, [], 'Two.');
+      p.world.trip = (o) => (o === 'commit_docs aa' ? 'after' : null);
+      await p.create();
+      expect(failed()).toMatch(/lost/);
+      p.world.trip = () => null;
+      await merge();
+      expect(onMain()).toContain('Two.');
+      await propose(undefined, [], 'Three.');
+      await p.create();
+      expect(failed()).toBeUndefined();
+      expect(real.branch('aa')[README]).toContain('Three.');
+    });
+
+    it('on a plan that is closed: Claude may propose its documents once more, without items', async () => {
+      await between();
+      const refused = await p.propose({ items: [] });
+      expect(refused.failed).toBe(false);
+      s.ctx.finishes.drop(p.plan().proposal!.id);
+      const at = p.plan();
+      expect((await s.call('POST', `/plan-records/${at.id}/phases/${at.phases[1].id}/status`, { version: at.version, to: 'dropped', reason: 'Not needed' })).status).toBe(200);
+      expect(p.plan().state).toBe('closed');
+      expect((await p.propose({ items: [] })).text).toContain('The plan is closed');
+      await again();
+      stopped();
+      const { id, steps } = p.plan().proposal!;
+      expect((await s.call('POST', `/plan-finishes/${id}/take`, { version: p.plan().version, ref: steps.find((x) => x.edits)!.ref })).status).toBe(200);
+      expect((await p.propose()).text).toContain('leave `items` out');
+      const r = await p.propose({ items: [], documents: p.proposal().documents.map((d) => (d.repo === 'aa' ? { ...d, body: 'The main plan.\n\nMy own line', pages: [{ name: 'Sign in' }] } : d)) });
+      expect(r.failed, r.text).toBe(false);
+      await p.create();
+      expect(failed()).toBeUndefined();
+      expect(real.branch('aa')[README]).toContain('My own line');
+      expect((await p.propose({ items: [] })).text).toContain('The plan is closed');
     });
 
     it('"Take it into the plan" gives Claude the change, and its own proposal goes on; an update by Dispatch does not', async () => {

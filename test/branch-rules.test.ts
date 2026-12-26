@@ -192,6 +192,18 @@ describe('worker merges and the default branch rules', () => {
     expect((await s.ctx.github.branchRules(repo, sess).ask).required_checks).toEqual(['test']);
   });
 
+  it.each([['the branch', '/branches/{branch}'], ['its protection', '/protection']])('one failed read of %s does not take a required check away (DISP-332)', async (_n, route) => {
+    const { repo, session } = await setup();
+    const protection = { required_status_checks: { enforcement_level: 'everyone', contexts: ['test'], checks: [] } };
+    const gh = github(s, { rulesets: [], branch: { protected: true, protection: { enabled: true, ...protection } }, protection: { ...protection, required_pull_request_reviews: {} } });
+    const sess = session('off');
+    const before = await s.ctx.github.branchRules(repo, sess).ask;
+    expect(before).toMatchObject({ required_checks: ['test'], pull_request: true });
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+    gh.impl.request = ((real) => async (r: string, ...a: unknown[]) => (r.endsWith(route) && !r.includes('/rules/') ? Promise.reject(Object.assign(new Error('Bad gateway'), { status: 502 })) : real(r, ...a)))(gh.impl.request);
+    expect(await s.ctx.github.branchRules(repo, sess).ask).toEqual(before);
+  });
+
   it('rulesets it may not read: the last answer stays (none yet: all checks decide)', async () => {
     const { repo, session } = await setup();
     github(s, { rulesets: [], branch: { protected: false } });
@@ -295,6 +307,26 @@ describe('auto-merge and the required checks', () => {
     await s.ctx.github.syncSession(s.ctx.store.session(job.id)!);
     expect(merged()).toBe(true);
     expect(s.ctx.store.prs({ session_id: job.id })[0]).toMatchObject({ state: 'merged', blocked: null });
+  });
+
+  it('a merge that GitHub refused is tried again once the rules changed (DISP-332)', async () => {
+    const rules: Rules = { rulesets: [...REQUIRED.rulesets, { type: 'pull_request' }], branch: { protected: false } };
+    const { job } = await setup();
+    const gh = github(s, rules, [unitGreen]);
+    const merge = gh.impl.pulls.merge;
+    gh.impl.pulls.merge = async () => { throw Object.assign(new Error('A review is required'), { status: 405, response: {} }); };
+    const sync = () => s.ctx.github.syncSession(s.ctx.store.session(job.id)!);
+    const tries = () => gh.calls.filter((c) => c.method === 'pulls.merge').length;
+    await sync();
+    await sync();
+    expect(tries()).toBe(1);
+    expect(s.ctx.store.prs({ session_id: job.id })[0].blocked).toContain('GitHub refused the merge');
+    gh.impl.pulls.merge = merge;
+    rules.rulesets = REQUIRED.rulesets;
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+    await sync();
+    expect(tries()).toBe(2);
+    expect(s.ctx.store.prs({ session_id: job.id })[0].state).toBe('merged');
   });
 
   it('a required check that did not start holds the PR no longer once the rule names another one (DISP-332)', async () => {
