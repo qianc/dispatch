@@ -3,7 +3,7 @@
 // its scope, the owner's approval of the plan, the order of the steps and the number at once.
 import type { StartSpec } from '../shared/protocol.ts';
 import { autoMergePending, failureReason, finishGaps, finishedAttention } from '../shared/attention.ts';
-import { FINAL_STATUSES, type BranchFile, type CheckLevel, minorChangeInput, orchestratorDefaults, orchestratorModel, planInput, proposedItemSchema, sessionStatusWords, type OrchestratorDefaults, type Attention, type DeployState, type Item, type LiveEvent, type NotifyOwner, type Orchestration, type OrchestrationPatch, type OrchestrationStep, type PendingInput, type PlanProposal, type Project, type StepOffer, type Repo, type RunOptions, type Schedule, type Session, type StepState } from '../shared/types.ts';
+import { FINAL_STATUSES, type BranchFile, type CheckLevel, minorChangeInput, orchestratorDefaults, orchestratorModel, planInput, proposedItemSchema, sessionStatusWords, type OrchestratorDefaults, type Attention, type DeployState, type Item, type LiveEvent, type NotifyOwner, type Orchestration, type OrchestrationPatch, type OrchestrationStep, type PendingInput, type PlanPhase, type PlanProposal, type Project, type StepOffer, type Repo, type RunOptions, type Schedule, type Session, type StepState } from '../shared/types.ts';
 import type { z } from 'zod';
 import type { orchestrationInput } from '../shared/types.ts';
 import { cleanTitle, firstWordsTitle } from '../shared/orchestrationTitle.ts';
@@ -100,6 +100,14 @@ export class Orchestrator {
     this.timer = setInterval(() => this.safely(() => this.tick()), 60_000);
     this.timer.unref();
   }
+
+  /** The phases of plans that orchestrations work on (app.ts; DISP-317). `of`: the one this session works on now. */
+  phases: {
+    of(sessionId: number): PlanPhase | null;
+    planOf(phase: PlanPhase): { title: string; count: number };
+    note(s: Session, phase: PlanPhase, p: Record<string, unknown>): string;
+    handOver(phaseId: number, handover: unknown, looks: unknown, gaps: string): void;
+  } | null = null;
 
   stop() {
     this.off();
@@ -255,6 +263,8 @@ export class Orchestrator {
     const projects = this.projectsOf(o);
     // each repo its own folder, also when two projects have a repo of the same name (DISP-167)
     const repos = withFolders(projects.flatMap((p) => this.store.repos(p.id)));
+    const phase = this.phases?.of(s.id);
+    const plan = phase && this.phases!.planOf(phase);
     return {
       repos,
       first: projects[0],
@@ -270,6 +280,7 @@ export class Orchestrator {
         answer_children: o.answer_children,
         status_md: this.statusText(o),
         ...(o.unattended ? { unattended: true } : {}),
+        ...(plan ? { plan_phase: { plan_title: plan.title, position: phase.position, count: plan.count } } : {}),
       },
     };
   }
@@ -496,7 +507,12 @@ export class Orchestrator {
       case 'get_session':
         return this.childView(o, Number(p.session_id), p.diff === true);
       case 'finish':
-        return this.finish(s, o, String(p.result ?? '').trim());
+        return this.finish(s, o, String(p.result ?? '').trim(), p);
+      case 'note_phase': {
+        const phase = this.phases?.of(s.id);
+        if (!phase) throw new Error('This orchestration works on no phase of a plan now.');
+        return this.phases!.note(s, phase, p);
+      }
       case 'cannot_run':
         return this.cannotRun(s, o, String(p.reason ?? '').trim());
       case 'answer_session':
@@ -850,24 +866,37 @@ export class Orchestrator {
    * The orchestrator is done: the result is its last word. The session stays open for the owner,
    * who reads the summary and marks it complete, or writes to it to re-plan (DISP-121).
    */
-  private finish(s: Session, o: Orchestration, result: string): string {
+  private finish(s: Session, o: Orchestration, result: string, given: Record<string, unknown>): string {
     // a scheduled run that found nothing to do finishes before any plan (DISP-307)
     const nothingToDo = o.unattended && o.phase === 'plan' && !o.steps.length;
     if (o.phase !== 'run' && !nothingToDo) throw new Error(`The orchestration is ${o.phase === 'plan' ? 'not approved yet' : o.phase}.`);
     const busy = o.steps.find((x) => x.state === 'running' || x.state === 'review');
     if (busy) throw new Error(`Step ${busy.position} is still ${busy.state === 'review' ? 'in review' : 'running'}: finish when every step is done, failed or skipped.`);
-    this.store.updateOrchestration(o.session_id, { phase: 'done' });
+    const gaps = finishGaps(o);
+    // the phase of a plan (DISP-317): it hands over and looks ahead, or it does not end. Only a worker of
+    // before has no way to give that; its owner still gets to the next phase
+    const phase = this.phases?.of(s.id);
+    const hands = !!phase && (given.handover !== undefined || given.look_ahead !== undefined || this.sessions.workerCan(s, 'phases'));
+    this.store.db.tx(() => {
+      if (hands) this.phases!.handOver(phase.id, given.handover, given.look_ahead, gaps);
+      this.store.updateOrchestration(o.session_id, { phase: 'done' });
+    });
     this.store.dropTimers(o.session_id);
     if (result) this.store.updateSession(s.id, { last_text: result.slice(0, 300) });
     if (o.unattended) this.keepReport(s, o, result);
     // in the chat, whatever the summary says: whether the goal is met, from the steps themselves
-    const gaps = finishGaps(o);
-    this.sessions.systemNote(s.id, gaps ? `Finished, but the goal is not fully met: ${gaps}.` : 'Finished: every step is done.');
+    const unmet = this.unmet(o);
+    this.sessions.systemNote(s.id, unmet ? `Finished, but the goal is not fully met: ${unmet}.` : 'Finished: every step is done.');
     // else the turn's end tells the owner: finish_notified is still false (DISP-165)
     if (this.store.session(s.id)!.status === 'idle') this.finished(s.id);
     this.emit(o.session_id);
     if (o.unattended && !this.changedAnything(o)) return 'Finished. End your turn now: this run changed nothing, so it closes by itself with your report.';
     return 'Finished. End your turn now: the owner reads your summary and marks the orchestration complete, or writes to you to re-plan.';
+  }
+
+  /** What keeps a finished orchestration from its goal, in words: its steps, else what a phase says is left of it. */
+  private unmet(o: Orchestration): string {
+    return finishGaps(o) || (this.phases?.of(o.session_id)?.handover?.left ? 'something is left to do' : '');
   }
 
   /** A scheduled run's report (DISP-307) goes into the sources of the items it filed; with none, into a source of its first project. */
@@ -912,7 +941,7 @@ export class Orchestrator {
     // the batches it completed without a push are counted here, the one push at the end (DISP-122)
     const quiet = this.store.quietLog(sessionId, 1000).filter((e) => e.text.includes('session completed')).length;
     const counted = quiet ? `${quiet} batch${quiet === 1 ? '' : 'es'} completed without a push (see the quiet log). ` : '';
-    const unmet = finishGaps(this.store.orchestration(sessionId)!) ? 'Goal not fully met. ' : '';
+    const unmet = this.unmet(this.store.orchestration(sessionId)!) ? 'Goal not fully met. ' : '';
     void this.notifier.send({ title: `${s.title}: finished`, body: `${unmet}${counted}${s.last_text ?? 'All steps are settled.'}`.slice(0, 180), url: `/s/${sessionId}`, tag: `orch-done-${sessionId}`, session_id: sessionId, source: 'orchestrator.finished' }, s.started_by);
     this.emit(sessionId);
   }
@@ -1130,7 +1159,9 @@ export class Orchestrator {
   /** The event that tells the orchestrator to wrap up, when every step is done or skipped. */
   private allFinished(o: Orchestration): string[] {
     return o.phase === 'run' && o.steps.length && o.steps.every((s) => SETTLED.includes(s.state))
-      ? ['All steps are finished. Write your summary for the owner and call finish.'] : [];
+      ? [this.phases?.of(o.session_id)
+        ? 'All steps are finished. Write your summary for the owner, look at every phase that is left, and call finish with the handover and the look ahead.'
+        : 'All steps are finished. Write your summary for the owner and call finish.'] : [];
   }
 
   private heldText(o: Orchestration, failed: OrchestrationStep): string {

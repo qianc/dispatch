@@ -821,6 +821,11 @@ export class Sessions {
     return null;
   }
 
+  /** Whether the worker of a session says that it can do this; not when it is away. */
+  workerCan(s: Pick<Session, 'worker_id'>, cap: string): boolean {
+    return !!this.hub.facts(s.worker_id)?.caps?.includes(cap);
+  }
+
   private unfit(s: Session): string | null {
     return s.kind === 'plan' ? this.planProblem(s.worker_id) : null;
   }
@@ -1364,9 +1369,9 @@ export class Sessions {
     return (msg.status === 'idle' || msg.status === 'failed') && !!msg.ack && !!turn && msg.ack !== turn.id;
   }
 
-  /** What goes to a planning session's agent has the plan in front (DISP-317), also when it is sent again; the chat and the queue keep the message as it was. */
+  /** What goes to the agent of a planning session, or of a phase's orchestration, has the plan in front (DISP-317), also when it is sent again; the chat and the queue keep the message as it was. */
   private withPlan(msg: TurnMsg): TurnMsg {
-    const s = msg.spec.kind === 'plan' ? this.store.session(msg.spec.session_id) : undefined;
+    const s = msg.spec.kind === 'plan' || msg.spec.kind === 'orchestrator' ? this.store.session(msg.spec.session_id) : undefined;
     const plan = s && this.plans?.planText(s);
     if (!plan) return msg;
     const front = (text: string) => withPlan(plan, text);

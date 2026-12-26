@@ -262,6 +262,15 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   finishes.start = (phase, made) => phases.startAfterCreate(phase, made);
   records.startOf = (plan) => phases.form(plan);
   sessions.plans = plans;
+  orchestrator.phases = {
+    of: (id) => records.workedOnBy(id),
+    planOf: (phase) => {
+      const plan = records.get(phase.plan_id);
+      return { title: plan.title, count: plan.phases.length };
+    },
+    note: (s, phase, p) => plans.note(s, phase.plan_id, p),
+    handOver: (id, handover, looks, gaps) => records.handOver(id, handover, looks, gaps),
+  };
   janitor.planRepos = (s) => plans.repos(s);
   const ctx: Ctx = { cfg, store, auth, access, devices, users, identities, secretKeyFile: secretKey.generatedFile, bus, hub, workers, hosted, sessions, github, notifier, attachments, janitor, scheduler, orchestrator, plans, records, finishes, phases, version, updates };
   if (!opts.dbFile || opts.dbFile !== ':memory:') {

@@ -176,10 +176,20 @@ export class Plans {
     return plan;
   }
 
-  /** The plan in words, for the front of every message to the agent. */
+  /** The plan in words, for the front of every message to the agent: of a planning session, or of an orchestration that works on a phase. */
   planText(s: Session): string | null {
-    const plan = this.records.ofSession(s.id);
-    return plan ? this.records.text(plan) : null;
+    const phase = s.kind === 'orchestrator' ? this.records.workedOnBy(s.id) : null;
+    const plan = phase ? this.records.get(phase.plan_id) : this.records.ofSession(s.id);
+    if (!plan) return null;
+    return [this.records.text(plan), phase && `You work on phase ${phase.position} (id ${phase.id}). The others are not yours to build.`].filter(Boolean).join('\n\n');
+  }
+
+  /** note_phase: a thought of the agent of `s` on a phase of its plan; its chat shows it. */
+  note(s: Session, planId: number, p: Record<string, unknown>): string {
+    const phase = this.records.phaseOf(planId, p.phase);
+    const { text: said } = this.records.note(phase.id, checked(phaseNoteText, p.text), 'agent');
+    this.say(s, [`Noted on phase ${phase.position}: ${said}`]);
+    return `Noted on phase ${phase.position} "${phase.title}".`;
   }
 
   /** A repo of this plan, by its folder or its name. */
@@ -276,12 +286,7 @@ export class Plans {
       }
       case 'set_plan_info': return this.setInfo(s, p);
       case 'set_phases': return this.setPhases(s, p);
-      case 'note_phase': {
-        const phase = this.records.phaseOf(this.plan(s).id, p.phase);
-        const { text: said } = this.records.note(phase.id, checked(phaseNoteText, p.text), 'agent');
-        this.say(s, [`Noted on phase ${phase.position}: ${said}`]);
-        return `Noted on phase ${phase.position} "${phase.title}".`;
-      }
+      case 'note_phase': return this.note(s, this.plan(s).id, p);
       case 'close_note': {
         const at = this.records.notePlace(Number(p.note_id));
         if (at?.plan_id !== this.plan(s).id) throw new Error(`No note ${String(p.note_id)} in this plan.`);

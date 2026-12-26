@@ -167,6 +167,12 @@ export class PlanRecords {
     return this.db.get<{ plan_id: number }>('SELECT plan_id FROM plan_phases WHERE orchestration_id = ?', sessionId)?.plan_id;
   }
 
+  /** The phase this orchestration works on now; null: none, or that one is over. */
+  workedOnBy(sessionId: number): PlanPhase | null {
+    const r = this.db.get<{ id: number }>("SELECT id FROM plan_phases WHERE orchestration_id = ? AND status = 'running'", sessionId);
+    return r ? this.phase(r.id) : null;
+  }
+
   /** For the orchestration's own page: the plan and phase it is for. */
   phaseOfOrchestration(sessionId: number): { plan_id: number; title: string; position: number } | null {
     const r = this.db.get<{ plan_id: number; title: string; position: number }>('SELECT p.plan_id, pl.title, p.position FROM plan_phases p JOIN plans pl ON pl.id = p.plan_id WHERE p.orchestration_id = ?', sessionId);
