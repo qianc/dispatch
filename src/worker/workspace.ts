@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { copyFile, mkdir, readdir, rm, rmdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, rm, rmdir, stat, utimes, writeFile } from 'node:fs/promises';
 import { homedir, hostname, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { CHECK_WAITS, CheckParser, type CheckProgress } from '../shared/checkProgress.ts';
@@ -735,7 +735,14 @@ export class Workspaces {
     if (index.code !== 0 || !index.out) return null;
     const tmp = join(tmpdir(), `dsp-index-${randomUUID()}`);
     try {
-      await copyFile(index.out, tmp).catch(() => {}); // a fresh worktree may have none: built from scratch then
+      // a fresh worktree may have none: built from scratch then
+      const copied = await copyFile(index.out, tmp).then(() => true, () => false);
+      // with the index's own times: git hashes again a file not older than the index, and a copy
+      // that looks newer would keep a stale blob for a file rewritten with the same size (DISP-321)
+      if (copied) {
+        const { atime, mtime } = await stat(index.out);
+        await utimes(tmp, atime, mtime);
+      }
       const env = { ...procEnv(), GIT_INDEX_FILE: tmp };
       if ((await run('git', ['add', '-A'], dir, undefined, env)).code !== 0) return null;
       const tree = await run('git', ['write-tree'], dir, undefined, env);
