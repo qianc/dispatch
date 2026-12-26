@@ -1338,8 +1338,8 @@ export interface PlanPhase {
 }
 /** What a phase's orchestrator leaves for whoever goes on: what was built, what differs from the plan, what the next phase must know, and what is left of this one. */
 export interface Handover { built: string; differs: string; next: string; left: string }
-/** A later phase it looked at, and why it stays (`kept`) or should change; then what became of that change. */
-export interface PhaseLook { phase_id: number; why: string; state: 'kept' | 'open' | 'accepted' | 'declined' | 'replaced' }
+/** A later phase it looked at, and why it stays (`kept`) or should change; then what became of that change. `lapsed`: the phase was dropped, merged or done before the owner answered. */
+export interface PhaseLook { phase_id: number; why: string; state: 'kept' | 'open' | 'accepted' | 'declined' | 'replaced' | 'lapsed' }
 /** A change of a later phase that an orchestrator proposes; null: that part stays. */
 export interface PhaseChange {
   id: number; phase_id: number; from_phase_id: number; why: string;
@@ -1364,12 +1364,12 @@ export interface Plan {
   /** those that wait for the owner */
   changes: PhaseChange[];
   can_edit: boolean;
-  /** what the start of the ready phase says; `documents_behind`: the repos whose documents do not say what the plan says now */
-  start: { phase_id: number; goal: string; documents_behind: string[]; input: StartInput | null } | null;
-  /** the same repos, while no phase runs: also of a plan that is closed */
+  /** what the start of the ready phase says; `documents_behind`: the repos whose documents do not say what the plan says now; `cost_limit_usd`: of a start without the form */
+  start: { phase_id: number; goal: string; documents_behind: string[]; input: StartInput | null; cost_limit_usd: number | null } | null;
+  /** the same repos, also of a plan that is closed, or that has a proposal */
   documents_behind: string[];
 }
-/** What the owner picked for the start of a phase that waits for its documents. `goal` null: as Dispatch makes it when it starts. */
+/** What the owner picked for the start of a phase that waits for its documents. `goal` null: as Dispatch makes it when it starts; so too once the phase says something else than when they typed theirs. */
 export type StartInput = Omit<z.infer<typeof orchestrationInput>, 'goal'> & { goal: string | null };
 /**
  * A phase in Needs you. `next`: it is ready, and the one before it ended; `choose`: its orchestration is

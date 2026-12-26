@@ -167,7 +167,7 @@ describe('with its goal not met', () => {
     expect([p.statuses(), session(id), ready().length]).toEqual([['done', 'ready', 'outline'], 'completed', 1]);
     expect(p.phase(3).notes.map((n) => [n.text, n.done])).toEqual([[`Left over from phase 1:\n${LEFT.left}`, false]]);
     expect([p.phase(1).item_ids, p.phase(3).item_ids]).toEqual([[a], [b]]);
-    expect(p.phase(1).handover!.left).toBe(LEFT.left);
+    expect(p.phase(1).handover!.left).toBe(`Moved to the phase "Remove the old path":\n${LEFT.left}`);
   });
 
   it('moves the rest to a new phase right after it, which is the next one', async () => {

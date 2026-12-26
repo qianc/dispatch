@@ -27,6 +27,7 @@ const setup = async (headers: Record<string, string> = {}, server = startServer)
   force(phase(1).id, 'ready');
   const o = s.ctx.orchestrator.start({ goal: 'Do it', title: 'Phase', project_keys: ['AA', 'BB'], max_children: 2, answer_children: true, cost_limit_usd: null, options: DEFAULT_RUN_OPTIONS }, s.ctx.store.session(p.id)!.started_by);
   s.ctx.records.run(phase(1).id, o.session_id);
+  s.ctx.records.gave(phase(1).id);
 };
 afterEach(async () => {
   await p.w.close();
@@ -36,7 +37,11 @@ afterEach(async () => {
 const handover = { built: 'The service', differs: 'No tables', next: 'Use the token', left: '' };
 const keep = (n: number, why = 'Still right') => ({ phase: phase(n).id, keep: true, why });
 const change = (n: number, extra: Record<string, unknown> = { outline: 'Remove the code only' }) => ({ phase: phase(n).id, keep: false, why: 'There are no tables', ...extra });
-const hand = (looks: unknown = [keep(2), keep(3)], h: unknown = handover, gaps = '') => s.ctx.records.handOver(phase(1).id, h, looks, gaps);
+const hand = (looks: unknown = [keep(2), keep(3)], h: unknown = handover, gaps = '') => {
+  // what it was given is up to date in these tests; test/phase-owner-text.test.ts has when it is not
+  s.ctx.records.gave(phase(1).id);
+  s.ctx.records.handOver(phase(1).id, h, looks, gaps)();
+};
 /** what a refused handover says; nothing of it is kept */
 const refused = (looks: unknown, h: unknown = handover, gaps = '') => {
   const before = plan();
@@ -128,9 +133,10 @@ describe('a handover', () => {
     hand([keep(2), change(3)]);
     s.ctx.records.move(phase(1).id, 'done');
     force(phase(2).id, 'running');
-    s.ctx.records.handOver(phase(2).id, handover, [keep(3)], '');
+    s.ctx.records.gave(phase(2).id);
+    s.ctx.records.handOver(phase(2).id, handover, [keep(3)], '')();
     expect(plan().changes).toMatchObject([{ outline_md: 'Remove the code only', from_phase_id: phase(1).id }]);
-    s.ctx.records.handOver(phase(2).id, handover, [change(3, { goal: 'Newer' })], '');
+    s.ctx.records.handOver(phase(2).id, handover, [change(3, { goal: 'Newer' })], '')();
     expect(plan().changes).toMatchObject([{ goal: 'Newer', outline_md: null, from_phase_id: phase(2).id }]);
   });
 

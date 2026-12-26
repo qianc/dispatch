@@ -36,6 +36,7 @@ export function phaseGoal(plan: Plan, phase: PlanPhase, documents: string[]): st
       `- What was built: ${left.built}`,
       left.differs && `- What differs from the plan: ${left.differs}`,
       left.next && `- What you must know: ${left.next}`,
+      left.left && `- What it left undone: ${left.left}`,
     ].filter(Boolean).join('\n'),
     notes.length && `Notes from the planning:\n${notes.map((n) => `- ${line(n.text)}`).join('\n')}`,
     phase.items.length ? `Its items are in the trackers already; plan with these:\n${phase.items.map((i) => `- ${i.key} ${line(i.title)}`).join('\n')}` : 'It has no items yet. Ask me what is open, file the items it needs, then plan them.',
@@ -83,7 +84,10 @@ export class PlanPhases {
 
   /** After a server start: what happened to the plans while it was down. */
   resume() {
-    for (const { id } of this.db.all<{ id: number }>('SELECT id FROM plans')) this.safely(id);
+    for (const { id } of this.db.all<{ id: number }>('SELECT id FROM plans')) {
+      this.finishes.cutOff(id);
+      this.safely(id);
+    }
   }
 
   /** A review of this batch changed, or its turn ended: the plan may have waited for that. */
@@ -115,7 +119,7 @@ export class PlanPhases {
     this.closeBatches(planId);
     for (const p of this.records.get(planId).phases) {
       if (p.status !== 'running') continue;
-      if (this.records.orchestrationOver(p) === 'stopped') this.records.move(p.id, 'ready');
+      if (this.records.orchestrationOver(p) === 'stopped') this.records.putBack(p.id);
       else if (p.ended?.met && ['completed', 'stopped'].includes(this.store.session(p.orchestration_id!)!.status)) this.records.move(p.id, 'done');
     }
     this.startMerged(planId);
@@ -149,7 +153,14 @@ export class PlanPhases {
   /** What the start of the ready phase says; null when none is ready. */
   form(plan: Plan): Plan['start'] {
     const phase = plan.phases.find((p) => p.status === 'ready');
-    return phase && plan.state === 'open' ? { phase_id: phase.id, goal: phaseGoal(plan, phase, this.finishes.addresses(plan)), documents_behind: this.finishes.behind(plan), input: this.records.startInput(phase.id) } : null;
+    return phase && plan.state === 'open' ? { phase_id: phase.id, goal: phaseGoal(plan, phase, this.finishes.addresses(plan)), documents_behind: this.finishes.behind(plan), input: this.records.startInput(phase.id), cost_limit_usd: this.limit(phase) } : null;
+  }
+
+  /** The cost limit of a start without the form: what its owner picked last, also for an orchestration of it that was stopped. */
+  private limit(phase: PlanPhase): number | null {
+    const picked = this.records.startInput(phase.id);
+    if (picked) return picked.cost_limit_usd;
+    return phase.orchestration_id === null ? null : this.store.orchestration(phase.orchestration_id)?.cost_limit_usd ?? null;
   }
 
   /** The owner starts the phase that is ready. */
@@ -169,10 +180,13 @@ export class PlanPhases {
     this.records.mayMove(phase.id, 'running');
     const waits = this.unanswered(phase);
     if (waits) throw new SessionError(waits, 409);
-    return this.orchestrator.start(input, startedBy, undefined, (s) => {
+    const typed = this.records.startInput(phase.id)?.goal === null ? this.records.typedGoal(phase.id) : null;
+    const o = this.orchestrator.start(input, startedBy, undefined, (s) => {
       this.records.run(phase.id, s.id);
       also?.();
     });
+    if (typed && typed !== input.goal) this.sessions.systemNote(o.session_id, `The phase changed after you typed a goal for it, so that goal is not used. You had typed:\n\n${typed}`);
+    return o;
   }
 
   /** Start it without its owner at the form: with what they picked there before, else with what they start every orchestration with. */
@@ -185,7 +199,7 @@ export class PlanPhases {
     const picked = this.records.startInput(phase.id);
     this.begin(phase, picked ? orchestrationInput.parse({ ...picked, goal: picked.goal ?? goal }) : {
       goal, title: line(phase.title).slice(0, 80), project_keys: plan.project_keys,
-      max_children: 2, answer_children: true, notify_owner: 'needs_you', cost_limit_usd: null, options: DEFAULT_RUN_OPTIONS,
+      max_children: 2, answer_children: true, notify_owner: 'needs_you', cost_limit_usd: this.limit(phase), options: DEFAULT_RUN_OPTIONS,
     }, started_by, also);
   }
 
@@ -197,6 +211,8 @@ export class PlanPhases {
   /** "Create and start": now, or once the documents are merged. `made` is kept in the transaction that does it. */
   async startAfterCreate({ id, plan_id }: PlanPhase, made: () => void) {
     await this.finishes.readReviews(plan_id);
+    // the owner said Later meanwhile
+    if (!this.finishes.starts(plan_id)) return made();
     const phase = this.records.phase(id);
     const open = this.open(this.records.get(plan_id));
     const closed = this.finishes.closedDocuments(plan_id);
@@ -211,8 +227,9 @@ export class PlanPhases {
     this.records.wait(id, open.map((x) => x.id), made);
   }
 
-  /** The owner is not to be asked about this phase, and it does not start by itself. */
+  /** The owner is not to be asked about this phase, and it does not start by itself, also not after documents that are written now. */
   putOff(phaseId: number) {
+    this.finishes.cancelStart(this.records.phase(phaseId));
     this.records.later(phaseId);
   }
 
@@ -263,13 +280,16 @@ export class PlanPhases {
   /** It does not start by itself: the plan says why, and one push does. */
   private giveUp(phase: PlanPhase, why: string) {
     const plan = this.records.get(phase.plan_id);
-    this.records.gaveUp(phase.id, `Phase ${phase.position} did not start by itself. ${why}`);
+    const typed = this.finishes.dropGoal(phase);
+    this.records.gaveUp(phase.id, `Phase ${phase.position} did not start by itself. ${why}${typed ? ' The goal you typed is not used any more: it is in the planning chat.' : ''}`);
     this.tell(plan, phase, 'planPhases.notStarted', `${line(plan.title)}: phase ${phase.position} did not start`, why);
   }
 
-  /** "Update the documents and start" stopped while it wrote them: whoever closed the page hears of it. */
-  documentsStopped(phaseId: number, why: string) {
-    this.giveUp(this.records.phase(phaseId), why);
+  /** Writing the documents again stopped: whoever closed the page hears of it. `phaseId`: the phase that was to start after it. */
+  documentsStopped(planId: number, phaseId: number | null, why: string) {
+    if (phaseId !== null) return this.giveUp(this.records.phase(phaseId), why);
+    const plan = this.records.get(planId);
+    void this.notifier.send({ title: `${line(plan.title)}: the documents are not written`, body: why, url: `/plans/${planId}`, tag: `plan-documents-${planId}`, session_id: plan.session_id, source: 'planPhases.documents' }, this.store.session(plan.session_id)!.started_by);
   }
 
   /** A batch whose reviews are all merged is through; one that an agent works in ends its turn first. */

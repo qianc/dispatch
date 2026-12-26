@@ -7,7 +7,7 @@ import { mainDocument } from '../../../src/shared/planDocs.ts';
 import { api, type ProjectSummary } from '../api.ts';
 import { usePlanAction } from '../planData.ts';
 import { finishState } from '../../../src/shared/planState.ts';
-import { finishCounts, finishLines, finishText, itemFacts } from '../planRecord.ts';
+import { finishCounts, finishLines, finishText, itemFacts, startLimit } from '../planRecord.ts';
 import { Button, Card, Chip, ErrorText, ImportanceIcon, Md, Section, Sheet, cx } from './ui.tsx';
 
 const linkCls = 'text-accent inline-flex items-center min-h-8 max-lg:min-h-11';
@@ -34,18 +34,21 @@ export function FinishCard({ plan, className }: { plan: Plan; className?: string
   const see = (label: string, primary = false) => <Button variant={primary ? 'primary' : undefined} className="max-lg:h-11" onClick={() => setOpen(true)}>{label}</Button>;
   const own = !!f?.again;
   const name = own ? 'Update the documents' : 'Finish plan';
-  const update = plan.can_edit && <Button variant="primary" className="max-lg:h-11" disabled={ask.isPending} onClick={() => ask.mutate({ path: `/plan-records/${plan.id}/documents` })}>Update the documents</Button>;
+  // a closed plan offers it with its documents, as long as nothing stopped
+  const update = plan.can_edit && plan.documents_behind.length > 0 && (plan.state === 'open' || state === 'stopped_old')
+    && <Button variant={own ? 'primary' : undefined} className="max-lg:h-11" disabled={ask.isPending} onClick={() => ask.mutate({ path: `/plan-records/${plan.id}/documents` })}>Update the documents</Button>;
+  const away = plan.can_edit && f && <Button variant="ghost" className="max-lg:h-11" disabled={ask.isPending} onClick={() => ask.mutate({ path: `/plan-finishes/${f.id}`, method: 'del' })}>Put it away</Button>;
   const n = f && finishCounts(f);
   const failed = f?.steps.find((x) => x.state === 'failed');
   return (
     <>
-      {state === 'none' || state === 'old' ? button && <div className={className}>{button}</div>
+      {state === 'none' || state === 'old' ? (button || (state === 'old' && update)) && <div className={cx('flex flex-wrap items-center gap-2', className)}>{button}{state === 'old' && update}</div>
         : state === 'ready' ? box('border-wait/40 bg-wait/5', 'Ready to finish', `${finishText(f!)}. Nothing is made until you press Create.`, see('See what it makes', true))
         : state === 'running' ? box('border-run/40 bg-run/5', own ? 'Writing the documents' : 'Making it', `${n!.made} of ${n!.all}: ${f!.steps.find((x) => x.state === 'waiting')?.label ?? 'almost done'}`, see('See the steps'))
         : box('border-bad/40 bg-bad/5', own ? 'Writing the documents stopped halfway' : 'It stopped halfway', <>
             {failed && <p className="line-clamp-3 whitespace-pre-wrap">{failed.label}: {failed.error}</p>}
-            <p>{n!.made} of {n!.all} made{state === 'stopped_old' && '. The plan changed since then, so it cannot go on as it was. '}{state === 'stopped_old' && (own ? 'What is written stays; update them again to get the plan as it is now' : 'What is made stays; Claude proposes the rest again')}.</p>
-          </>, state === 'stopped_old' ? (own ? update : button) : see('See why, and go on', true))}
+            <p>{n!.made} of {n!.all} made{state === 'stopped_old' && '. The plan changed since then, so it cannot go on as it was. '}{state === 'stopped_old' && (own ? 'What is written stays; update them again to get the plan as it is now' : can ? 'What is made stays; Claude proposes the rest again' : 'What is made stays')}.</p>
+          </>, state === 'stopped_old' ? (button || update || away) && <div className="flex flex-wrap items-center gap-2">{!own && button}{update}{away}</div> : see('See why, and go on', true))}
       <ErrorText error={ask.error} />
       {open && <FinishSheet plan={plan} onClose={() => setOpen(false)} onAsk={() => { setOpen(false); ask.mutate({ path: `/plan-records/${plan.id}/finish` }); }} />}
     </>
@@ -137,6 +140,7 @@ function FinishSheet({ plan, onClose, onAsk }: { plan: Plan; onClose: () => void
   // what the start of a phase does with the documents: said where it is pressed
   const merges = (plan.documents.some((d) => d.prs.some((x) => x.state === 'open')) || f.steps.some((x) => x.kind === 'documents' && !out.includes(x.ref)))
     && <p className="-mt-0.5 text-center text-[13px] text-muted">Dispatch merges the documents when their checks pass, and then starts the phase.</p>;
+  const costs = <p className="-mt-0.5 text-center text-[13px] text-muted">{startLimit(plan)}</p>;
   const busy = act.isPending || drop.isPending;
 
   const row = (x: PlanFinishStep) => {
@@ -193,12 +197,12 @@ function FinishSheet({ plan, onClose, onAsk }: { plan: Plan; onClose: () => void
       {plan.can_edit && !f.running && (
         <div className="mt-4 flex flex-col gap-2">
           <ErrorText error={act.error ?? drop.error} />
-          {old ? !f.again && <Button variant="primary" className="max-lg:h-11" onClick={onAsk}>Ask Claude again</Button>
-            : stopped ? <><Button variant="primary" className="max-lg:h-11" disabled={busy} onClick={() => create(!!startStep)}>Continue</Button>{startStep && merges}</>
+          {old ? !f.again && plan.state !== 'closed' && <Button variant="primary" className="max-lg:h-11" onClick={onAsk}>Ask Claude again</Button>
+            : stopped ? <><Button variant="primary" className="max-lg:h-11" disabled={busy} onClick={() => create(!!startStep)}>Continue</Button>{startStep && <>{merges}{costs}</>}</>
             : (
               <>
                 <Button variant="primary" className="max-lg:h-11" disabled={busy || (!left && f.steps.length > 0)} onClick={() => create(false)}>{left || !f.steps.length ? 'Create' : 'Nothing is picked'}</Button>
-                {phase && <><Button className="max-lg:h-11" disabled={busy} onClick={() => create(true)}>Create and start phase {phase.position}</Button>{merges}</>}
+                {phase && <><Button className="max-lg:h-11" disabled={busy} onClick={() => create(true)}>Create and start phase {phase.position}</Button>{merges}{costs}</>}
               </>
             )}
           <Button variant="ghost" className="max-lg:h-11" disabled={busy} onClick={() => drop.mutate({ path: `/plan-finishes/${f.id}`, method: 'del' })}>{f.again ? 'Put it away' : 'Keep planning'}</Button>
@@ -233,7 +237,7 @@ export function PlanDocuments({ plan }: { plan: Plan }) {
         ))}
       </Card>
       {/* between two phases the start of the next one offers it */}
-      {plan.state === 'closed' && plan.can_edit && !plan.proposal && plan.documents_behind.length > 0 && (
+      {plan.state === 'closed' && plan.can_edit && ['none', 'old', 'ready'].includes(finishState(plan)) && plan.documents_behind.length > 0 && (
         <div className="px-4 pt-3 text-[14px]">
           <p className="text-muted break-words">The documents in {plan.documents_behind.join(' and ')} do not say yet how the plan ended. Dispatch writes them from this page, for you to review.</p>
           <Button className="mt-2 max-lg:h-11" disabled={act.isPending} onClick={() => act.mutate({ path: `/plan-records/${plan.id}/documents` })}>Update the documents</Button>

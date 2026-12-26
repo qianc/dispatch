@@ -2,6 +2,7 @@
 // rules are here, not in a prompt: what may change, by whom, and which status follows which.
 import { itemKey, phaseInput, phasePatch, type Handover, type PhaseChange, type PhaseInput, type PhaseLook, type PhaseNote, type PhasePatch, type PhaseStatus, type Plan, type PlanDocuments, type PlanFinish, type PlanFinishStep, type PlanPatch, type PlanPhase, type PullRequest, type StartInput } from '../shared/types.ts';
 import { finishGaps } from '../shared/attention.ts';
+import { createHash } from 'node:crypto';
 import type { Principal } from './access.ts';
 import type { Bus } from './bus.ts';
 import { now, type Row } from './db.ts';
@@ -43,6 +44,9 @@ export const lookInput = z.object({
   close_notes: z.array(z.number().int()).max(200).optional(),
 });
 export const handoverInput = z.object({ built: needed('Say what was built.'), differs: said.default(''), next: said.default(''), left: said.default('') });
+
+/** What a phase says to whoever builds on it, its text and its open notes, as a digest: to see that it says something else now. */
+const digest = (p: PlanPhase) => createHash('sha256').update(JSON.stringify([...PARTS.map((k) => p[k]), ...p.notes.filter((n) => !n.done).map((n) => n.id)])).digest('hex');
 
 const problems = (e: z.ZodError, at: string) => e.issues.map((i) => `${[at, ...i.path].join('.')}: ${i.message}`);
 
@@ -101,7 +105,7 @@ export class PlanRecords {
     const plan = this.get(planId);
     const s = this.store.session(plan.session_id)!;
     const start = this.startOf?.(plan) ?? null;
-    return { ...plan, can_edit: canDrive(caller, s, this.users.installOwner), start, documents_behind: start?.documents_behind ?? (plan.state === 'closed' ? this.behindOf?.(plan) ?? [] : []) };
+    return { ...plan, can_edit: canDrive(caller, s, this.users.installOwner), start, documents_behind: start?.documents_behind ?? (plan.state === 'closed' || plan.proposal ? this.behindOf?.(plan) ?? [] : []) };
   }
 
   ofSession(sessionId: number): Plan | undefined {
@@ -274,7 +278,7 @@ export class PlanRecords {
   addPhase(planId: number, input: PhaseInput, _by: By, position?: number): PlanPhase {
     const phases = this.get(planId).phases;
     const at = Math.min(Math.max(1, position ?? phases.length + 1), phases.length + 1);
-    this.inOrder([...phases.slice(0, at - 1), null, ...phases.slice(at - 1)]);
+    this.inOrder([...phases.slice(0, at - 1), null, ...phases.slice(at - 1)], phases);
     return this.phase(this.change(planId, () => {
       this.db.run('UPDATE plan_phases SET position = position + 1 WHERE plan_id = ? AND position >= ?', planId, at);
       const id = this.db.run('INSERT INTO plan_phases (plan_id, position, title, goal, outline_md, done_when) VALUES (?, ?, ?, ?, ?, ?)',
@@ -285,10 +289,12 @@ export class PlanRecords {
     }));
   }
 
-  /** A phase that has not started comes after those that have: before them it would never be the next one. */
-  private inOrder(phases: (PlanPhase | null)[]) {
-    const last = phases.findLastIndex((p) => p && started(p));
-    if (phases.slice(0, Math.max(0, last)).some((p) => !p || p.status === 'outline' || p.status === 'ready')) throw new SessionError(`Phase ${phases[last]!.position} has started: what is not started comes after it.`);
+  /** A phase that has not started comes after those that have. One that was brought back in front of them may stay there. */
+  private inOrder(phases: (PlanPhase | null)[], before: PlanPhase[]) {
+    const last = (list: (PlanPhase | null)[]) => list.findLastIndex((p) => p && started(p));
+    const early = (list: (PlanPhase | null)[]) => list.slice(0, Math.max(0, last(list))).filter((p) => !p || p.status === 'outline' || p.status === 'ready');
+    const were = early(before);
+    if (early(phases).some((p) => !were.includes(p))) throw new SessionError(`Phase ${phases[last(phases)]!.position} has started: what is not started comes after it.`);
   }
 
   /** Put the phases in this order: every one of the plan, once. */
@@ -299,7 +305,7 @@ export class PlanRecords {
     const fixed = (list: PlanPhase[]) => list.filter((p) => started(p)).map((p) => p.id).join();
     if (fixed(wanted) !== fixed(phases)) throw new SessionError('Phases that have started keep their order.');
     if (phases.every((p, i) => p.id === phaseIds[i])) return this.get(planId);
-    this.inOrder(wanted);
+    this.inOrder(wanted, phases);
     this.change(planId, () => phaseIds.forEach((id, i) => this.db.run('UPDATE plan_phases SET position = ? WHERE id = ?', i + 1, id)));
     return this.get(planId);
   }
@@ -384,8 +390,11 @@ export class PlanRecords {
    * What the orchestrator of a phase leaves: its handover, and a word on every phase that is left.
    * All of it is kept or nothing is, and a refusal names everything that is wrong at once. `gaps`: the
    * steps that did not get done (finishGaps). Given again, it takes the place of the first one.
+   * A word on a phase counts only for what its orchestrator was given of it: else it is refused once,
+   * with what the phase says now. The answer keeps it all, for the caller's transaction: what a refusal
+   * told must stay told.
    */
-  handOver(phaseId: number, handover: unknown, looks: unknown, gaps: string) {
+  handOver(phaseId: number, handover: unknown, looks: unknown, gaps: string): () => void {
     const from = this.phase(phaseId);
     if (from.status !== 'running') throw new SessionError(`Phase ${from.position} is ${IS[from.status]}: only a phase that runs hands over.`, 409);
     const { phases } = this.get(from.plan_id);
@@ -395,7 +404,14 @@ export class PlanRecords {
 
     const list = (Array.isArray(looks) ? looks : []) as { phase?: unknown }[];
     const left = phases.filter((p) => p.status === 'outline' || p.status === 'ready');
-    for (const p of left) if (!list.some((x) => x?.phase === p.id)) wrong.push(`Phase ${p.position} "${p.title}" (id ${p.id}) is not in your look ahead.\n${this.phaseText(p).slice(1).join('\n')}`.trim());
+    const read = this.given(phaseId);
+    const told: PlanPhase[] = [];
+    for (const p of left) {
+      const why = !list.some((x) => x?.phase === p.id) ? 'is not in your look ahead.' : read[p.id] !== digest(p) ? 'changed since you got it. Look at it again, as it is now:' : null;
+      if (!why) continue;
+      wrong.push(`Phase ${p.position} "${p.title}" (id ${p.id}) ${why}\n${this.phaseText(p).slice(1).join('\n')}`.trim());
+      told.push(p);
+    }
     const kept: { p: PlanPhase; look: z.infer<typeof lookInput>; parts: (string | null)[]; notes: number[] }[] = [];
     for (const [i, x] of list.entries()) {
       const r = lookInput.safeParse(x);
@@ -419,9 +435,12 @@ export class PlanRecords {
       else if (strange.length) wrong.push(`${name} has no open note ${strange.join(', ')}.`);
       else kept.push({ p, look, parts, notes });
     }
-    if (wrong.length || !given.success) throw new SessionError(wrong.join('\n\n'));
+    if (wrong.length || !given.success) {
+      this.gave(phaseId, told);
+      throw new SessionError(wrong.join('\n\n'));
+    }
 
-    this.change(from.plan_id, () => {
+    return () => this.change(from.plan_id, () => {
       this.db.run('UPDATE plan_phases SET handover = ? WHERE id = ?', JSON.stringify(given.data), phaseId);
       this.db.run("UPDATE phase_looks SET state = 'replaced' WHERE from_phase_id = ? AND state IN ('kept', 'open')", phaseId);
       for (const { p, look, parts, notes } of kept) {
@@ -431,6 +450,24 @@ export class PlanRecords {
           from.plan_id, p.id, phaseId, look.keep ? 'keep' : 'change', look.why, ...parts, JSON.stringify(Object.fromEntries(PARTS.map((k) => [k, p[k]]))), JSON.stringify(notes), look.keep ? 'kept' : 'open');
       }
     });
+  }
+
+  /** What the orchestrator of this phase was given of each phase: a digest, by its id. */
+  private given(phaseId: number): Record<string, string> {
+    return JSON.parse(this.db.get<{ given: string | null }>('SELECT given FROM plan_phases WHERE id = ?', phaseId)?.given ?? '{}') as Record<string, string>;
+  }
+
+  /** The orchestrator of this phase was told what these say now; none named: the whole plan. */
+  gave(phaseId: number, phases = this.get(this.phase(phaseId).plan_id).phases) {
+    this.db.run('UPDATE plan_phases SET given = ? WHERE id = ?', JSON.stringify({ ...this.given(phaseId), ...Object.fromEntries(phases.map((p) => [p.id, digest(p)])) }), phaseId);
+  }
+
+  /** A note that the orchestrator of phase `by` writes: it knows what it wrote, and no more than that. */
+  noteFrom(by: number, phaseId: number, text: string): PhaseNote {
+    const knew = this.given(by)[phaseId] === digest(this.phase(phaseId));
+    const note = this.note(phaseId, text, 'agent');
+    if (knew) this.gave(by, [this.phase(phaseId)]);
+    return note;
   }
 
   /** The owner's answer to a change of a phase. Yes writes what they saw, as an edit of their own. */
@@ -466,14 +503,17 @@ export class PlanRecords {
     this.changed(this.phase(phaseId).plan_id);
   }
 
-  /** The owner moves what is left of a phase, with its open items, to one that has not started; null: to a new one right after it. */
+  /** The owner moves what is left of a phase, with its open items, to one that has not started; null: to a new one, the first after those that have. */
   moveRest(phaseId: number, into: number | null) {
     const p = this.phase(phaseId);
+    const after = Math.max(...this.get(p.plan_id).phases.filter(started).map((x) => x.position));
     const title = `Left over from phase ${p.position}`;
     this.change(p.plan_id, () => {
-      const to = into === null ? this.addPhase(p.plan_id, { title, outline_md: this.leftOf(p) }, 'owner', p.position + 1) : this.phaseOf(p.plan_id, into);
+      const to = into === null ? this.addPhase(p.plan_id, { title, outline_md: this.leftOf(p) }, 'owner', after + 1) : this.phaseOf(p.plan_id, into);
       if (to.status !== 'outline' && to.status !== 'ready') throw new SessionError(`Phase ${to.position} is ${IS[to.status]}: move it to a phase that has not started.`, 409);
       if (into !== null) this.note(to.id, `${title}:\n${this.leftOf(p)}`, 'owner');
+      // whoever reads later what this phase left undone reads where that went
+      if (p.handover?.left) this.db.run('UPDATE plan_phases SET handover = ? WHERE id = ?', JSON.stringify({ ...p.handover, left: `Moved to the phase "${to.title}":\n${p.handover.left}` } satisfies Handover), p.id);
       this.db.run("UPDATE plan_phase_items SET phase_id = ? WHERE phase_id = ? AND item_id IN (SELECT id FROM items WHERE status NOT IN ('done', 'canceled'))", to.id, p.id);
     });
   }
@@ -488,11 +528,12 @@ export class PlanRecords {
     this.change(planId, () => this.db.run('INSERT INTO phase_removals (plan_id, phase_id, into_phase_id, reason) VALUES (?, ?, ?, ?)', planId, phaseId, into, reason.trim()));
   }
 
-  /** The owner's answer. Yes drops the phase, after the other one got what it says, its notes and its items. */
-  answerRemoval(removalId: number, accept: boolean): PlanPhase {
+  /** The owner's answer. Yes drops the phase, after the other one got what it says, its notes and its items. `lapsed`: that one, when a change of it waited. */
+  answerRemoval(removalId: number, accept: boolean): { p: PlanPhase; lapsed: PlanPhase | null } {
     const r = this.db.get<{ plan_id: number; phase_id: number; into_phase_id: number | null; reason: string; state: string }>('SELECT * FROM phase_removals WHERE id = ?', removalId);
     if (!r) throw new SessionError('Proposal not found', 404);
     if (r.state !== 'open') throw new SessionError('This was answered already.', 409);
+    const waited = accept && this.get(r.plan_id).changes.some((c) => c.phase_id === r.into_phase_id);
     this.change(r.plan_id, () => {
       this.db.run('UPDATE phase_removals SET state = ? WHERE id = ?', accept ? 'accepted' : 'declined', removalId);
       if (!accept) return;
@@ -505,6 +546,8 @@ export class PlanRecords {
         // approved with it, unless what it is added to was not
         if (this.approved(into.id)?.outline_md === into.outline_md) this.approveMore(into.id, { outline_md });
         this.db.run('UPDATE plan_phases SET outline_md = ? WHERE id = ?', outline_md, into.id);
+        // it was written for the text of before: a yes would write over what comes with this
+        this.lapse(into.id);
         const read = !this.notApproved(into.id).includes('notes');
         for (const n of p.notes.filter((x) => !x.done)) this.db.run('INSERT INTO plan_phase_notes (phase_id, text, author) VALUES (?, ?, ?)', into.id, n.text, n.author);
         if (read) this.approveMore(into.id, { notes: this.lastNote() });
@@ -512,7 +555,7 @@ export class PlanRecords {
       }
       this.move(p.id, 'dropped', { reason: into ? `Merged into phase ${into.position}: ${r.reason}` : r.reason });
     });
-    return this.phase(r.phase_id);
+    return { p: this.phase(r.phase_id), lapsed: waited ? this.phase(r.into_phase_id!) : null };
   }
 
   // ---------- statuses ----------
@@ -524,6 +567,11 @@ export class PlanRecords {
     return p;
   }
 
+  /** A change that waits for the owner is over without their answer. */
+  private lapse(phaseId: number) {
+    this.db.run("UPDATE phase_looks SET state = 'lapsed' WHERE phase_id = ? AND state = 'open'", phaseId);
+  }
+
   /** The one place where a phase gets a status. */
   move(phaseId: number, to: PhaseStatus, opts: { reason?: string } = {}): PlanPhase {
     const p = this.mayMove(phaseId, to);
@@ -532,11 +580,13 @@ export class PlanRecords {
     this.change(p.plan_id, () => {
       const running = to === 'running' && this.phases(p.plan_id).find((x) => x.status === 'running');
       if (running) throw new SessionError(`Phase ${running.position} is still running.`, 409);
-      this.db.run('UPDATE plan_phases SET status = ?, dropped_reason = ?, waits_for = NULL, start_note = NULL, start_input = NULL WHERE id = ?', to, to === 'dropped' ? reason! : null, phaseId);
+      this.db.run('UPDATE plan_phases SET status = ?, dropped_reason = ?, waits_for = NULL, start_note = NULL WHERE id = ?', to, to === 'dropped' ? reason! : null, phaseId);
+      // what the owner picked is used once
+      if (to === 'running') this.db.run('UPDATE plan_phases SET start_input = NULL WHERE id = ?', phaseId);
       // what the agent proposed about it is answered by this
       if (to === 'dropped') this.db.run("UPDATE phase_removals SET state = 'accepted' WHERE phase_id = ? AND state = 'open'", phaseId);
       if (to !== 'ready' && to !== 'outline') this.db.run("UPDATE phase_removals SET state = 'declined' WHERE (phase_id = ? OR into_phase_id = ?) AND state = 'open'", phaseId, phaseId);
-      if (to !== 'ready' && to !== 'outline') this.db.run("UPDATE phase_looks SET state = 'declined' WHERE phase_id = ? AND state = 'open'", phaseId);
+      if (to !== 'ready' && to !== 'outline') this.lapse(phaseId);
       if (to === 'done' || (to === 'dropped' && p.status === 'ready')) this.advance(p.plan_id, p.position);
       // one that comes back to a plan with nothing left to do is what is next
       if (to === 'outline') this.advance(p.plan_id, 0);
@@ -554,6 +604,14 @@ export class PlanRecords {
     this.move(next.id, 'ready');
     // the plan is under way: its owner hears that the next one can start
     if (phases.some((p) => p.status === 'done')) this.db.run("UPDATE plan_phases SET next_up = 'new' WHERE id = ?", next.id);
+  }
+
+  /** Its orchestration was stopped, or is gone: it can start again, and says why. That is no news to who stopped it. */
+  putBack(phaseId: number) {
+    this.db.tx(() => {
+      const p = this.move(phaseId, 'ready');
+      this.db.run('UPDATE plan_phases SET start_note = ? WHERE id = ?', `Its orchestration was stopped before the phase was done, so phase ${p.position} is ready again. Start it again, or mark it done when nothing is left of it.`, phaseId);
+    });
   }
 
   /** An orchestration works on the phase: in the transaction that makes it. */
@@ -603,13 +661,23 @@ export class PlanRecords {
     this.changed(p.plan_id);
   }
 
-  /** What the owner picked for its start; null: nothing. */
+  private picked(phaseId: number): { input: StartInput; typed_for: string } | null {
+    return JSON.parse(this.db.get<{ start_input: string | null }>('SELECT start_input FROM plan_phases WHERE id = ?', phaseId)?.start_input ?? 'null') as { input: StartInput; typed_for: string } | null;
+  }
+
+  /** What the owner picked for its start; null: nothing. A goal they typed is for the phase as it was then: without it once that says something else. */
   startInput(phaseId: number): StartInput | null {
-    return JSON.parse(this.db.get<{ start_input: string | null }>('SELECT start_input FROM plan_phases WHERE id = ?', phaseId)?.start_input ?? 'null') as StartInput | null;
+    const x = this.picked(phaseId);
+    return x && { ...x.input, goal: x.typed_for === digest(this.phase(phaseId)) ? x.input.goal : null };
+  }
+
+  /** The goal they typed, whether it still fits or not. */
+  typedGoal(phaseId: number): string | null {
+    return this.picked(phaseId)?.input.goal ?? null;
   }
 
   keepStart(phaseId: number, input: StartInput | null) {
-    this.db.run('UPDATE plan_phases SET start_input = ? WHERE id = ?', input && JSON.stringify(input), phaseId);
+    this.db.run('UPDATE plan_phases SET start_input = ? WHERE id = ?', input && JSON.stringify({ input, typed_for: digest(this.phase(phaseId)) }), phaseId);
   }
 
   waitsFor(phaseId: number): number[] {
@@ -624,7 +692,7 @@ export class PlanRecords {
 
   /** The owner wants to hear no more of this phase: it is on the plan. */
   later(phaseId: number) {
-    this.db.run("UPDATE plan_phases SET waits_for = NULL, start_note = NULL, start_input = NULL, next_up = 'later' WHERE id = ?", phaseId);
+    this.db.run("UPDATE plan_phases SET waits_for = NULL, start_note = NULL, next_up = 'later' WHERE id = ?", phaseId);
     this.changed(this.phase(phaseId).plan_id);
   }
 

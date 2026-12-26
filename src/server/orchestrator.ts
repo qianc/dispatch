@@ -112,7 +112,8 @@ export class Orchestrator {
     of(sessionId: number): PlanPhase | null;
     planOf(phase: PlanPhase): { title: string; count: number };
     note(s: Session, phase: PlanPhase, p: Record<string, unknown>): string;
-    handOver(phaseId: number, handover: unknown, looks: unknown, gaps: string): void;
+    /** checks it; the answer keeps it */
+    handOver(phaseId: number, handover: unknown, looks: unknown, gaps: string): () => void;
     takeItems(phaseId: number, itemIds: number[]): void;
   } | null = null;
 
@@ -888,8 +889,9 @@ export class Orchestrator {
     // before has no way to give that; its owner still gets to the next phase
     const phase = this.phases?.of(s.id);
     const hands = !!phase && (given.handover !== undefined || given.look_ahead !== undefined || this.sessions.workerCan(s, 'phases'));
+    const keep = hands ? this.phases!.handOver(phase.id, given.handover, given.look_ahead, gaps) : null;
     this.store.db.tx(() => {
-      if (hands) this.phases!.handOver(phase.id, given.handover, given.look_ahead, gaps);
+      keep?.();
       this.store.updateOrchestration(o.session_id, { phase: 'done' });
     });
     this.store.dropTimers(o.session_id);
@@ -972,7 +974,8 @@ export class Orchestrator {
     }
     if (o?.phase !== 'done') return;
     this.store.updateOrchestration(sessionId, { phase: 'run', finish_notified: false });
-    this.sessions.systemNote(sessionId, 'Opened again by the owner\'s message.');
+    const phase = this.phases?.of(sessionId);
+    this.sessions.systemNote(sessionId, `Opened again by the owner's message.${phase ? ` Phase ${phase.position} is not done until it finishes again.` : ''}`);
     this.emit(sessionId);
   }
 

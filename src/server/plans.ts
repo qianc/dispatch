@@ -181,13 +181,25 @@ export class Plans {
     const phase = s.kind === 'orchestrator' ? this.records.workedOnBy(s.id) : null;
     const plan = phase ? this.records.get(phase.plan_id) : this.records.ofSession(s.id);
     if (!plan) return null;
-    return [this.records.text(plan), phase && `You work on phase ${phase.position} (id ${phase.id}). The others are not yours to build.`].filter(Boolean).join('\n\n');
+    const finished = phase && (phase.handover || this.records.orchestrationOver(phase) === 'done');
+    return [
+      this.records.text(plan),
+      phase && `You work on phase ${phase.position} (id ${phase.id}). The others are not yours to build.`,
+      finished && 'You had finished this phase, and the owner wrote since. When your answer changes nothing, call `finish` again before you end your turn, with the handover and the look ahead in full: the phase stays open until you do.',
+    ].filter(Boolean).join('\n\n');
   }
 
-  /** note_phase: a thought of the agent of `s` on a phase of its plan; its chat shows it. */
-  note(s: Session, planId: number, p: Record<string, unknown>): string {
+  /** The agent of `s` starts a turn with the plan in front, as it is now: that is what it knows of the later phases. */
+  planGiven(s: Session) {
+    const phase = s.kind === 'orchestrator' ? this.records.workedOnBy(s.id) : null;
+    if (phase) this.records.gave(phase.id);
+  }
+
+  /** note_phase: a thought of the agent of `s` on a phase of its plan; its chat shows it. `by`: the phase it works on. */
+  note(s: Session, planId: number, p: Record<string, unknown>, by?: number): string {
     const phase = this.records.phaseOf(planId, p.phase);
-    const { text: said } = this.records.note(phase.id, checked(phaseNoteText, p.text), 'agent');
+    const text = checked(phaseNoteText, p.text);
+    const { text: said } = by === undefined ? this.records.note(phase.id, text, 'agent') : this.records.noteFrom(by, phase.id, text);
     this.say(s, [`Noted on phase ${phase.position}: ${said}`]);
     return `Noted on phase ${phase.position} "${phase.title}".`;
   }
@@ -228,8 +240,8 @@ export class Plans {
 
   /** The owner's answer to the agent's wish to drop a phase; the chat shows it. */
   answerRemoval(removalId: number, accept: boolean): number {
-    const p = this.records.answerRemoval(removalId, accept);
-    this.sessions.systemNote(this.records.get(p.plan_id).session_id, accept ? `Dropped phase ${p.position}: ${p.title}` : `You kept phase ${p.position}: ${p.title}`);
+    const { p, lapsed } = this.records.answerRemoval(removalId, accept);
+    this.sessions.systemNote(this.records.get(p.plan_id).session_id, accept ? `Dropped phase ${p.position}: ${p.title}${lapsed ? `. Claude's change to phase ${lapsed.position} was not answered, and is gone: the phase says more now.` : ''}` : `You kept phase ${p.position}: ${p.title}`);
     return p.plan_id;
   }
 

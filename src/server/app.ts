@@ -260,7 +260,7 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   plans.finishes = finishes;
   const phases = new PlanPhases({ store, bus, sessions, github, orchestrator, notifier, records, finishes, attachments });
   finishes.start = (phase, made) => phases.startAfterCreate(phase, made);
-  finishes.stopped = (phaseId, why) => phases.documentsStopped(phaseId, why);
+  finishes.stopped = (planId, phaseId, why) => phases.documentsStopped(planId, phaseId, why);
   records.startOf = (plan) => phases.form(plan);
   records.behindOf = (plan) => finishes.behind(plan);
   sessions.plans = plans;
@@ -270,7 +270,7 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
       const plan = records.get(phase.plan_id);
       return { title: plan.title, count: plan.phases.length };
     },
-    note: (s, phase, p) => plans.note(s, phase.plan_id, p),
+    note: (s, phase, p) => plans.note(s, phase.plan_id, p, phase.id),
     handOver: (id, handover, looks, gaps) => records.handOver(id, handover, looks, gaps),
     takeItems: (id, itemIds) => records.takeItems(id, itemIds),
   };

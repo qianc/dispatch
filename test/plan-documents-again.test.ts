@@ -190,12 +190,12 @@ describe('Update the documents and start', () => {
     started();
   });
 
-  it('what was picked is gone with Later', async () => {
+  it('what was picked stays with Later, for the next start; it starts nothing', async () => {
     await setup();
     p.world.mergeable = null;
     await again({ start: await picked() });
     await p.post(`/phases/${p.phase(2).id}/later`);
-    expect((await view()).start!.input).toBeNull();
+    expect((await view()).start!.input).toMatchObject({ cost_limit_usd: 12 });
     await p.onGitHub('merge', 'aa');
     expect(p.statuses()[1]).toBe('ready');
   });

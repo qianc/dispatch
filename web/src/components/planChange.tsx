@@ -31,7 +31,7 @@ function ChangeCard({ plan, change: c, className }: { plan: Plan; change: PhaseC
           <div key={k}>
             <Label>{name}</Label>
             <Md className="text-[14px]">{c[k] || '(nothing)'}</Md>
-            {c.moved.includes(k) && <p className="text-[13px] text-wait">You changed this after Claude proposed it.</p>}
+            {c.moved.includes(k) && <p className="text-[13px] text-wait">This changed after Claude proposed it.</p>}
             <details className="group">
               <summary className="inline-flex items-center gap-1 min-h-8 max-lg:min-h-11 text-[13px] text-accent cursor-pointer list-none [&::-webkit-details-marker]:hidden"><span className="transition-transform group-open:rotate-90" aria-hidden>›</span>What it says now</summary>
               <Md className="text-[14px] border-l-2 border-line pl-3 text-muted">{phase[k] || '(nothing)'}</Md>
@@ -75,7 +75,7 @@ export function HandoverText({ handover: h }: { handover: Handover }) {
 }
 
 const LOOK: Record<PhaseLook['state'], string> = {
-  kept: 'stays', open: 'should change, and waits for you', accepted: 'was changed', declined: 'stays, you kept it as it was', replaced: 'got a newer change instead',
+  kept: 'stays', open: 'should change, and waits for you', accepted: 'was changed', declined: 'stays, you kept it as it was', replaced: 'got a newer change instead', lapsed: 'should have changed, but it was dropped, merged or done before you answered',
 };
 
 /** What it said of each phase that was left then. */

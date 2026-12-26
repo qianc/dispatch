@@ -1,9 +1,11 @@
 // DISP-317: Finish through the worker's real commit_docs and real git. The fake worker of the other tests
 // writes whatever it is told: what must never be written over can only be seen here.
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { mainDocument } from '../src/shared/planDocs.ts';
 import { orchestrationInput } from '../src/shared/types.ts';
 import { startServer } from './helpers.ts';
 import { git, planWorld, realDocs, type Server } from './plan-helpers.ts';
@@ -115,6 +117,25 @@ it('a repo that ignores the folder gets the documents anyway, and the plan says 
 });
 
 describe('what Dispatch wrote', () => {
+  it('says above every document that a change made there is lost; a document from before that line is not behind for it', async () => {
+    await setup();
+    await propose('docs');
+    await p.create();
+    const [, part] = p.plan().proposal?.documents ?? [];
+    expect(part).toBeUndefined();
+    for (const name of ['aa', 'bb']) {
+      const file = Object.entries(real.branch(name)).find(([path]) => path.endsWith('README.md'))![1];
+      expect(file, name).toMatch(/^> Dispatch writes this whole file again each time the plan's documents are updated\. A change made here is lost: change the plan in Dispatch instead\.\n\n# Shared sign-in/);
+    }
+    // what tells whether a document is behind has no such line: it is the one that an older Dispatch kept
+    const plan = p.plan();
+    const documents = JSON.parse(s.ctx.store.db.get<{ documents: string }>('SELECT documents FROM plan_finishes WHERE plan_id = ?', plan.id)!.documents) as { repo_id: number; repo: string; main: boolean; folder: string; body_md: string; pages: never[] }[];
+    const main = documents.find((d) => d.main)!;
+    const before = createHash('sha256').update(JSON.stringify([main.folder, mainDocument(plan, documents), []])).digest('hex');
+    expect(s.ctx.store.db.get('SELECT digest FROM plan_doc_repos WHERE plan_id = ? AND repo_id = ?', plan.id, main.repo_id)).toEqual({ digest: before });
+    expect(s.ctx.finishes.behind(plan)).toEqual([]);
+  });
+
   it('is written over and taken away in the next round, before and after its merge', async () => {
     await setup({ 'docs/use.md': 'how to use it\n' });
     await propose('docs', [{ name: 'Sign in' }]);

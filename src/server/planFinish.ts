@@ -4,8 +4,9 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { DOCS_COMMIT } from '../shared/protocol.ts';
-import { DOC_FILE, docPathProblem, docsFolder, mainDocument, partDocument, type DocPart } from '../shared/planDocs.ts';
+import { DOC_FILE, docPathProblem, docsFolder, mainDocument, partDocument, withWarning, type DocPart } from '../shared/planDocs.ts';
 import { FINAL_STATUSES, ITEM_TYPES, tagList, type finishCreateInput, type orchestrationInput, type Plan, type PlanFinish, type PlanFinishStep, type PlanPhase, type Project, type Repo, type Session } from '../shared/types.ts';
+import { mayUpdate } from '../shared/planState.ts';
 import { effortLevel, importanceLevel } from './assistant.ts';
 import type { Attachments } from './attachments.ts';
 import type { Bus } from './bus.ts';
@@ -64,8 +65,10 @@ export class PlanFinishes {
   /** "Create and start": what the last step does with the phase (app.ts) */
   start: (phase: PlanPhase, made: () => void) => Promise<void> = async (_, made) => made();
 
-  /** the documents that a phase was to start after are not written to the end (app.ts) */
-  stopped: (phaseId: number, why: string) => void = () => {};
+  /** writing the documents again stopped; `phaseId`: a phase was to start after it (app.ts) */
+  stopped: (planId: number, phaseId: number | null, why: string) => void = () => {};
+  /** the plans whose owner said Later after they pressed Create, before that wrote down what it does */
+  private putOff = new Set<number>();
 
   constructor(deps: { store: Store; bus: Bus; sessions: Sessions; github: GitHub; hub: WorkerHub; workers: Workers; records: PlanRecords; plans: Plans; attachments: Attachments }) {
     this.store = deps.store;
@@ -271,7 +274,7 @@ export class PlanFinishes {
     const plan = this.records.get(planId);
     if (this.records.making.has(planId)) throw new SessionError('Dispatch is making it already.', 409);
     if (input.version !== plan.version) throw new SessionError(STALE_PLAN, 409);
-    if (plan.proposal && !plan.proposal.again) throw new SessionError("Claude's proposal is not answered yet: create it, or put it away.", 409);
+    if (!mayUpdate(plan)) throw new SessionError("Claude's proposal is not answered yet: create it, or put it away.", 409);
     const behind = this.behind(plan);
     if (!behind.length) throw new SessionError('The documents say what the plan says: there is nothing to update.', 409);
     const phase = this.target(plan);
@@ -284,7 +287,7 @@ export class PlanFinishes {
     const before = phase && this.records.startInput(phase.id);
     const goal = this.records.startOf?.(plan)?.goal.trim();
     const id = this.db.tx(() => {
-      // its own that stopped, or that the plan went past: this one writes the same documents
+      // its own that stopped, or one that the plan went past: this one writes the same documents
       if (plan.proposal) this.db.run("UPDATE plan_finishes SET state = 'dropped' WHERE id = ?", plan.proposal.id);
       const made = this.db.run('INSERT INTO plan_finishes (plan_id, plan_version, phase_id, documents, items, again) VALUES (?, ?, ?, ?, ?, 1)', planId, plan.version, phase?.id ?? null, JSON.stringify(documents), '[]').lastId;
       for (const d of documents.filter((x) => behind.includes(x.repo))) this.addStep(made, `doc:${d.repo_id}`, 'documents', this.docLabel(d));
@@ -292,7 +295,9 @@ export class PlanFinishes {
       return made;
     });
     try {
-      return await this.create(id, { version: plan.version, leave_out: [], start: !!start });
+      await this.create(id, { version: plan.version, leave_out: [], start: !!start });
+      if (plan.proposal && !plan.proposal.again) this.sessions.systemNote(plan.session_id, "Put away Claude's proposal to finish: Dispatch writes the documents from the plan as it is now. What was made of it stays.");
+      return planId;
     } catch (e) {
       // refused before anything was made: all is as it was
       this.db.tx(() => {
@@ -388,17 +393,21 @@ export class PlanFinishes {
     const { id: planId } = this.finish(id).plan;
     if (this.records.making.has(planId)) throw new SessionError('Dispatch is making it already.', 409);
     this.records.making.add(planId);
+    this.putOff.delete(planId);
     try {
       const { writes } = this.asked(id, input);
       // a phase may wait for these documents: they do not merge in the middle of this
       this.mergeByItself(planId, false, HALF);
       // which batch a document goes to depends on them, and whether a phase may start
       if (writes || input.start) await this.readReviews(planId);
+      if (this.putOff.has(planId)) input = { ...input, start: false };
       const { plan, open, phase } = this.asked(id, input);
       this.db.tx(() => {
         for (const x of open) this.db.run('UPDATE plan_finish_steps SET state = ?, error = NULL WHERE finish_id = ? AND ref = ?', input.leave_out.includes(x.ref) ? 'left_out' : 'waiting', id, x.ref);
         this.db.run("DELETE FROM plan_finish_steps WHERE finish_id = ? AND kind = 'start' AND state != 'made'", id);
         if (!input.start) return;
+        // the screen of Claude's proposal does not show a goal that was typed before
+        if (!plan.proposal!.again) this.dropGoal(phase!);
         this.records.approve(phase!.id);
         this.db.run("INSERT INTO plan_finish_steps (finish_id, ref, kind, label) VALUES (?, 'start', 'start', ?) ON CONFLICT DO NOTHING", id, `Start phase ${phase!.position}`);
       });
@@ -407,7 +416,7 @@ export class PlanFinishes {
         console.error('finishing plan %s failed', planId, e);
         // outside a step: the first one that was not made says it
         const next = this.db.get<{ ref: string }>("SELECT ref FROM plan_finish_steps WHERE finish_id = ? AND state = 'waiting' ORDER BY id LIMIT 1", id);
-        if (next) this.step(id, next.ref, { state: 'failed', error: (e as Error).message.slice(0, 1000) });
+        if (next) this.failed(planId, id, next.ref, e as Error);
       }).finally(() => {
         this.records.making.delete(planId);
         this.runs.delete(planId);
@@ -472,19 +481,13 @@ export class PlanFinishes {
     const { documents, items } = plan.proposal!;
     const texts = this.texts(plan, documents);
     const done = () => this.db.run("UPDATE plan_finishes SET state = 'done' WHERE id = ?", id);
-    const failed = (ref: string, e: unknown) => {
-      this.step(id, ref, { state: 'failed', error: (e as Error).message.slice(0, 1000) });
-      if (plan.proposal!.again && now().some((x) => x.kind === 'start')) this.stopped(phaseId!, ref === 'start' ? (e as Error).message : `The documents are not written to the end: ${(e as Error).message}`);
-      this.records.changed(plan.id);
-      console.warn('plan %s: %s failed: %s', plan.id, ref, (e as Error).message);
-    };
     for (const x of now()) {
       if (x.state !== 'waiting' || x.kind === 'start') continue;
       try {
         if (x.kind === 'documents') await this.makeDocuments(plan, id, documents.find((d) => x.ref === `doc:${d.repo_id}`)!, texts);
         else this.makeItem(plan, id, Number(x.ref.split(':')[1]), items);
       } catch (e) {
-        return failed(x.ref, e);
+        return this.failed(plan.id, id, x.ref, e as Error);
       }
       this.records.changed(plan.id);
     }
@@ -498,7 +501,7 @@ export class PlanFinishes {
           done();
         });
       } catch (e) {
-        return failed('start', e);
+        return this.failed(plan.id, id, 'start', e as Error);
       }
     } else done();
     const steps = this.db.all<{ kind: string }>("SELECT kind FROM plan_finish_steps WHERE finish_id = ? AND state = 'made'", id);
@@ -508,6 +511,49 @@ export class PlanFinishes {
     };
     if (plan.proposal!.again) this.sessions.systemNote(plan.session_id, `Dispatch wrote the plan's documents again: ${steps.filter((x) => x.kind === 'documents').length} to review`);
     else this.sessions.systemNote(plan.session_id, `Finished the plan: ${n('documents', 'document')} to review, ${n('item', 'item')} made`);
+  }
+
+  /** A step was not made. When Dispatch began this itself, its owner is told: no agent does. */
+  private failed(planId: number, id: number, ref: string, e: Error) {
+    this.step(id, ref, { state: 'failed', error: e.message.slice(0, 1000) });
+    const f = this.records.get(planId).proposal;
+    const starts = !!f?.steps.some((x) => x.kind === 'start');
+    if (f?.again) this.stopped(planId, starts ? f.phase_id : null, starts && ref !== 'start' ? `The documents are not written to the end: ${e.message}` : e.message);
+    this.records.changed(planId);
+    console.warn('plan %s: %s failed: %s', planId, ref, e.message);
+  }
+
+  /** After a server start: what it was writing by itself then has stopped. */
+  cutOff(planId: number) {
+    const f = this.records.get(planId).proposal;
+    const next = f?.steps.find((x) => x.state === 'waiting');
+    if (f?.again && next && !f.running && !f.steps.some((x) => x.state === 'failed')) this.failed(planId, f.id, next.ref, new Error('Dispatch was restarted while it worked on this.'));
+  }
+
+  // ---------- the start that comes after it ----------
+
+  /** Whether a phase still starts after what is being made now. */
+  starts(planId: number): boolean {
+    return !!this.records.get(planId).proposal?.steps.some((x) => x.kind === 'start' && x.state === 'waiting');
+  }
+
+  /** Later: the phase does not start after what is being made, or that stopped. The rest of it is made. */
+  cancelStart({ id, plan_id }: PlanPhase) {
+    const plan = this.records.get(plan_id);
+    const f = plan.proposal;
+    if (this.target(plan)?.id === id && this.records.making.has(plan_id)) this.putOff.add(plan_id);
+    this.db.run("DELETE FROM plan_finish_steps WHERE kind = 'start' AND state != 'made' AND finish_id IN (SELECT id FROM plan_finishes WHERE plan_id = ? AND phase_id = ? AND state = 'open')", plan_id, id);
+    // only the start was left of one that stopped: it is through
+    if (f?.phase_id === id && !f.running && f.steps.some((x) => x.state === 'made') && f.steps.every((x) => x.kind === 'start' || x.state === 'made' || x.state === 'left_out')) this.db.run("UPDATE plan_finishes SET state = 'done' WHERE id = ?", f.id);
+  }
+
+  /** The goal that the owner typed for this phase is not used any more; what else they picked is. The planning chat keeps it. */
+  dropGoal({ id, plan_id, position }: PlanPhase): boolean {
+    const typed = this.records.typedGoal(id);
+    if (!typed) return false;
+    this.records.keepStart(id, { ...this.records.startInput(id)!, goal: null });
+    this.sessions.systemNote(this.records.get(plan_id).session_id, `The goal you typed for phase ${position} is not used any more: it starts with the goal of the plan. You had typed:\n\n${typed}`);
+    return true;
   }
 
   private step(id: number, ref: string, x: { state: PlanFinishStep['state']; error?: string | null; url?: string | null }) {
@@ -530,7 +576,7 @@ export class PlanFinishes {
     if (batch.options.auto_merge !== 'off') this.sessions.setOptions(batch.id, { auto_merge: 'off' }, HALF);
     this.records.changed(plan.id);
 
-    const files: { path: string; data: Buffer }[] = [{ path: DOC_FILE, data: Buffer.from(texts.get(d.repo_id)!) }];
+    const files: { path: string; data: Buffer }[] = [{ path: DOC_FILE, data: Buffer.from(withWarning(texts.get(d.repo_id)!)) }];
     for (const p of d.pages) {
       const version = this.plans.page(session, p.name).versions.find((v) => v.version === p.version);
       const stored = version && await this.attachments.readPage(session.id, this.store.pageVersion(version.id)!.file);
@@ -629,7 +675,7 @@ export class PlanFinishes {
     if (this.records.making.has(plan.id)) throw new SessionError('Dispatch is making it right now: wait until that is done.', 409);
     this.db.run("UPDATE plan_finishes SET state = 'dropped' WHERE id = ?", id);
     this.records.changed(plan.id);
-    this.sessions.systemNote(plan.session_id, 'You keep planning: the proposal to finish was put away.');
+    this.sessions.systemNote(plan.session_id, plan.proposal!.again || plan.state === 'closed' ? 'What stopped halfway was put away. What is made stays.' : 'You keep planning: the proposal to finish was put away.');
     return plan.id;
   }
 }

@@ -4,7 +4,7 @@ import { Link } from 'react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { InboxPhase, Plan, PlanPhase } from '../../../src/shared/types.ts';
 import { inboxPhaseText } from '../../../src/shared/attention.ts';
-import { finishState } from '../../../src/shared/planState.ts';
+import { finishState, mayUpdate } from '../../../src/shared/planState.ts';
 import { api } from '../api.ts';
 import { usePlanAction } from '../planData.ts';
 import { NewOrchestrationForm } from './orchestration.tsx';
@@ -46,8 +46,8 @@ export function PhaseNow({ plan, phase: p }: { plan: Plan; phase: PlanPhase }) {
     </Box>
   );
   const behind = plan.start?.documents_behind ?? [];
-  // Claude's proposal writes them too, and waits for an answer
-  const canUpdate = behind.length > 0 && (!plan.proposal || plan.proposal.again);
+  // a proposal of Claude's that fits the plan writes them too, and waits for an answer
+  const canUpdate = behind.length > 0 && mayUpdate(plan);
   const start = p.status === 'ready' && plan.state === 'open' && (
     p.start_when_merged ? (
       <Box tone="plain">

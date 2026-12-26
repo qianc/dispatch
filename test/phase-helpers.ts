@@ -1,11 +1,12 @@
 import type { OrchestrationStep, Plan, WorkerFacts } from '../src/shared/types.ts';
-import { planWorld, type Server } from './plan-helpers.ts';
+import { facts, planWorld, type Server } from './plan-helpers.ts';
 
 export const HANDOVER = { built: 'The service', differs: 'No tables', next: 'Use the token', left: '' };
 
 /** A finished plan of three phases, its documents merged and phase 1 ready; and what its orchestrators and its owner do. */
 export async function phased(s: Server, o: { headers?: Record<string, string>; facts?: WorkerFacts } = {}) {
-  const p = await planWorld(s, o);
+  // no orchestrator waits for a slot: one that was never given its plan cannot finish
+  const p = await planWorld(s, { ...o, facts: o.facts ?? facts({ slots: 10_000, free_slots: 10_000 }) });
   await p.phases();
   s.ctx.records.addPhase(p.plan().id, { title: 'Remove the old path', goal: 'It is gone', outline_md: 'Remove the code and its tables', done_when: '' }, 'owner');
   await p.propose();

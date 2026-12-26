@@ -4,7 +4,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PhaseChange, PhaseStatus, Plan, PlanFinish, PlanFinishStep, PlanPhase } from '../src/shared/types.ts';
 import { apply } from '../web/src/live.ts';
-import { finishLines, itemFacts, planLine } from '../web/src/planRecord.ts';
+import { finishLines, itemFacts, planLine, startLimit } from '../web/src/planRecord.ts';
 import { renderPage, stubBrowser, textOf } from './web-render.ts';
 
 vi.mock('../web/src/wide.ts', () => ({ useWide: () => false, useVeryWide: () => false }));
@@ -169,9 +169,37 @@ describe('Finish on the page of a plan', () => {
     // Dispatch's own: Claude has no part in it, also on a plan that is closed
     const own = finish([step('doc:1', 'failed', 'Worker away')], { again: true, items: [] });
     expect(await at({ state: 'closed' }, own)).toMatch(/Writing the documents stopped halfway.*Worker away.*See why, and go on/);
-    expect(await at({ state: 'closed', version: 5 }, own)).toMatch(/Writing the documents stopped halfway.*The plan changed.*Update the documents/);
+    expect(await at({ state: 'closed', version: 5, documents_behind: ['acme/app'] }, own)).toMatch(/Writing the documents stopped halfway.*The plan changed.*Update the documents.*Put it away/);
+    // the plan is again as the documents say it: nothing to update, and still a way out
+    expect(await at({ state: 'closed', version: 5 }, own)).toMatch(/The plan changed.*Put it away/);
     // cut off before its first step was through
     expect(await at({ state: 'closed' }, { ...own, steps: [step('doc:1')] })).toContain('Writing the documents stopped halfway');
+  });
+
+  it('has a way on from a proposal of Claude\'s that the plan went past, also on a closed plan', async () => {
+    const behind = { version: 5, documents_behind: ['acme/app'] };
+    const documents = [{ project_key: 'AA', session_id: 40, prs: [] }];
+    const old = finish(all.map((r) => step(r)));
+    const half = finish([step('doc:1', 'made'), step('doc:2', 'failed', 'Worker away')]);
+    const update = 'Update the documents';
+    const open = await show(plan('open', ['ready'], { ...behind, documents, proposal: old }));
+    expect(open).toMatch(/Finish plan.*Update the documents/);
+    expect(await show(plan('open', ['ready'], { version: 5, documents, proposal: old }))).not.toContain(update);
+    expect(await show(plan('open', ['ready'], { ...behind, documents, proposal: half }))).toMatch(/It stopped halfway.*Finish plan.*Update the documents.*Put it away/);
+    const closed = await show(plan('closed', ['done'], { ...behind, documents, proposal: old }));
+    expect(closed).not.toContain('Finish plan');
+    expect(closed.split(update)).toHaveLength(2);
+    const stopped = await show(plan('closed', ['done'], { ...behind, documents, proposal: half }));
+    expect(stopped).toMatch(/It stopped halfway.*Update the documents.*Put it away/);
+    expect(stopped).not.toContain('Claude proposes the rest again');
+    expect(stopped.split(update)).toHaveLength(2);
+    for (const proposal of [old, half]) expect(await show(plan('closed', ['done'], { ...behind, documents, proposal, can_edit: false }))).not.toMatch(/Update the documents|Put it away/);
+  });
+
+  it('says with what cost limit the phase would start', () => {
+    const p = plan('open', ['ready', 'outline']);
+    expect(startLimit(p)).toBe('It starts without a cost limit. To set one, press Create, and start the phase from the plan.');
+    expect(startLimit({ ...p, start: { phase_id: 31, goal: 'G', documents_behind: [], input: null, cost_limit_usd: 12 } })).toBe('It starts with the cost limit you set before: $12.00.');
   });
 
   it('shows where the documents are', async () => {
@@ -192,7 +220,7 @@ describe('a phase at work, on the page of a plan', () => {
     return renderPage(createElement(PlanPage), { qc, path: '/plans/3', route: '/plans/:id' });
   };
   const first = (status: PhaseStatus, extra: Partial<PlanPhase> = {}, more: Partial<Plan> = {}) => {
-    const p = plan('open', [status, 'outline'], { start: status === 'ready' ? { phase_id: 31, goal: 'G', documents_behind: [], input: null } : null, ...more });
+    const p = plan('open', [status, 'outline'], { start: status === 'ready' ? { phase_id: 31, goal: 'G', documents_behind: [], input: null, cost_limit_usd: null } : null, ...more });
     Object.assign(p.phases[0], extra);
     return show(p);
   };
@@ -241,7 +269,9 @@ describe('a phase at work, on the page of a plan', () => {
       handover: { built: 'The service', differs: 'No tables', next: 'Use the token', left: 'The second app' },
       looked: [{ phase_id: 32, why: 'Still right', state: 'kept' }, { phase_id: 33, why: 'No tables', state: 'open' }, { phase_id: 34, why: 'Later', state: 'accepted' }],
     });
+    p.phases[1].looked = [{ phase_id: 34, why: 'Not needed', state: 'lapsed' }, { phase_id: 33, why: 'Fine', state: 'declined' }];
     expect(textOf(await show(p))).toMatch(/What was built.*The service.*What differs from the plan.*No tables.*What the next phase must know.*Use the token.*Left undone.*The second app.*Looked at the later phases:.*Phase 2 stays: Still right.*Phase 3 should change, and waits for you: No tables.*Phase 4 was changed: Later/);
+    expect(textOf(await show(p))).toMatch(/Phase 4 should have changed, but it was dropped, merged or done before you answered: Not needed.*Phase 3 stays, you kept it as it was: Fine/);
   });
 
   it('starts nothing while a change to it waits, and leads to it', async () => {
@@ -279,11 +309,11 @@ describe('a change that Claude proposes to a later phase', () => {
     const text = textOf(await card({ close_notes: [8] }));
     expect(text).toMatch(/Claude proposes to change phase 2 "Phase title 2".*The tables are gone.*Goal.*New goal.*What it says now.*Goal 2.*Done when.*New end.*What it says now.*Done when 2.*It closes this note.*Keep the redirect.*Change phase 2.*Keep it as it is/);
     expect(text).not.toContain('Outline');
-    expect(text).not.toContain('You changed this');
+    expect(text).not.toContain('changed after');
   });
 
-  it('says which part you changed since', async () => {
-    expect(textOf(await card({ moved: ['goal'] }))).toMatch(/Goal.*You changed this after Claude proposed it\..*Done when/);
+  it('says which part changed since, by you or by the planning', async () => {
+    expect(textOf(await card({ moved: ['goal'] }))).toMatch(/Goal.*This changed after Claude proposed it\..*Done when/);
   });
 
   it('gives nothing to press to somebody who may not', async () => {
