@@ -13,7 +13,7 @@ import { privatePatternsFile, redactPrivate } from '../shared/mergeMessage.ts';
 import { githubCredEnv } from '../shared/accounts.ts';
 import { DOCS_COMMIT, type DocFile, type DocsAnswer, type DocsSpec, type GithubCred, type MergedHead, type StartSpec } from '../shared/protocol.ts';
 import { DOC_FILE, docPathProblem } from '../shared/planDocs.ts';
-import { repoFolder, type Repo } from '../shared/types.ts';
+import { repoFolder, type DocsEdit, type Repo } from '../shared/types.ts';
 import { maxVersion, VERSION_RE } from '../shared/release.ts';
 import { diffFiles, mergedRange } from '../shared/mergedRange.ts';
 import { explainRuleRefusal, signingRefusal } from '../shared/signing.ts';
@@ -31,6 +31,8 @@ const procEnv = () => {
 };
 
 /** Also a link to nothing. */
+/** The most of a change made by hand in a document that is shown (DISP-328). */
+const MAX_EDIT_CHARS = 20_000;
 const isLink = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
 
 /**
@@ -769,7 +771,7 @@ export class Workspaces {
    * agents too. The push goes also when there is nothing to commit: an
    * earlier call can have failed there.
    */
-  async commitDocs(o: { spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; replaces?: string[]; fixed?: boolean; message: string; signed?: boolean; cred?: GithubCred | null }): Promise<DocsAnswer> {
+  async commitDocs(o: { spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; replaces?: string[]; wrote?: Record<string, string[]>; fixed?: boolean; message: string; signed?: boolean; cred?: GithubCred | null }): Promise<DocsAnswer> {
     const { repo, folder, files, spec: { session_id, branch } } = o;
     const known = new Set(o.replaces ?? []);
     for (const path of [folder, ...files.map((f) => f.path), ...known]) {
@@ -794,6 +796,9 @@ export class Workspaces {
       }
       // what the owner committed on the branch elsewhere comes first
       if (!attached) await run('git', ['merge', '--ff-only', '--quiet', `refs/remotes/origin/${branch}`], wt);
+      const base = `${attached ? 'refs/heads' : 'refs/remotes/origin'}/${repo.default_branch}`;
+      // nothing is on it yet (an earlier call stopped on a change by hand): what came since counts too (DISP-328)
+      await run('git', ['merge', '--ff-only', '--quiet', base], wt);
 
       const paths = [...new Set([...given, ...known])].map((p) => `${folder}/${p}`);
       const only = (list: string[]) => {
@@ -818,7 +823,6 @@ export class Workspaces {
         }
       }
       const data = files.map((f) => ({ path: `${folder}/${f.path}`, bytes: Buffer.from(f.data, 'base64') }));
-      const base = `${attached ? 'refs/heads' : 'refs/remotes/origin'}/${repo.default_branch}`;
       // two names that differ only in case are one file on many machines
       const onDefault = new Map((await lines(['ls-tree', '-r', '--name-only', base])).filter((p) => !paths.includes(p) || !known.has(p.slice(folder.length + 1))).map((p) => [p.toLowerCase(), p]));
       const taken: string[] = [];
@@ -830,6 +834,13 @@ export class Workspaces {
         else if (existsSync(join(wt, path)) && !(await this.cutOff(wt, base, path, created.length > 0)) && !(lstatSync(join(wt, path)).isFile() && readFileSync(join(wt, path)).equals(bytes))) taken.push(path);
       }
       if (taken.length) throw new Error(`${taken.slice(0, 5).join(', ')} in ${repo.github_name} ${taken.length === 1 ? 'is' : 'are'} there already, and Dispatch has no record of writing ${taken.length === 1 ? 'it' : 'them'}. ${elsewhere(taken.some(isPage))}`);
+
+      const edited: DocsEdit[] = [];
+      for (const path of known) {
+        const e = await this.editedByHand(wt, base, `${folder}/${path}`, o.wrote?.[path] ?? [], data.find((f) => f.path === `${folder}/${path}`)?.bytes);
+        if (e) edited.push({ path, ...e });
+      }
+      if (edited.length) return { sha: null, head: await head(), edited };
 
       const before = await head();
       const gone = paths.filter((p) => !given.has(p.slice(folder.length + 1)));
@@ -859,7 +870,9 @@ export class Workspaces {
         for (const path of paths) if ((await literal(['checkout', '-q', before], path)).code !== 0) await away(path);
         throw e;
       }
-      const answer: DocsAnswer = { sha, head: await head(), ...((await run('git', ['check-ignore', '--no-index', '--', ...data.map((f) => f.path)], wt)).code === 0 ? { ignored: true } : {}) };
+      const entries = data.length ? (await literal(['ls-tree', '-z', 'HEAD'], ...data.map((f) => f.path))).out.split('\0').filter(Boolean) : [];
+      const blobs = Object.fromEntries(entries.map((e) => { const [info, path] = e.split('\t'); return [path.slice(folder.length + 1), info.split(' ')[2]]; }));
+      const answer: DocsAnswer = { sha, head: await head(), blobs, ...((await run('git', ['check-ignore', '--no-index', '--', ...data.map((f) => f.path)], wt)).code === 0 ? { ignored: true } : {}) };
       if (attached) return answer; // the branch already lives in the owner's repo
       const merged = await run('git', ['merge-base', '--is-ancestor', 'HEAD', `refs/remotes/origin/${repo.default_branch}`], wt);
       const there = await run('git', ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], wt);
@@ -869,6 +882,28 @@ export class Workspaces {
       }
       return answer;
     }, o.cred);
+  }
+
+  /**
+   * What somebody changed in a document since Dispatch wrote it (DISP-328), or null. `wrote`: the blobs that may
+   * go; none: written before they were kept. `bytes`: what is written there now.
+   */
+  private async editedByHand(wt: string, base: string, path: string, wrote: string[], bytes?: Buffer): Promise<Omit<DocsEdit, 'path'> | null> {
+    const at = join(wt, path);
+    if (!wrote.length || !lstatSync(at, { throwIfNoEntry: false })?.isFile() || (bytes && readFileSync(at).equals(bytes))) return null;
+    const blob = (await git(['hash-object', '-w', '--', path], wt)).trim(); // the file as it is here, committed or not
+    if (wrote.includes(blob)) return null;
+    // an own commit whose answer never reached the server
+    const committed = await run('git', ['rev-parse', '--verify', '--quiet', `HEAD:${path}`], wt);
+    if (committed.code === 0 && committed.out.trim() === blob && await this.cutOff(wt, base, path, false)) return null;
+    let old: string | null = null;
+    for (const b of wrote) if ((await run('git', ['cat-file', '-e', b], wt)).code === 0) old = b;
+    // not here any more: all of the file is shown
+    old ??= (await git(['hash-object', '-w', '--', '/dev/null'], wt)).trim();
+    const all = await git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', old, blob], wt);
+    const from = all.search(/^@@ /m);
+    const diff = from < 0 ? 'This file is no text: open it in the repo to see it.' : all.slice(from); // without the names of the blobs
+    return { blob, diff: diff.length > MAX_EDIT_CHARS ? `${diff.slice(0, MAX_EDIT_CHARS)}\n… (the rest is not shown)` : diff };
   }
 
   /** A document that a `commitDocs` left here, on the branch only, without the server hearing of it. `alone`: no agent worked here since. */

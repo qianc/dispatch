@@ -3,7 +3,7 @@ import type { ClaudeAccountInfo, LoginHelp } from './accounts.ts';
 import type { CheckProgress } from './checkProgress.ts';
 import type { GeneratorItem } from './generatorItems.ts';
 import type { OrchPhase, ReleaseInfo, WorkerFacts } from './types.ts';
-import type { InputAnswer, Item, PendingInputPayload, Repo, SessionEventBody, SessionOptions, SessionKind, SessionStatus, Source } from './types.ts';
+import type { DocsEdit, InputAnswer, Item, PendingInputPayload, Repo, SessionEventBody, SessionOptions, SessionKind, SessionStatus, Source } from './types.ts';
 
 export interface StartSpec {
   session_id: number;
@@ -122,9 +122,11 @@ export type WorkerCommand =
    * (DISP-317; capability `docs`). `replaces`: the paths in `folder` that Dispatch is known to have
    * written; those that are not in `files` go. What else is in the folder is somebody's: it stays, and is
    * not written over. `fixed`: the documents stay in this folder, so a refusal
-   * offers no other one. `message` starts with DOCS_COMMIT. `signed`: the repo's default branch requires signed commits. Answers a DocsAnswer
+   * offers no other one. `wrote`: per path in `folder`, the git blobs that Dispatch may write over (what it wrote there, and
+   * what the owner gave up, DISP-328): when a file of `replaces` holds something else, nothing is written and the answer
+   * has `edited`. No entry: written before this was kept. `message` starts with DOCS_COMMIT. `signed`: the repo's default branch requires signed commits. Answers a DocsAnswer
    */
-  | { c: 'commit_docs'; spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; replaces?: string[]; fixed?: boolean; message: string; github?: GithubCred | null; signed?: boolean }
+  | { c: 'commit_docs'; spec: DocsSpec; repo: Repo; folder: string; files: DocFile[]; replaces?: string[]; wrote?: Record<string, string[]>; fixed?: boolean; message: string; github?: GithubCred | null; signed?: boolean }
   /** `items`: the export for the repo's generate command (DISP-56), when it has one */
   /** sha: the branch commit the caller looked at; the worker refuses (moved) when the branch is elsewhere (DISP-232) */
   /** `squash`: one squashed commit instead of a merge commit; `signed`: the default branch requires signed commits (DISP-282) */
@@ -165,7 +167,16 @@ export interface DocFile { path: string; data: string }
 /** How the message of each commit with a plan's documents starts: the worker knows its own commits by it. */
 export const DOCS_COMMIT = 'Plan: ';
 /** `sha` null: the branch has these files already. `head`: the branch's commit, with the files. `ignored`: the repo ignores them; they are committed anyway. */
-export interface DocsAnswer { sha: string | null; head: string; ignored?: true }
+export interface DocsAnswer {
+  sha: string | null;
+  head: string;
+  ignored?: true;
+  /** the git blob of each file that was written, by its path in the folder */
+  blobs?: Record<string, string>;
+  /** these were changed by hand since Dispatch wrote them, so nothing was written (DISP-328) */
+  edited?: DocsEdit[];
+}
+
 
 /**
  * The head commit of a merged PR of the session (DISP-318): its branch is merged up to there, and

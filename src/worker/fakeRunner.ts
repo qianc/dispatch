@@ -342,7 +342,7 @@ export class FakeRunner implements AgentRunner {
       this.say(`(fake) ${String(await this.deps.rpc('propose_phase_removal', { phase: phase(drop[1]), reason: 'Nobody uses it' }))}`);
       return this.finishTurn();
     }
-    if (/pressed "Finish plan"/.test(text)) {
+    if (/pressed "Finish plan"|changed documents of this plan by hand/.test(text)) {
       // a document for the first repo of each project, and two items for the next phase
       const repos = this.spec.plan!.projects.flatMap((p) => p.repos.slice(0, 1).map((r) => r.dir));
       const [first, last] = [this.spec.plan!.projects[0].key, this.spec.plan!.projects.at(-1)!.key];

@@ -52,7 +52,7 @@ const pageList = (part: DocPart) => (part.pages.length ? `## Pages\n\n${part.pag
  * What stands above every document that Dispatch writes. It is not in the text that tells whether a document
  * is behind the plan: those that were written before it was there would all be behind for this alone.
  */
-export const withWarning = (text: string) => `> Dispatch writes this whole file again each time the plan's documents are updated. A change made here is lost: change the plan in Dispatch instead.\n\n${text}`;
+export const withWarning = (text: string) => `> Dispatch writes this whole file again each time the plan's documents are updated. Change the plan in Dispatch, not this file: a change made here stops the next update until the plan's owner decides about it.\n\n${text}`;
 
 /** The repo's own document of the plan: the body, the pages, the other parts, and the phases as Dispatch has them. */
 export function mainDocument(plan: Plan, parts: DocPart[]): string {

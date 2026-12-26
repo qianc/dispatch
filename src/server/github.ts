@@ -1454,7 +1454,7 @@ export class GitHub {
   }
 
   /** Write documents on the branch of this batch, as its starter (the worker's `commit_docs`). */
-  async commitDocs(s: Session, repo: Repo, docs: { folder: string; files: DocFile[]; replaces: string[]; fixed: boolean; message: string }): Promise<DocsAnswer> {
+  async commitDocs(s: Session, repo: Repo, docs: { folder: string; files: DocFile[]; replaces: string[]; wrote?: Record<string, string[]>; fixed: boolean; message: string }): Promise<DocsAnswer> {
     const acting = repo.local_path || repo.kind === 'hosted' ? null : this.as(s, repo, 'write');
     const signed = !!acting && await this.requiresSignatures(repo, s).ask;
     return this.hub.cmd<DocsAnswer>(s.worker_id, { c: 'commit_docs', spec: { session_id: s.id, branch: s.branch!, project_key: s.project_key! }, repo, ...docs, github: acting?.cred ?? this.credOf(s), ...(signed ? { signed } : {}) });

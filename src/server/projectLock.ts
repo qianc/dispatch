@@ -148,6 +148,7 @@ export const PROJECT_WRITES: Record<string, ((store: Store, params: Params) => n
   'POST /api/plan-records/:id/documents': null,
   // checks every project it writes to, before the first step
   'POST /api/plan-finishes/:id/create': null,
+  'POST /api/plan-finishes/:id/take': null,
   'DELETE /api/plan-finishes/:id': null,
   'POST /api/chat-images': null,
   'POST /api/cleanup': null,

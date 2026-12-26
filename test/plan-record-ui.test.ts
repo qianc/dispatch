@@ -116,7 +116,7 @@ it('reads a plan again when it changed, and when one of its items or reviews did
 describe('Finish on the page of a plan', () => {
   const doc = (repo_id: number, repo: string, main = false) => ({ repo_id, repo, main, folder: 'docs/plans/x', body_md: `Body of ${repo}`, pages: [] });
   const item = (project_key: string, title: string) => ({ project_key, item: { type: 'backlog' as const, title, body_md: '', importance: 2, effort: null, labels: [], modules: [] } });
-  const step = (ref: string, state: PlanFinishStep['state'] = 'waiting', error: string | null = null): PlanFinishStep => ({ ref, kind: ref.startsWith('doc') ? 'documents' : 'item', label: ref, state, error, url: null });
+  const step = (ref: string, state: PlanFinishStep['state'] = 'waiting', error: string | null = null): PlanFinishStep => ({ ref, kind: ref.startsWith('doc') ? 'documents' : 'item', label: ref, state, error, url: null, edits: null });
   const finish = (steps: PlanFinishStep[], extra: Partial<PlanFinish> = {}): PlanFinish => ({
     id: 9, plan_version: 4, phase_id: 31, running: false, again: false, documents: [doc(1, 'acme/app', true), doc(2, 'acme/api'), doc(3, 'acme/web')], items: [item('AA', 'One'), item('AA', 'Two'), item('BB', 'Three')], steps, ...extra,
   });
@@ -172,6 +172,9 @@ describe('Finish on the page of a plan', () => {
     expect(await at({ state: 'closed', version: 5, documents_behind: ['acme/app'] }, own)).toMatch(/Writing the documents stopped halfway.*The plan changed.*Update the documents.*Put it away/);
     // the plan is again as the documents say it: nothing to update, and still a way out
     expect(await at({ state: 'closed', version: 5 }, own)).toMatch(/The plan changed.*Put it away/);
+    // stopped on a change by hand (DISP-328): the way on is a choice, in the sheet
+    const edited = { ...step('doc:1', 'failed', 'README.md in app was changed by hand'), edits: [{ path: 'README.md', blob: 'b1', diff: '@@ -1 +1,2 @@\n one\n+mine' }] };
+    expect(await at({ state: 'closed' }, { ...own, steps: [edited] })).toMatch(/changed by hand.*See why, and go on/);
     // cut off before its first step was through
     expect(await at({ state: 'closed' }, { ...own, steps: [step('doc:1')] })).toContain('Writing the documents stopped halfway');
   });

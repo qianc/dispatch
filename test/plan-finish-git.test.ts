@@ -125,7 +125,7 @@ describe('what Dispatch wrote', () => {
     expect(part).toBeUndefined();
     for (const name of ['aa', 'bb']) {
       const file = Object.entries(real.branch(name)).find(([path]) => path.endsWith('README.md'))![1];
-      expect(file, name).toMatch(/^> Dispatch writes this whole file again each time the plan's documents are updated\. A change made here is lost: change the plan in Dispatch instead\.\n\n# Shared sign-in/);
+      expect(file, name).toMatch(/^> Dispatch writes this whole file again each time the plan's documents are updated\. Change the plan in Dispatch, not this file: a change made here stops the next update until the plan's owner decides about it\.\n\n# Shared sign-in/);
     }
     // what tells whether a document is behind has no such line: it is the one that an older Dispatch kept
     const plan = p.plan();
@@ -153,6 +153,93 @@ describe('what Dispatch wrote', () => {
     expect(failed()).toBeUndefined();
     expect(p.prs.filter((x) => x.repo === 'aa')).toHaveLength(2);
     expect(real.git('aa', 'log', '--all', '--format=%s', '--', 'docs/README.md').split('\n')).toHaveLength(3);
+  });
+
+  describe('and somebody changed by hand (DISP-328)', () => {
+    const README = 'docs/README.md';
+    const onMain = (path = README) => real.git('aa', 'show', `main:${path}`);
+    const edits = () => p.plan().proposal?.steps.find((x) => x.edits)?.edits;
+    const merge = async (name = 'aa') => {
+      const [ref] = real.git(name, 'for-each-ref', '--format=%(refname)', '--sort=-version:refname', 'refs/heads/dispatch').split('\n');
+      real.git(name, 'update-ref', 'refs/heads/main', ref);
+      await p.onGitHub('merge', name);
+    };
+    /** phase 1 ran and is done, its documents are merged, and somebody added a line to the main one on GitHub */
+    const between = async () => {
+      await setup();
+      await propose('docs', [{ name: 'Sign in' }]);
+      await p.create();
+      await merge();
+      await merge('bb');
+      const first = p.plan().phases[0];
+      const o = s.ctx.phases.start(first.id, orchestrationInput.parse({ title: 'One', goal: 'Do it', project_keys: ['AA'] }), s.ctx.store.session(p.id)!.started_by!);
+      s.ctx.store.updateOrchestration(o.session_id, { phase: 'run', plan_approved: true });
+      await s.ctx.sessions.rpc(o.session_id, 'finish', { result: 'x', handover: { built: 'The service' }, look_ahead: [{ phase: p.plan().phases[1].id, keep: true, why: 'Still right' }] });
+      s.ctx.phases.end(first.id, { how: 'done' });
+      byHand({ [README]: `${onMain()}\nMy own line\n` });
+    };
+    const again = async (start = false) => {
+      await s.ctx.finishes.again(p.plan().id, { version: p.plan().version, ...(start ? { start: orchestrationInput.parse({ title: 'Two', goal: 'Do two', project_keys: ['AA'], phase_id: p.plan().phases[1].id }) } : {}) });
+      await s.ctx.finishes.settled(p.plan().id);
+    };
+    const stopped = () => {
+      expect(failed()).toBe('docs/README.md in aa was changed by hand since Dispatch wrote it. Nothing was written. Choose what happens with that change.');
+      expect(edits()).toMatchObject([{ path: 'README.md', diff: expect.stringContaining('+My own line') }]);
+      expect(onMain()).toContain('My own line');
+      expect(p.prs.filter((x) => x.repo === 'aa')).toHaveLength(1);
+    };
+
+    it('stops "Update the documents and start": the phase waits, and its owner is told why', async () => {
+      await between();
+      await again(true);
+      stopped();
+      expect(p.plan().phases[1]).toMatchObject({ status: 'ready', start_note: expect.stringContaining('changed by hand') });
+      expect(s.ctx.orchestrator.list()).toHaveLength(1);
+      // Continue without a choice, or the update once more, stops as well
+      await p.create({ start: true });
+      stopped();
+      await again();
+      stopped();
+    });
+
+    it('"Write over it" goes on, with that version only', async () => {
+      await between();
+      await again();
+      const ref = p.plan().proposal!.steps.find((x) => x.edits)!.ref;
+      // changed once more after the owner looked at it
+      byHand({ [README]: `${onMain()}\nAnd one more\n` });
+      await p.create({ over: [ref] });
+      expect(edits()).toMatchObject([{ diff: expect.stringContaining('+And one more') }]);
+      await p.create({ over: [ref] });
+      expect(failed()).toBeUndefined();
+      expect(real.branch('aa')[README]).toMatch(/What was built:\*\* The service/);
+      expect(real.branch('aa')[README]).not.toContain('My own line');
+    });
+
+    it('"Take it into the plan" gives Claude the change, and its own proposal goes on; an update by Dispatch does not', async () => {
+      await between();
+      await again();
+      const { id, steps } = p.plan().proposal!;
+      const { ref } = steps.find((x) => x.edits)!;
+      const at = p.plan();
+      expect((await s.call('POST', `/plan-finishes/${id}/take`, { version: at.version - 1, ref })).status).toBe(409);
+      expect((await s.call('POST', `/plan-finishes/${id}/take`, { version: at.version, ref: 'doc:999' })).status).toBe(409);
+      expect((await s.call('POST', `/plan-finishes/${id}/take`, { version: at.version, ref })).status).toBe(200);
+      expect(p.plan().proposal).toBeNull();
+      expect(JSON.stringify(s.ctx.store.events(p.id))).toMatch(/changed documents of this plan by hand in me\/aa[^]*docs\/README\.md[^]*\+My own line/);
+      await again();
+      stopped();
+      await p.propose({ items: [], documents: p.proposal().documents.map((d) => (d.repo === 'aa' ? { ...d, body: 'The main plan.\n\nMy own line', pages: [{ name: 'Sign in' }] } : d)) });
+      await p.create();
+      expect(failed()).toBeUndefined();
+      expect(real.branch('aa')[README]).toContain('My own line');
+      // that was for once: the next change by hand stops again
+      await merge();
+      byHand({ [README]: `${onMain()}\nAnother line\n` });
+      await propose(undefined, [{ name: 'Sign in' }], 'Three.');
+      await p.create();
+      expect(edits()).toMatchObject([{ diff: expect.stringContaining('+Another line') }]);
+    });
   });
 
   it('says after a phase what that one left, in the default branch, beside a file of the owner', async () => {

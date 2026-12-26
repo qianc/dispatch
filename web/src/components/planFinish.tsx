@@ -2,12 +2,13 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import type { Plan, PlanFinish, PlanFinishStep } from '../../../src/shared/types.ts';
+import type { DocsEdit, Plan, PlanFinish, PlanFinishStep } from '../../../src/shared/types.ts';
 import { mainDocument } from '../../../src/shared/planDocs.ts';
 import { api, type ProjectSummary } from '../api.ts';
 import { usePlanAction } from '../planData.ts';
 import { finishState } from '../../../src/shared/planState.ts';
 import { finishCounts, finishLines, finishText, itemFacts, replaces, startLimit } from '../planRecord.ts';
+import { Patch } from './Patch.tsx';
 import { Button, Card, Chip, ErrorText, ImportanceIcon, Md, Section, Sheet, cx } from './ui.tsx';
 
 const linkCls = 'text-accent inline-flex items-center min-h-8 max-lg:min-h-11';
@@ -39,6 +40,7 @@ export function FinishCard({ plan, className }: { plan: Plan; className?: string
     && <Button variant={own ? 'primary' : undefined} className="max-lg:h-11" disabled={ask.isPending} onClick={() => ask.mutate({ path: `/plan-records/${plan.id}/documents` })}>Update the documents</Button>;
   const beside = update && replaces(plan) && <p className="w-full text-[13px] text-muted">{replaces(plan)}</p>;
   const away = plan.can_edit && f && <Button variant="ghost" className="max-lg:h-11" disabled={ask.isPending} onClick={() => ask.mutate({ path: `/plan-finishes/${f.id}`, method: 'del' })}>Put it away</Button>;
+  const take = usePlanAction(plan, (p) => { setOpen(false); setAsked(p.version); });
   const n = f && finishCounts(f);
   const failed = f?.steps.find((x) => x.state === 'failed');
   return (
@@ -51,7 +53,7 @@ export function FinishCard({ plan, className }: { plan: Plan; className?: string
             <p>{n!.made} of {n!.all} made{state === 'stopped_old' && '. The plan changed since then, so it cannot go on as it was. '}{state === 'stopped_old' && (own ? 'What is written stays; update them again to get the plan as it is now' : can ? 'What is made stays; Claude proposes the rest again' : 'What is made stays')}.</p>
           </>, state === 'stopped_old' ? (button || update || away) && <div className="flex flex-wrap items-center gap-2">{!own && button}{update}{away}{beside}</div> : see('See why, and go on', true))}
       <ErrorText error={ask.error} />
-      {open && <FinishSheet plan={plan} onClose={() => setOpen(false)} onAsk={() => { setOpen(false); ask.mutate({ path: `/plan-records/${plan.id}/finish` }); }} />}
+      {open && <FinishSheet plan={plan} onClose={() => setOpen(false)} onAsk={() => { setOpen(false); ask.mutate({ path: `/plan-records/${plan.id}/finish` }); }} take={take} />}
     </>
   );
 }
@@ -61,6 +63,16 @@ function StepState({ step, now }: { step: PlanFinishStep; now: boolean }) {
   if (step.state === 'failed') return <Chip tone="bad">Not made</Chip>;
   if (step.state === 'left_out') return <Chip>Left out</Chip>;
   return now ? <Chip tone="run"><span className="size-1.5 rounded-full bg-run animate-pulse" />Making it</Chip> : <Chip>Waiting</Chip>;
+}
+
+/** What somebody changed by hand in a document since Dispatch wrote it (DISP-328). */
+function HandEdit({ edit }: { edit: DocsEdit }) {
+  return (
+    <figure role="group" aria-label={`Changed by hand: ${edit.path}`} className="mt-1">
+      <figcaption className="mb-1 text-[13px] text-muted break-words">Changed by hand in {edit.path}:</figcaption>
+      <div className="max-h-64 overflow-y-auto rounded-lg border border-line"><Patch patch={edit.diff} /></div>
+    </figure>
+  );
 }
 
 /** One document or item: a tick to leave it out, and the whole of it when you open it. */
@@ -86,6 +98,7 @@ function Row({ step, title, small, icon, picked, onPick, state, children }: { st
           <div className={cx('pr-3 pb-3 text-[14px]', !onPick && 'pl-3')}>{children}</div>
         </details>
       </div>
+      {step.edits && <div className={cx('px-3 pb-2', onPick && 'pl-11')}>{step.edits.map((e) => <HandEdit key={e.path} edit={e} />)}</div>}
       {(step.error || step.url) && (
         <div className={cx('px-3 pb-2 text-[13px]', onPick && 'pl-11')}>
           {step.error && <p className="text-bad whitespace-pre-wrap break-words max-h-48 overflow-y-auto">{step.error}</p>}
@@ -96,7 +109,7 @@ function Row({ step, title, small, icon, picked, onPick, state, children }: { st
   );
 }
 
-function FinishSheet({ plan, onClose, onAsk }: { plan: Plan; onClose: () => void; onAsk: () => void }) {
+function FinishSheet({ plan, onClose, onAsk, take }: { plan: Plan; onClose: () => void; onAsk: () => void; take: ReturnType<typeof usePlanAction> }) {
   const f = plan.proposal;
   /** what you left out, of which proposal; else what was left out before */
   const [mine, setMine] = useState<{ id: number; out: string[] } | null>(null);
@@ -135,14 +148,16 @@ function FinishSheet({ plan, onClose, onAsk }: { plan: Plan; onClose: () => void
   const next = f.steps.find((x) => x.state === 'waiting');
   const phase = plan.phases.find((p) => p.id === f.phase_id);
   const startStep = f.steps.find((x) => x.kind === 'start');
-  const create = (start: boolean) => act.mutate({ path: `/plan-finishes/${f.id}/create`, body: { leave_out: out, start } });
+  const create = (start: boolean, over: string[] = []) => act.mutate({ path: `/plan-finishes/${f.id}/create`, body: { leave_out: out, start, over } });
+  // it stopped on a change by hand (DISP-328): going on needs the owner's choice
+  const edited = f.steps.find((x) => x.edits && !out.includes(x.ref));
   const left = f.steps.filter((x) => x.kind !== 'start' && x.state !== 'made' && !out.includes(x.ref)).length;
   const n = finishCounts(f);
   // what the start of a phase does with the documents: said where it is pressed
   const merges = (plan.documents.some((d) => d.prs.some((x) => x.state === 'open')) || f.steps.some((x) => x.kind === 'documents' && !out.includes(x.ref)))
     && <p className="-mt-0.5 text-center text-[13px] text-muted">Dispatch merges the documents when their checks pass, and then starts the phase.</p>;
   const costs = <p className="-mt-0.5 text-center text-[13px] text-muted">{startLimit(plan)}</p>;
-  const busy = act.isPending || drop.isPending;
+  const busy = act.isPending || drop.isPending || take.isPending;
 
   const row = (x: PlanFinishStep) => {
     const base = {
@@ -176,7 +191,7 @@ function FinishSheet({ plan, onClose, onAsk }: { plan: Plan; onClose: () => void
   return (
     <Sheet open onClose={onClose} title={name}>
       {f.running && <p role="status" className="mb-3 text-[14px] text-run">Making it: {n.made} of {n.all} done. You can close this; it goes on.</p>}
-      {stopped && <p role="status" className="mb-3 text-[14px] text-bad">It stopped: {n.made} of {n.all} made. Continue makes the rest, and nothing twice.</p>}
+      {stopped && <p role="status" className="mb-3 text-[14px] text-bad">It stopped: {n.made} of {n.all} made. {edited ? 'Somebody changed a document by hand. Say what happens with that change.' : 'Continue makes the rest, and nothing twice.'}</p>}
       {old && <p role="status" className="mb-3 text-[14px] text-wait">{f.again ? 'The plan changed after this was begun. Update the documents again to get the plan as it is now.' : 'The plan changed after Claude proposed this. Ask again to get what fits the plan as it is now.'}{state === 'stopped_old' && ' What is made stays.'}</p>}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-1 text-[14px]">
         {finishLines(plan, f).map(([label, text, small]) => (
@@ -197,8 +212,17 @@ function FinishSheet({ plan, onClose, onAsk }: { plan: Plan; onClose: () => void
       )}
       {plan.can_edit && !f.running && (
         <div className="mt-4 flex flex-col gap-2">
-          <ErrorText error={act.error ?? drop.error} />
+          <ErrorText error={act.error ?? drop.error ?? take.error} />
           {old ? !f.again && plan.state !== 'closed' && <Button variant="primary" className="max-lg:h-11" onClick={onAsk}>Ask Claude again</Button>
+            : stopped && edited ? (
+              <>
+                <Button variant="primary" className="max-lg:h-11" disabled={busy} onClick={() => take.mutate({ path: `/plan-finishes/${f.id}/take`, body: { ref: edited.ref } })}>Take it into the plan</Button>
+                <p className="-mt-0.5 text-center text-[13px] text-muted">Claude gets this change in the planning chat and proposes the documents with it.{startStep && ' The phase does not start yet.'}</p>
+                <Button className="max-lg:h-11" disabled={busy} onClick={() => create(!!startStep, [edited.ref])}>Write over it</Button>
+                <p className="-mt-0.5 text-center text-[13px] text-muted">The change is then only in the repo's history.{startStep && ' Dispatch goes on with the rest, and starts the phase after that.'}</p>
+                {startStep && costs}
+              </>
+            )
             : stopped ? <><Button variant="primary" className="max-lg:h-11" disabled={busy} onClick={() => create(!!startStep)}>Continue</Button>{startStep && <>{merges}{costs}</>}</>
             : (
               <>

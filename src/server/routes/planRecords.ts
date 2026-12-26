@@ -85,6 +85,8 @@ export function planRecordRoutes(app: FastifyInstance, { records, plans, finishe
     return view(req, await finishes.again(id, seen.extend({ start: orchestrationInput.optional() }).parse(req.body)));
   });
   app.post('/api/plan-finishes/:id/create', async (req) => view(req, await finishes.create(intParam(params(req).id), finishCreateInput.parse(req.body))));
+  // a document that was changed by hand: Claude takes that into the plan ("over" in create: it goes)
+  app.post('/api/plan-finishes/:id/take', async (req) => view(req, finishes.take(intParam(params(req).id), seen.extend({ ref: z.string() }).parse(req.body))));
   app.delete('/api/plan-finishes/:id', async (req) => view(req, finishes.drop(intParam(params(req).id))));
 
   // the owner's yes or no to the agent's wish to drop a phase
