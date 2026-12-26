@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // the module keeps the tab memory in module state: load a fresh copy for each test
 let nav: typeof import('../web/src/nav.ts');
 beforeEach(async () => {
+  // Node 25+ has a real sessionStorage, which outlives the module and would carry state over (DISP-323)
+  globalThis.sessionStorage?.clear();
   vi.resetModules();
   nav = await import('../web/src/nav.ts');
 });
