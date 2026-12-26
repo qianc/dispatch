@@ -1,6 +1,6 @@
 // DISP-15: the repo's check command runs before a work session's turn is reported done.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -337,6 +337,45 @@ describe('Workspaces turn state', () => {
     expect((await ws.sessionCheck(r, 1)).code).toBe(0);
     writeFileSync(join(cwd, 'a.txt'), 'two\n');
     expect((await ws.sessionCheck(r, 1)).code).not.toBe(0);
+  });
+
+  // git's racy case, every time (DISP-321): a.txt, its index entry and the index file are all from
+  // the same second, in the past. git then trusts the entry only when the index looks newer than
+  // a.txt, so a rewrite of the same size is seen only by hashing it again. ctime cannot be set back
+  // from here: git is told not to trust it, as if the rewrite came in the same second.
+  const racy = (cwd: string) => {
+    const past = Math.floor(Date.now() / 1000) - 60;
+    const index = git(cwd, 'rev-parse', '--path-format=absolute', '--git-path', 'index');
+    git(cwd, 'config', 'core.trustctime', 'false');
+    utimesSync(join(cwd, 'a.txt'), past, past);
+    git(cwd, 'update-index', '--refresh'); // the entry takes the mtime of a.txt
+    utimesSync(index, past, past);
+    return index;
+  };
+
+  it('sees a file rewritten with the same size in the second of its index entry (DISP-321)', async () => {
+    const cwd = await ws.prepare(spec);
+    expect((await ws.sessionCheck(r, 1)).code).toBe(0);
+    const index = racy(cwd);
+    const before = await ws.sessionTree(r, 1);
+    writeFileSync(join(cwd, 'a.txt'), 'two\n');
+    const { mtime } = statSync(index);
+    utimesSync(join(cwd, 'a.txt'), mtime, mtime);
+    expect(await ws.sessionTree(r, 1)).not.toBe(before);
+    const check = await ws.sessionCheck(r, 1);
+    expect(check.reused).toBeUndefined();
+    expect(check.code).not.toBe(0);
+  });
+
+  it('does not remember a pass when the check rewrites a file with the same size (DISP-321)', async () => {
+    const cwd = await ws.prepare(spec);
+    const index = racy(cwd);
+    // passes on a.txt as it was, then rewrites it with the same size and the index's mtime
+    const rewrites = { ...r, check_command: `test "$(cat a.txt)" = one && printf 'two\\n' > a.txt && touch -r '${index}' a.txt` };
+    const first = await ws.sessionCheck(rewrites, 1);
+    expect(first.code).toBe(0);
+    expect(first.reused).toBeUndefined();
+    expect((await ws.sessionCheck(rewrites, 1)).reused).toBeUndefined();
   });
 
   it('does not run a check again on files it, or the agent, already passed on (DISP-260)', async () => {
