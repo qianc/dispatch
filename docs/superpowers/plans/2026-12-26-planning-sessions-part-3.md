@@ -40,7 +40,7 @@ Write the first five into the design in the task that builds them.
 ## Review Focus
 
 1. **A phase that runs while this is deployed, or a worker that is not updated yet:** its agent has no way to give a handover. `finish` works as before, and the owner can mark the phase done. Task 2.
-2. **The plan moves while the orchestrator finishes:** the owner adds, drops or edits a phase during its last turn. A new phase is named in the refusal, with its text; a change to an edited phase shows both texts, and accepting it takes only what was on the screen. Tasks 1, 2.
+2. **The plan moves while the orchestrator finishes:** the owner adds, drops or edits a phase during its last turn. A new or an edited phase is named in the refusal, with its text (after the review: `finish` counts only for what the orchestrator was given); a change to a phase that is edited after `finish` shows both texts, and accepting it takes only what was on the screen. Tasks 1, 2.
 3. **The owner completes an orchestration whose goal was not met, and forgets the plan:** the phase stays in Needs you with its three choices. Task 3.
 4. **The owner writes to phase 1's orchestrator after phase 2 started:** it goes on as an ordinary orchestration; phase 1 stays done, phase 2 keeps running, the handover stays. Task 3.
 5. **Updating the documents fails halfway, or its review is closed, on "Update the documents and start":** the phase does not start, the plan says why, Continue makes nothing twice, and the options the owner picked in the form are used when it starts later. Task 5.
@@ -161,8 +161,8 @@ A second `handOver` of the same phase replaces the handover and its looks; open 
 
 **Behaviour:**
 - A `done` phase in the main document has `**What was built:**`, `**What differs from the plan:**`, `**What the next phase must know:**` and `**Left undone:**`, each only when it says something.
-- `again` makes a proposal from the documents of the last Finish that was made, with a step for each repo in `behind`, no items, and carries it out with `create`. No agent takes part. Refused when nothing is behind, when Dispatch is making something, or when a proposal of Claude waits: `Claude's proposal is not answered yet: create it, or put it away.` It works on a closed plan.
-- With `start`: as "Create and start". What the owner chose in the form is kept in `plan_phases.start_input` until the phase starts or they say Later, and is used at the start. The goal is made again at that moment unless the owner changed it in the form; then it is theirs.
+- `again` makes a proposal from the documents of the last Finish that was made, with a step for each repo in `behind`, no items, and carries it out with `create`. No agent takes part. Refused when nothing is behind, when Dispatch is making something, or when a proposal of Claude that fits an open plan as it is waits: `Claude's proposal is not answered yet: create it, or put it away.` An older one, and any on a closed plan, gives way. It works on a closed plan.
+- With `start`: as "Create and start". What the owner chose in the form is kept in `plan_phases.start_input` until the phase starts, and is used at the start; Later cancels the start and keeps the options. The goal is made again at that moment unless the owner changed it in the form; then it is theirs.
 - `behind` counts as before; a closed plan has it too, so its page can offer the last update.
 
 - [ ] **Step 1: Failing tests:** Review Focus 5, with a failure at every step in turn; the options of the form (model, cost limit, max batches) are those of the orchestration that starts after the merge, also after a restart; the owner's changed goal is kept, an unchanged one has the new addresses; the documents of a phase with and without a handover; a repo removed since; a closed plan; with real git: phase 1's handover is in the merged README, and an owner's file in the folder stays.

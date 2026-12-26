@@ -39,7 +39,7 @@ test.describe('at the desk', () => {
     // the owner writes in the same place first: the card says so before a yes takes it away
     const { version, phases } = await (await page.request.get(`/api/plan-records/${plan.id}`)).json() as { version: number; phases: { id: number }[] };
     expect((await page.request.patch(`/api/plan-records/${plan.id}/phases/${phases[2].id}`, { data: { version, done_when: 'My own words.' } })).ok()).toBe(true);
-    await expect(card.getByText('You changed this after Claude proposed it.')).toBeVisible();
+    await expect(card.getByText('This changed after Claude proposed it.')).toBeVisible();
     await shot(page, 'phase-change-moved');
     await card.getByRole('button', { name: 'Change phase 3' }).click();
     await expect(card).toHaveCount(0);
@@ -194,6 +194,17 @@ test('a closed plan: its documents say how it ended, also when writing them stop
   const card = page.getByRole('group', { name: 'Update the documents' });
   await expect(card).toContainText('Writing the documents stopped halfway', { timeout: 20_000 });
   await shot(page, 'documents-stopped');
+
+  // the plan moves on: it cannot go on as it was, and there are two ways out
+  const { version } = await (await page.request.get(`/api/plan-records/${plan.id}`)).json() as { version: number };
+  expect((await page.request.patch(`/api/plan-records/${plan.id}`, { data: { version, summary_md: 'Another team took it over.' } })).ok()).toBe(true);
+  await expect(card.getByRole('button', { name: 'Update the documents' })).toBeVisible();
+  await shot(page, 'documents-stopped-old');
+  expect(await tooSmall(page)).toEqual([]);
+  await card.getByRole('button', { name: 'Put it away' }).click();
+  await expect(card).toHaveCount(0);
+  await page.getByRole('button', { name: 'Update the documents' }).click();
+  await expect(card).toContainText('Writing the documents stopped halfway', { timeout: 20_000 });
   renameSync(`${dir}-away`, dir);
   await card.getByRole('button', { name: 'See why, and go on' }).click();
   const sheet = page.getByRole('dialog', { name: 'Update the documents' });
@@ -206,5 +217,5 @@ test('a closed plan: its documents say how it ended, also when writing them stop
   await expect(page.getByRole('link', { name: /local\/ahf.*to review/ })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Update the documents' })).toHaveCount(0);
   const file = git(dir, 'ls-tree', '-r', '--name-only', 'main').split('\n').find((f) => f.startsWith('docs/plans/'));
-  expect(git(dir, 'show', `main:${file}`)).toContain('Another team did it');
+  expect(git(dir, 'show', `main:${file}`)).toMatch(/^> Dispatch writes this whole file again[^]*Another team took it over\.[^]*Another team did it/);
 });

@@ -206,7 +206,8 @@ presses a button.
   otherwise it waits for the owner's merge and then starts by itself. Between phases the start
   offers **Update the documents and start** first, and **Start without** second: documents that are
   behind are a notice, they block nothing. What the owner picked in the form is kept until the phase
-  starts, or they put it off.
+  starts, also when they put it off. A goal they typed holds only for the phase text it was typed for,
+  and "Create and start", which does not show it, never uses it; Dispatch says when it drops one.
 - If something fails halfway (a push, one item), the summary says what was made and what was not,
   and Create continues from there. It never makes an item or a pull request twice.
 
@@ -228,7 +229,7 @@ documents, and a link to the planning chat. The owner can edit phases and notes 
 group in the desktop menu and a section at the top of Projects on the phone (my call).
 
 A phase that becomes ready shows in Needs you, with one push. **Later** takes it out; it then shows
-only under Plans, with no further push.
+only under Plans, with no further push. It also cancels a start that waits for documents.
 
 ## Part 3: working phase by phase
 
@@ -242,8 +243,9 @@ only under Plans, with no further push.
 - It works on its own phase only. What belongs to a later phase becomes a note there.
 - **The look ahead.** Before `finish` it must go through every remaining phase and its notes, and say
   for each: keep, or change, with the new text and why. The server refuses `finish` while one is
-  missing. The owner accepts or declines each change on the plan page. A change that waits holds
-  back only its own phase: that one starts once it is answered.
+  missing, and once when a phase differs from what this orchestrator was given of it, with the new text. The owner accepts or declines each change on the plan page. A change that waits holds
+  back only its own phase: that one starts once it is answered. Merging another phase into it ends the
+  change unanswered, since a yes would write over the merged text.
 - `finish` also needs a handover: what was built, what differs from the plan, what the next phase
   must know. It is kept on the phase.
 - A phase is done when its orchestration finished with its goal met and the owner presses **Mark
