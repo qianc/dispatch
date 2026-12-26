@@ -17,6 +17,7 @@ const byPageVersion = (store: Store, p: Params) => store.pageVersion(id(p.id))?.
 const byPageComment = (store: Store, p: Params) => store.pageVersion(store.pageComment(id(p.id))?.version_id ?? 0)?.session_id;
 const byPlan = (store: Store, p: Params) => store.planSessionId(id(p.id));
 const byPhaseRemoval = (store: Store, p: Params) => store.phaseRemovalSessionId(id(p.id));
+const byPhaseChange = (store: Store, p: Params) => store.phaseChangeSessionId(id(p.id));
 const byFinish = (store: Store, p: Params) => store.finishSessionId(id(p.id));
 const byPhaseNote = (store: Store, p: Params) => store.phaseNoteSessionId(id(p.id));
 
@@ -60,6 +61,7 @@ export const SESSION_ROUTES: Record<string, { find: (store: Store, params: Param
   'POST /api/plan-records/:id/phases/:phaseId/later': { find: byPlan, need: 'drive' },
   'PATCH /api/phase-notes/:id': { find: byPhaseNote, need: 'drive' },
   'POST /api/phase-removals/:id': { find: byPhaseRemoval, need: 'drive' },
+  'POST /api/phase-changes/:id': { find: byPhaseChange, need: 'drive' },
   'POST /api/plan-records/:id/finish': { find: byPlan, need: 'drive' },
   'POST /api/plan-finishes/:id/create': { find: byFinish, need: 'drive' },
   'DELETE /api/plan-finishes/:id': { find: byFinish, need: 'drive' },

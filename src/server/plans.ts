@@ -223,6 +223,13 @@ export class Plans {
     return p.plan_id;
   }
 
+  /** The owner's answer to a change that a phase's orchestrator proposed; the planning chat shows it. */
+  answerChange(changeId: number, accept: boolean, version: number): number {
+    const p = this.records.answerChange(changeId, accept, version);
+    this.sessions.systemNote(this.records.get(p.plan_id).session_id, accept ? `Changed phase ${p.position}: ${p.title}` : `You kept phase ${p.position} as it was`);
+    return p.plan_id;
+  }
+
   // ---------- the session's tools ----------
 
   inScope(projects: Project[], key: unknown): Project {

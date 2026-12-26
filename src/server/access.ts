@@ -100,6 +100,7 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'POST /api/plan-records/:id/phases/:phaseId/later': 'sessions',
   'PATCH /api/phase-notes/:id': 'sessions',
   'POST /api/phase-removals/:id': 'sessions',
+  'POST /api/phase-changes/:id': 'sessions',
   'POST /api/plan-records/:id/finish': 'sessions',
   'POST /api/plan-finishes/:id/create': 'sessions',
   'DELETE /api/plan-finishes/:id': 'sessions',

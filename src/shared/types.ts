@@ -1329,8 +1329,24 @@ export interface PlanPhase {
   start_note: string | null;
   /** it became ready after another phase ended, and the owner has not said Later */
   next_up: boolean;
-  /** its work ended: whether the goal is met, and that in words. The owner marks it done */
-  ended: { met: boolean; text: string } | null;
+  /** its work ended: whether the goal is met, and that in words. `choose`: it is not, and the owner says what happens */
+  ended: { met: boolean; text: string; choose: boolean } | null;
+  /** what its orchestrator left for whoever goes on; null: it gave none */
+  handover: Handover | null;
+  /** what its orchestrator said of each later phase */
+  looked: PhaseLook[];
+}
+/** What a phase's orchestrator leaves for whoever goes on: what was built, what differs from the plan, what the next phase must know, and what is left of this one. */
+export interface Handover { built: string; differs: string; next: string; left: string }
+/** A later phase it looked at, and why it stays (`kept`) or should change; then what became of that change. */
+export interface PhaseLook { phase_id: number; why: string; state: 'kept' | 'open' | 'accepted' | 'declined' | 'replaced' }
+/** A change of a later phase that an orchestrator proposes; null: that part stays. */
+export interface PhaseChange {
+  id: number; phase_id: number; from_phase_id: number; why: string;
+  title: string | null; goal: string | null; outline_md: string | null; done_when: string | null;
+  close_notes: number[];
+  /** the parts it changes that say something else now than when it was proposed */
+  moved: ('title' | 'goal' | 'outline_md' | 'done_when')[];
 }
 /** The plan of a planning session: the record that Dispatch keeps; the documents in the repos are its copy. */
 export interface Plan {
@@ -1345,6 +1361,8 @@ export interface Plan {
   /** what the agent proposes to make, until the owner made all of it or put it away */
   proposal: PlanFinish | null;
   removal: PhaseRemoval | null;
+  /** those that wait for the owner */
+  changes: PhaseChange[];
   can_edit: boolean;
   /** what the start of the ready phase says; `documents_behind`: the repos whose documents do not say what the plan says now */
   start: { phase_id: number; goal: string; documents_behind: string[] } | null;

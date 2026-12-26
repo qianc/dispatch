@@ -79,6 +79,12 @@ export function planRecordRoutes(app: FastifyInstance, { records, plans, finishe
     return view(req, plans.answerRemoval(intParam(params(req).id), accept));
   });
 
+  // and to a change that the orchestrator of a phase proposed
+  app.post('/api/phase-changes/:id', async (req) => {
+    const { accept, version } = seen.extend({ accept: z.boolean() }).parse(req.body);
+    return view(req, plans.answerChange(intParam(params(req).id), accept, version));
+  });
+
   app.patch('/api/phase-notes/:id', async (req) => {
     const noteId = intParam(params(req).id);
     const at = records.notePlace(noteId);

@@ -11,11 +11,11 @@ vi.mock('../web/src/wide.ts', () => ({ useWide: () => false, useVeryWide: () => 
 
 const phase = (position: number, status: PhaseStatus, extra: Partial<PlanPhase> = {}): PlanPhase => ({
   id: 30 + position, plan_id: 3, position, title: `Phase title ${position}`, goal: `Goal ${position}`, outline_md: `- Outline ${position}`, done_when: `Done when ${position}`,
-  status, dropped_reason: null, notes: [], item_ids: [], items: [], orchestration_id: null, start_when_merged: false, start_note: null, next_up: false, ended: null, ...extra,
+  status, dropped_reason: null, notes: [], item_ids: [], items: [], orchestration_id: null, start_when_merged: false, start_note: null, next_up: false, ended: null, handover: null, looked: [], ...extra,
 });
 const plan = (state: Plan['state'], statuses: PhaseStatus[], extra: Partial<Plan> = {}): Plan => ({
   id: 3, session_id: 7, title: 'Shared sign-in', summary_md: 'Why we do it', project_keys: ['AA', 'BB'], main_repo_id: null, state, version: 4,
-  phases: statuses.map((s, i) => phase(i + 1, s)), documents: [], proposal: null, removal: null, can_edit: true, start: null, ...extra,
+  phases: statuses.map((s, i) => phase(i + 1, s)), documents: [], proposal: null, removal: null, changes: [], can_edit: true, start: null, ...extra,
 });
 
 describe('the one line of a plan', () => {
@@ -220,7 +220,7 @@ describe('a phase at work, on the page of a plan', () => {
     expect(at).toContain('href="/s/60"');
     expect(textOf(at)).not.toContain('Mark phase done');
     const text = 'Its orchestration ended, but the goal is not fully met: step 2 failed.';
-    const ended = { orchestration_id: 60, ended: { met: false, text } };
+    const ended = { orchestration_id: 60, ended: { met: false, text, choose: true } };
     expect(textOf(await first('running', ended))).toMatch(/not fully met: step 2 failed.*Mark phase done/);
     expect(textOf(await first('running', ended, { can_edit: false }))).not.toContain('Mark phase done');
   });
