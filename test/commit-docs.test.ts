@@ -183,6 +183,17 @@ describe.each([['GitHub', () => github()], ['local', () => local()], ['hosted', 
     expect(await write(p, { ...NEXT, wrote: none, wrote_at })).toMatchObject({ sha: expect.any(String), blobs: { 'README.md': id('# Two\n') } });
   });
 
+  it('the last commit can be on another branch; an option in its place is refused', async () => {
+    const p = (open = await make());
+    await merged(p);
+    const none = Object.fromEntries(MINE.map((f) => [f, []]));
+    p.git('branch', 'other', 'main');
+    byHand(p, 'other', 'Elsewhere\n');
+    byHand(p, 'main', 'Elsewhere\n');
+    expect(await write(p, { ...NEXT, wrote: none, wrote_at: p.git('rev-parse', 'other') })).toMatchObject({ sha: expect.any(String) });
+    await expect(write(p, { ...NEXT, wrote: none, wrote_at: '--upload-pack=touch x' })).rejects.toThrow('no commit id');
+  });
+
   it('in a file that another call is for: nothing of the set is written', async () => {
     const p = (open = await make());
     const wrote = await merged(p);

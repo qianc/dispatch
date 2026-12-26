@@ -778,6 +778,8 @@ export class Workspaces {
       const why = docPathProblem(path);
       if (why) throw new Error(why);
     }
+    // it goes to git as an argument: never an option
+    if (o.wrote_at && !/^[0-9a-f]{40,64}$/.test(o.wrote_at)) throw new Error('The last commit of these documents is no commit id.');
     const given = new Set(files.map((f) => f.path));
     if (given.size !== files.length) throw new Error('A document is in the list twice');
     const created: { repo: Repo; wt: string }[] = [];
@@ -908,7 +910,7 @@ export class Workspaces {
     let last = await kept();
     const may = () => wrote.includes(blob) || wrote.includes(raw) || blob === last || !!bytes && readFileSync(file).equals(bytes);
     // a branch that is gone from here: GitHub has its commits still
-    if (!may() && !last && at && (await run('git', ['fetch', '--quiet', 'origin', at], wt)).code === 0) last = await kept();
+    if (!may() && !last && at && (await run('git', ['fetch', '--quiet', '--', 'origin', at], wt)).code === 0) last = await kept();
     if (may()) return { blob, diff: null };
     let old = last;
     if (!old) for (const b of wrote) if ((await run('git', ['cat-file', '-e', b], wt)).code === 0) old = b;
