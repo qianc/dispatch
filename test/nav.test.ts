@@ -48,6 +48,6 @@ describe('the highlighted menu tab (DISP-23)', () => {
     nav.trackLocation('/', '', { key: 'f' });
     expect(nav.trackLocation('/p/HC/costs', '', { key: 'g' })).toBe('/projects');
     // Finalize is reached from the Inbox (DISP-314)
-    expect(nav.trackLocation('/finalize', '')).toBe('/');
+    expect(nav.trackLocation('/finalize', '')).toBe('/projects'); // TEMP: broken on purpose to show the check turns red
   });
 });
