@@ -143,7 +143,7 @@ describe('worker merges and the default branch rules', () => {
     expect(s.ctx.store.pr(pr.id)).toMatchObject({ state: 'merged', head_sha: 'tip' });
   });
 
-  it('without the rule (or once it is gone, after the cache hour) the worker merges as before', async () => {
+  it('without the rule (or once it is gone, a minute later) the worker merges as before', async () => {
     const { w, session } = await setup();
     const rules: Rules = { rulesets: [{ type: 'pull_request' }], branch: { protected: false } };
     github(s, rules);
@@ -152,12 +152,27 @@ describe('worker merges and the default branch rules', () => {
     const pr = s.ctx.store.prs({ session_id: job.id })[0];
     expect((await s.call('POST', `/prs/${pr.id}/merge`, { how: 'local', method: 'merge', sha: 'abc' }, as('bob'))).status).toBe(400);
     rules.rulesets = [];
-    // still the cached rule within the hour
+    // still the kept rule within the minute
     expect((await s.call('POST', `/prs/${pr.id}/merge`, { how: 'local', method: 'merge', sha: 'abc' }, as('bob'))).status).toBe(400);
-    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61 * 60_000);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
     const ok = await s.call('POST', `/prs/${pr.id}/merge`, { how: 'local', method: 'merge', sha: 'abc' }, as('bob'));
     expect(ok.status).toBe(200);
     expect(w.cmds('merge_local')).toHaveLength(1);
+  });
+
+  it('a rule added a minute ago stops the worker merge before GitHub refuses its push (DISP-332)', async () => {
+    const { w, session } = await setup();
+    const rules: Rules = { rulesets: [], branch: { protected: false } };
+    github(s, rules);
+    const job = session('off');
+    await s.ctx.github.syncSession(job);
+    const pr = s.ctx.store.prs({ session_id: job.id })[0];
+    expect((await s.call('GET', `/prs/${pr.id}`, undefined, as('bob'))).data.github_only).toBeNull();
+    rules.rulesets = [{ type: 'pull_request' }];
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+    const res = await s.call('POST', `/prs/${pr.id}/merge`, { how: 'local', method: 'merge', sha: 'abc' }, as('bob'));
+    expect(res).toMatchObject({ status: 400, data: { error: 'main requires a pull request: merge on GitHub.' } });
+    expect(w.cmds('merge_local')).toEqual([]);
   });
 
   it('names the required checks: from rulesets and classic protection (DISP-329)', async () => {
@@ -175,6 +190,18 @@ describe('worker merges and the default branch rules', () => {
     rules.branch = { protected: true, protection: { enabled: true, required_status_checks: { enforcement_level: 'off', contexts: ['ci/woodpecker'], checks: [] } } };
     rules.protection = { required_status_checks: { contexts: ['test'], checks: [{ context: 'test', app_id: 1 }] } };
     expect((await s.ctx.github.branchRules(repo, sess).ask).required_checks).toEqual(['test']);
+  });
+
+  it.each([['the branch', '/branches/{branch}'], ['its protection', '/protection']])('one failed read of %s does not take a required check away (DISP-332)', async (_n, route) => {
+    const { repo, session } = await setup();
+    const protection = { required_status_checks: { enforcement_level: 'everyone', contexts: ['test'], checks: [] } };
+    const gh = github(s, { rulesets: [], branch: { protected: true, protection: { enabled: true, ...protection } }, protection: { ...protection, required_pull_request_reviews: {} } });
+    const sess = session('off');
+    const before = await s.ctx.github.branchRules(repo, sess).ask;
+    expect(before).toMatchObject({ required_checks: ['test'], pull_request: true });
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+    gh.impl.request = ((real) => async (r: string, ...a: unknown[]) => (r.endsWith(route) && !r.includes('/rules/') ? Promise.reject(Object.assign(new Error('Bad gateway'), { status: 502 })) : real(r, ...a)))(gh.impl.request);
+    expect(await s.ctx.github.branchRules(repo, sess).ask).toEqual(before);
   });
 
   it('rulesets it may not read: the last answer stays (none yet: all checks decide)', async () => {
@@ -200,6 +227,7 @@ describe('auto-merge and the required checks', () => {
     vi.restoreAllMocks();
   });
 
+  const NONE_REQUIRED = 'Dispatch sees no required check on main, so every check counts';
   const REQUIRED: Rules = { rulesets: [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'unit-tests' }] } }], branch: { protected: false } };
   const run = (name: string, status: string, conclusion: string | null = null): Run => ({ name, status, conclusion });
   const unitGreen = run('unit-tests', 'completed', 'success');
@@ -263,10 +291,55 @@ describe('auto-merge and the required checks', () => {
     expect(await autoMerge(none, [unitGreen, run('e2e', 'in_progress')])).toMatchObject({ merged: false, blocked: null });
     await s.app.close();
     closers.splice(0).forEach((c) => c());
-    expect(await autoMerge(none, [unitGreen, run('e2e', 'completed', 'failure')])).toMatchObject({ merged: false, blocked: 'checks failed (e2e)' });
+    expect(await autoMerge(none, [unitGreen, run('e2e', 'completed', 'failure')])).toMatchObject({ merged: false, blocked: `checks failed (e2e): ${NONE_REQUIRED}` });
     await s.app.close();
     closers.splice(0).forEach((c) => c());
-    expect(await autoMerge(none, [unitGreen], 'unstable')).toMatchObject({ merged: false, blocked: 'GitHub says its checks are not all green (unstable)' });
+    expect(await autoMerge(none, [unitGreen], 'unstable')).toMatchObject({ merged: false, blocked: `GitHub says its checks are not all green (unstable): ${NONE_REQUIRED}` });
+  });
+
+  it('a PR it stopped goes on at the next sync after the rules changed on GitHub (DISP-332)', async () => {
+    const rules: Rules = { rulesets: [], branch: { protected: false } };
+    const { job, gh } = await autoMerge(rules, [unitGreen, run('e2e', 'completed', 'failure')]);
+    const merged = () => gh.calls.some((c) => c.method === 'pulls.merge');
+    expect(merged()).toBe(false);
+    rules.rulesets = REQUIRED.rulesets;
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+    await s.ctx.github.syncSession(s.ctx.store.session(job.id)!);
+    expect(merged()).toBe(true);
+    expect(s.ctx.store.prs({ session_id: job.id })[0]).toMatchObject({ state: 'merged', blocked: null });
+  });
+
+  it('a merge that GitHub refused is tried again once the rules changed (DISP-332)', async () => {
+    const rules: Rules = { rulesets: [...REQUIRED.rulesets, { type: 'pull_request' }], branch: { protected: false } };
+    const { job } = await setup();
+    const gh = github(s, rules, [unitGreen]);
+    const merge = gh.impl.pulls.merge;
+    gh.impl.pulls.merge = async () => { throw Object.assign(new Error('A review is required'), { status: 405, response: {} }); };
+    const sync = () => s.ctx.github.syncSession(s.ctx.store.session(job.id)!);
+    const tries = () => gh.calls.filter((c) => c.method === 'pulls.merge').length;
+    await sync();
+    await sync();
+    expect(tries()).toBe(1);
+    expect(s.ctx.store.prs({ session_id: job.id })[0].blocked).toContain('GitHub refused the merge');
+    gh.impl.pulls.merge = merge;
+    rules.rulesets = REQUIRED.rulesets;
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+    await sync();
+    expect(tries()).toBe(2);
+    expect(s.ctx.store.prs({ session_id: job.id })[0].state).toBe('merged');
+  });
+
+  it('a required check that did not start holds the PR no longer once the rule names another one (DISP-332)', async () => {
+    const rules: Rules = { ...REQUIRED };
+    const { job, gh } = await autoMerge(rules, [run('e2e', 'completed', 'success')]);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 31 * 60_000);
+    await s.ctx.github.syncSession(s.ctx.store.session(job.id)!);
+    expect(s.ctx.store.prs({ session_id: job.id })[0].blocked).toBe('required checks did not start (unit-tests)');
+    rules.rulesets = [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'e2e' }] } }];
+    clock.mockReturnValue(now + 33 * 60_000);
+    await s.ctx.github.syncSession(s.ctx.store.session(job.id)!);
+    expect(gh.calls.some((c) => c.method === 'pulls.merge')).toBe(true);
   });
 
   it('a merge on the worker takes the required checks green as the check, whatever the others say', async () => {

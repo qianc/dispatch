@@ -158,7 +158,9 @@ export class FakeRunner implements AgentRunner {
       this.say(`(fake) About ${about}. You asked: ${text.split('\n')[0]}`);
       return this.finishTurn();
     }
-    if (this.turn > 1) {
+    // a session that its owner reopens goes on, as with Claude: it does not begin anew (DISP-331).
+    // One that a worker restart cut off (`resume_note`) asks its open question again
+    if (this.turn > 1 || (this.spec.resume && !this.spec.resume_note)) {
       if (/image/i.test(text)) {
         // like Claude reading a png: the tool result carries the image
         this.deps.emit({ t: 'event', session_id: this.sessionId, body: { kind: 'tool_use', tool_use_id: 'img1', name: 'Read', summary: '/tmp/shot.png', input: { file_path: '/tmp/shot.png' } } });
@@ -340,7 +342,7 @@ export class FakeRunner implements AgentRunner {
       this.say(`(fake) ${String(await this.deps.rpc('propose_phase_removal', { phase: phase(drop[1]), reason: 'Nobody uses it' }))}`);
       return this.finishTurn();
     }
-    if (/pressed "Finish plan"/.test(text)) {
+    if (/pressed "Finish plan"|changed documents of this plan by hand/.test(text)) {
       // a document for the first repo of each project, and two items for the next phase
       const repos = this.spec.plan!.projects.flatMap((p) => p.repos.slice(0, 1).map((r) => r.dir));
       const [first, last] = [this.spec.plan!.projects[0].key, this.spec.plan!.projects.at(-1)!.key];

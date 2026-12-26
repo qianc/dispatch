@@ -14,7 +14,7 @@ interface WaitingEntry { session: Session; reason: string; text: string }
  * before auto-merge, a merge, the usage limit, a question with its orchestrator, DISP-31, DISP-164),
  * and what is queued. `orchestrations`: to tell a paused orchestrator from one that waits for its steps.
  */
-export function liveGroups(live: Session[], inbox?: Inbox, orchestrations: Pick<Orchestration, 'session_id' | 'phase' | 'waiting'>[] = []): { needs: NeedsEntry[]; running: RunningEntry[]; waiting: WaitingEntry[]; queued: Session[] } {
+export function liveGroups(all: Session[], inbox?: Inbox, orchestrations: Pick<Orchestration, 'session_id' | 'phase' | 'waiting'>[] = []): { needs: NeedsEntry[]; running: RunningEntry[]; waiting: WaitingEntry[]; queued: Session[] } {
   const sessions = new Map((inbox?.sessions ?? []).map((s) => [s.id, s]));
   const idle = inbox?.idle ?? [];
   const needs: NeedsEntry[] = [
@@ -24,6 +24,9 @@ export function liveGroups(live: Session[], inbox?: Inbox, orchestrations: Pick<
     // the next phase of a plan (DISP-317)
     ...(inbox?.phases ?? []).map((p) => ({ id: p.phase_id, to: `/plans/${p.plan_id}`, key: null, title: `${p.plan_title}: phase ${p.position}`, tone: 'wait' as const })),
   ];
+  // the inbox and the live list load one after the other: a session that is in both for a moment is listed once (DISP-331)
+  const inNeeds = new Set(needs.filter((n) => !n.to).map((n) => n.id));
+  const live = all.filter((s) => !inNeeds.has(s.id));
   const orch = new Map(orchestrations.map((o) => [o.session_id, o]));
   const inInbox = new Set(idle.map((s) => s.id));
   const waiting: WaitingEntry[] = [

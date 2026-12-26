@@ -4,29 +4,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type PrDetail, type PullRequest, type Session } from '../api.ts';
 import { autoMergePending } from '../../../src/shared/attention.ts';
 import { Page } from '../components/Layout.tsx';
+import { Patch } from '../components/Patch.tsx';
 import { PrOpenedBy, PrStateChip } from '../components/PrState.tsx';
 import { approvalView, mergeBody } from '../prs.ts';
 import { Button, Chip, Empty, ErrorText, Md, Section, Segmented, cx } from '../components/ui.tsx';
-
-function Patch({ patch }: { patch: string }) {
-  return (
-    <pre className="text-[11.5px] leading-[1.45] font-mono overflow-x-auto bg-bg">
-      {patch.split('\n').map((line, i) => (
-        <div
-          key={i}
-          className={cx(
-            'px-2 whitespace-pre',
-            line.startsWith('+') && 'bg-ok/10 text-ok',
-            line.startsWith('-') && 'bg-bad/10 text-bad',
-            line.startsWith('@@') && 'text-accent bg-accent/5',
-          )}
-        >
-          {line || ' '}
-        </div>
-      ))}
-    </pre>
-  );
-}
 
 type MergeResult = { ok: true } | { ok: false; conflict: boolean; output: string };
 

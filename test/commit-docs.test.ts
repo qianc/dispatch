@@ -1,5 +1,6 @@
 // DISP-317: Dispatch writes a plan's documents to a branch, with no agent: real git, all three kinds of repo.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -89,6 +90,154 @@ describe.each([['GitHub', () => github()], ['local', () => local()], ['local, in
     expect(paths(p)).toEqual(['a.txt', `${FOLDER}/README.md`, `${FOLDER}/pages/sign-in.html`]);
     for (const c of calls) expect(await write(p, c)).toMatchObject({ sha: null });
   });
+});
+
+// DISP-328: an update never writes over what somebody changed by hand, unless the owner chose that.
+describe.each([['GitHub', () => github()], ['local', () => local()], ['hosted', hosted]] as const)('a document that was changed by hand in a %s repo', (_name, make) => {
+  /** the owner commits this text on a branch */
+  const byHand = (p: Place, ref: string, text: string | null) => {
+    const blob = join(mkdtempSync(join(tmpdir(), 'dsp-docs-hand-')), 'x');
+    writeFileSync(blob, text ?? '');
+    const env = { ...process.env, ...AS, GIT_INDEX_FILE: `${blob}.index` };
+    const g = (...a: string[]) => execFileSync('git', ['-C', p.git('rev-parse', '--absolute-git-dir'), ...a], { env }).toString().trim();
+    g('read-tree', ref);
+    if (text === null) execFileSync('git', ['-C', p.git('rev-parse', '--absolute-git-dir'), 'update-index', '--index-info'], { env, input: `0 ${'0'.repeat(40)}\t${FOLDER}/README.md\n` });
+    else g('update-index', '--add', '--cacheinfo', `100644,${g('hash-object', '-w', blob)},${FOLDER}/README.md`);
+    g('update-ref', `refs/heads/${ref}`, g('commit-tree', g('write-tree'), '-p', ref, '-m', 'mine'));
+  };
+  const id = (text: string) => createHash('sha1').update(`blob ${text.length}\0${text}`).digest('hex');
+  const NEXT: Extra = { spec: { session_id: 10, branch: `${BRANCH}-2`, project_key: 'AA' }, files: [file('README.md', '# Two\n'), FILES[1]], replaces: MINE };
+  const merged = async (p: Place) => {
+    const { blobs } = await write(p);
+    p.git('update-ref', 'refs/heads/main', BRANCH);
+    return Object.fromEntries(Object.entries(blobs!).map(([path, blob]) => [path, [blob]]));
+  };
+
+  it('on the default branch: nothing is written, and the answer has the change', async () => {
+    const p = (open = await make());
+    const wrote = await merged(p);
+    expect(Object.keys(wrote).sort()).toEqual(MINE);
+    byHand(p, 'main', '# Shared sign-in\nMy own line\n');
+    const answer = await write(p, { ...NEXT, wrote });
+    expect(answer).toMatchObject({ sha: null, edited: [{ path: 'README.md', diff: expect.stringMatching(/^@@[^]*\+My own line/) }] });
+    expect(answer.edited).toHaveLength(1);
+    expect(p.git('show', `main:${FOLDER}/README.md`)).toContain('My own line');
+    // the owner said that this one may go: only this one
+    const seen = { ...wrote, 'README.md': [...wrote['README.md'], answer.edited![0].blob] };
+    byHand(p, 'main', '# Shared sign-in\nMy own line, and more\n');
+    expect((await write(p, { ...NEXT, wrote: seen })).edited).toMatchObject([{ path: 'README.md', diff: expect.stringContaining('+My own line, and more') }]);
+    byHand(p, 'main', '# Shared sign-in\nMy own line\n');
+    expect((await write(p, { ...NEXT, wrote: seen })).sha).toBeTruthy();
+    expect(p.git('show', `${BRANCH}-2:${FOLDER}/README.md`)).toBe('# Two');
+  });
+
+  it('also one that is taken away; one that is as Dispatch left it goes', async () => {
+    const p = (open = await make());
+    const wrote = await merged(p);
+    byHand(p, 'main', 'mine\n');
+    expect((await write(p, { ...NEXT, files: [FILES[1]], wrote })).edited).toMatchObject([{ path: 'README.md' }]);
+    expect((await write(p, { ...NEXT, spec: { session_id: 11, branch: `${BRANCH}-3`, project_key: 'AA' }, files: [], replaces: ['pages/sign-in.html'], wrote: { 'pages/sign-in.html': wrote['pages/sign-in.html'] } })).edited).toBeUndefined();
+    expect(paths(p, `${BRANCH}-3`)).toEqual(['a.txt', `${FOLDER}/README.md`]);
+  });
+
+  it('deleted: it is written again; another file in its place stops', async () => {
+    const p = (open = await make());
+    const wrote = await merged(p);
+    byHand(p, 'main', null);
+    expect(await write(p, { ...NEXT, wrote })).toMatchObject({ sha: expect.any(String), blobs: { 'README.md': id('# Two\n') } });
+    byHand(p, 'main', 'Something else\n');
+    expect((await write(p, { ...NEXT, spec: { session_id: 12, branch: `${BRANCH}-4`, project_key: 'AA' }, files: [file('README.md', '# Three\n'), FILES[1]], wrote })).edited).toMatchObject([{ path: 'README.md' }]);
+  });
+
+  it('changed to what is written now, or not at all: nothing stops', async () => {
+    const p = (open = await make());
+    const wrote = await merged(p);
+    byHand(p, 'main', '# Two\n');
+    expect((await write(p, { ...NEXT, wrote })).edited).toBeUndefined();
+  });
+
+  it('on the branch that is still in review', async () => {
+    const p = (open = await make());
+    const { blobs } = await write(p);
+    const wrote = Object.fromEntries(Object.entries(blobs!).map(([path, blob]) => [path, [blob]]));
+    // its own write whose answer was lost is not somebody's: the server kept what it was about to write
+    wrote['README.md'].push(id('# One and a half\n'), id('# Two\n'));
+    await write(p, { files: [file('README.md', '# One and a half\n'), FILES[1]], replaces: MINE, wrote });
+    expect((await write(p, { files: [file('README.md', '# Two\n'), FILES[1]], replaces: MINE, wrote })).sha).toBeTruthy();
+    if (_name === 'local') return; // its branch is checked out in the workspace: changed there, below
+    byHand(p, BRANCH, 'mine\n');
+    expect((await write(p, { files: [file('README.md', '# Three\n'), FILES[1]], replaces: MINE, wrote })).edited).toMatchObject([{ path: 'README.md' }]);
+    expect(p.git('show', `${BRANCH}:${FOLDER}/README.md`)).toBe('mine');
+  });
+
+  it('written before the versions were kept: the last commit that Dispatch wrote tells; without that one the owner is asked', async () => {
+    const p = (open = await make());
+    await merged(p);
+    const wrote_at = p.git('rev-parse', BRANCH);
+    const none = Object.fromEntries(MINE.map((f) => [f, []]));
+    byHand(p, 'main', 'mine\n');
+    const { edited } = await write(p, { ...NEXT, wrote: none, wrote_at });
+    expect(edited).toMatchObject([{ path: 'README.md', diff: expect.stringMatching(/-# Shared sign-in\n\+mine/) }]);
+    expect((await write(p, { ...NEXT, wrote: none, wrote_at: 'f'.repeat(40) })).edited).toMatchObject([{ path: 'README.md', diff: expect.not.stringContaining('\n-') }]);
+    byHand(p, 'main', '# Shared sign-in\n');
+    expect(await write(p, { ...NEXT, wrote: none, wrote_at })).toMatchObject({ sha: expect.any(String), blobs: { 'README.md': id('# Two\n') } });
+  });
+
+  it('the last commit can be on another branch; an option in its place is refused', async () => {
+    const p = (open = await make());
+    await merged(p);
+    const none = Object.fromEntries(MINE.map((f) => [f, []]));
+    p.git('branch', 'other', 'main');
+    byHand(p, 'other', 'Elsewhere\n');
+    byHand(p, 'main', 'Elsewhere\n');
+    expect(await write(p, { ...NEXT, wrote: none, wrote_at: p.git('rev-parse', 'other') })).toMatchObject({ sha: expect.any(String) });
+    await expect(write(p, { ...NEXT, wrote: none, wrote_at: '--upload-pack=touch x' })).rejects.toThrow('no commit id');
+  });
+
+  it('in a file that another call is for: nothing of the set is written', async () => {
+    const p = (open = await make());
+    const wrote = await merged(p);
+    byHand(p, 'main', 'mine\n');
+    const answer = await write(p, { ...NEXT, files: [file('pages/sign-in.html', '<p>two</p>\n')], replaces: ['pages/sign-in.html'], wrote });
+    expect(answer).toMatchObject({ sha: null, edited: [{ path: 'README.md' }] });
+    // a GitHub repo and a hosted one have not even the branch
+    expect(['', p.git('rev-parse', 'main')]).toContain(p.git('for-each-ref', '--format=%(objectname)', `refs/heads/${BRANCH}-2`));
+  });
+});
+
+describe('in a review that is open, in its workspace (DISP-328)', () => {
+  const NEXT: Extra = { files: [file('README.md', '# Two\n'), FILES[1]], replaces: MINE };
+  const kept = (blobs: Record<string, string>) => Object.fromEntries(Object.entries(blobs).map(([path, blob]) => [path, [blob]]));
+
+  it.each([['*.md text eol=crlf', '# One\n'], ['* text=auto', '# One\r\n'], ['*.md text eol=lf', '# One\r\n']])('line endings that git changes are nobody\'s change: %s, %j', async (attributes, text) => {
+    const p = local({ 'a.txt': 'one\n', '.gitattributes': `${attributes}\n` });
+    const first = await write(p, { files: [file('README.md', text), FILES[1]] });
+    expect(await write(p, { ...NEXT, wrote: kept(first.blobs!) })).toMatchObject({ sha: expect.any(String), blobs: expect.any(Object) });
+    // and a real one is seen there
+    writeFileSync(join(p.ws.repoDir(9, p.repo), FOLDER, 'README.md'), 'mine\r\n');
+    expect((await write(p, { ...NEXT, files: [file('README.md', '# Three\n'), FILES[1]], wrote: kept(first.blobs!) })).edited).toMatchObject([{ path: 'README.md' }]);
+  });
+
+  it.each([['with a message like that of Dispatch', ['commit', '-qam', 'Plan: fix a typo']], ['put into the commit of Dispatch', ['commit', '-qa', '--amend', '--no-edit']]])('a change by hand %s is by hand', async (_n, commit) => {
+    const p = local();
+    const { blobs } = await write(p);
+    const wt = p.ws.repoDir(9, p.repo);
+    writeFileSync(join(wt, FOLDER, 'README.md'), 'mine\n');
+    git(wt, ...commit);
+    expect((await write(p, { ...NEXT, wrote: kept(blobs!) })).edited).toMatchObject([{ path: 'README.md', diff: expect.stringContaining('+mine') }]);
+    // also when the answer to the first write was lost, so that the server does not know that the files are there
+    await expect(write(p, { ...NEXT, replaces: [], wrote: kept(blobs!) })).rejects.toThrow('README.md in app is there already');
+  });
+});
+
+it('a change in the workspace that nobody committed is by hand too (DISP-328)', async () => {
+  const p = local();
+  const { blobs } = await write(p);
+  const wt = p.ws.repoDir(9, p.repo);
+  writeFileSync(join(wt, FOLDER, 'README.md'), 'mine, not committed\n');
+  const { edited } = await write(p, { files: [file('README.md', '# Two\n'), FILES[1]], replaces: MINE, wrote: Object.fromEntries(Object.entries(blobs!).map(([path, blob]) => [path, [blob]])) });
+  expect(edited).toMatchObject([{ path: 'README.md', diff: expect.stringContaining('+mine, not committed') }]);
+  expect(readFileSync(join(wt, FOLDER, 'README.md'), 'utf8')).toBe('mine, not committed\n');
 });
 
 describe('what a document may not do', () => {
@@ -301,7 +450,7 @@ describe('the worker\'s command', () => {
     const r = repo(1, 'app', { github_owner: 'local', local_path: dir });
     const cmd = { c: 'commit_docs' as const, spec: { session_id: 9, branch: BRANCH, project_key: 'AA' }, repo: r, folder: FOLDER, files: FILES, message: 'Plan' };
     const ok = planLink({ remoteBase: '/nonexistent', localDirs: [dir], gitEnv: () => AS });
-    expect(await ok.link.command(cmd)).toEqual({ sha: git(dir, 'rev-parse', BRANCH), head: git(dir, 'rev-parse', BRANCH) });
+    expect(await ok.link.command(cmd)).toEqual({ sha: git(dir, 'rev-parse', BRANCH), head: git(dir, 'rev-parse', BRANCH), blobs: Object.fromEntries(MINE.map((f) => [f, git(dir, 'rev-parse', `${BRANCH}:${FOLDER}/${f}`)])) });
     const no = planLink({ remoteBase: '/nonexistent', localDirs: [] });
     await expect(no.link.command(cmd)).rejects.toThrow(/outside the folders/);
   });

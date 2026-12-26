@@ -243,7 +243,7 @@ describe('auto-merge', () => {
       return titles;
     };
     expect(await turnEnds([{ name: 't', status: 'completed', conclusion: 'success', html_url: null }])).toEqual(['AM: done and merged | Fixed the legend.']);
-    expect(await turnEnds([{ name: 'lint', status: 'completed', conclusion: 'failure', html_url: null }])).toEqual(['AM: not auto-merged | r PR #7: checks failed (lint)']);
+    expect(await turnEnds([{ name: 'lint', status: 'completed', conclusion: 'failure', html_url: null }])).toEqual(['AM: not auto-merged | r PR #7: checks failed (lint): Dispatch sees no required check on main, so every check counts']);
     expect(await turnEnds([], false)).toEqual(['AM: waiting for you | Fixed the legend.']);
     // checks still run: the merge notice comes later, and is the only one (DISP-291)
     expect(await turnEnds([{ name: 't', status: 'in_progress', conclusion: null, html_url: null }])).toEqual([]);
@@ -392,7 +392,7 @@ describe('auto-merge', () => {
     fake.checks = { listForRef: async ({ page = 1, per_page }: { page?: number; per_page: number }) => ({ data: { total_count: runs.length, check_runs: runs.slice((page - 1) * per_page, page * per_page) } }) };
     await s.ctx.github.syncSession(session);
     expect(merges).toHaveLength(0);
-    expect(s.ctx.store.prs({ session_id: session.id })[0].blocked).toBe('checks failed (late)');
+    expect(s.ctx.store.prs({ session_id: session.id })[0].blocked).toMatch(/^checks failed \(late\)/);
     await s.app.close();
   });
 

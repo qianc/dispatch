@@ -1,9 +1,9 @@
 // A change that comes while a page reads its data: the answer can be older than the change, and is put over it. Without
 // a new read the page stays behind until the next change (DISP-317).
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { LiveEvent } from '../src/shared/types.ts';
-import { apply } from '../web/src/live.ts';
+import { apply, connectLive } from '../web/src/live.ts';
 
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
@@ -57,4 +57,29 @@ it('reads once when nothing changed meanwhile, or only something else did', asyn
   await settle();
   expect(reads).toBe(1);
   off();
+});
+
+it('a page that still loads when the stream opens is read again: what changed before that came over no stream', async () => {
+  let stream!: { onopen: () => void };
+  vi.stubGlobal('EventSource', class { constructor() { stream = this as never; } close() {} });
+  vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: () => undefined, removeEventListener: () => undefined });
+  vi.stubGlobal('window', { addEventListener: () => undefined, removeEventListener: () => undefined, setInterval: () => 0, setTimeout: () => 0 });
+  const qc = new QueryClient();
+  const answers: ((v: unknown) => void)[] = [];
+  const off = new QueryObserver(qc, { queryKey: ['session', 5], queryFn: () => new Promise((r) => answers.push(r)) }).subscribe(() => undefined);
+  const stop = connectLive(qc);
+  try {
+    // the server has answered; Claude asks; the stream opens; the answer arrives
+    stream.onopen();
+    answers[0]({ session: { id: 5, status: 'running' }, inputs: [], events: [] });
+    await settle();
+    expect(answers).toHaveLength(2);
+    answers[1]({ session: { id: 5, status: 'waiting_input' }, inputs: [{ id: 1 }], events: [] });
+    await settle();
+    expect(answers).toHaveLength(2);
+  } finally {
+    stop();
+    off();
+    vi.unstubAllGlobals();
+  }
 });

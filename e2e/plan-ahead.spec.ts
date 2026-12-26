@@ -49,7 +49,7 @@ test.describe('at the desk', () => {
 
     // the phase ends as its owner says, and keeps what it handed over
     await phase(1).getByRole('button', { name: 'Mark phase done' }).click();
-    await expect(page.getByText('2 of 3 · ready to start')).toBeVisible();
+    await expect(page.getByRole('main').getByText('2 of 3 · ready to start')).toBeVisible();
     await expect(phase(1)).toContainText('Ask the service for its key at /keys; do not copy it.');
     await expect(phase(1)).toContainText('Phase 2 stays: (fake) What was built fits it.');
     await expect(phase(1)).toContainText('Phase 3 was changed: (fake) The export still reads the old table');
@@ -95,7 +95,7 @@ test('a phase that is not met: what is left goes to a later phase', async ({ pag
   expect(await tooSmall(page)).toEqual([]);
   await sheet.getByRole('button', { name: 'Move it to phase 3' }).click();
   await expect(sheet).toHaveCount(0);
-  await expect(page.getByText('2 of 3 · ready to start')).toBeVisible();
+  await expect(page.getByRole('main').getByText('2 of 3 · ready to start')).toBeVisible();
   await expect(phase(3)).toContainText('The page for a forgotten password');
   await expect(phase(1).getByRole('button', { name: 'Call it done' })).toHaveCount(0);
 
@@ -141,7 +141,7 @@ test('the whole way: phase 1 goes on once, changes phase 3, and phase 2 starts b
   await page.getByRole('group', { name: 'Change of phase 3' }).getByRole('button', { name: 'Change phase 3' }).click();
   await expect(phase(3)).toContainText('Move the export to the service');
   expect((await page.request.post(`/api/sessions/${orchestration}/finish`, { data: { status: 'completed' } })).ok()).toBe(true);
-  await expect(page.getByText('2 of 3 · ready to start')).toBeVisible();
+  await expect(page.getByRole('main').getByText('2 of 3 · ready to start')).toBeVisible();
 
   // the documents first, and phase 2 by itself after that, with what is picked here
   await phase(2).getByRole('button', { name: 'Start phase 2' }).click();
@@ -156,7 +156,7 @@ test('the whole way: phase 1 goes on once, changes phase 3, and phase 2 starts b
   for (const b of [update, form.getByRole('button', { name: 'Start without' })]) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await update.click();
   await expect(form).toHaveCount(0);
-  await expect(page.getByText('2 of 3 · running')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('main').getByText('2 of 3 · running')).toBeVisible({ timeout: 30_000 });
   await shot(page, 'phase-started-from-handover');
 
   // on main: how phase 1 ended, and phase 3 as it is now

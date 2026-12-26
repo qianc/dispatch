@@ -45,6 +45,8 @@ export function fakeGithub(ctx: Pick<Ctx, 'github'>, impl: FakeOcto) {
   ctx.github.clientForToken = (token: string) => client(token);
   return {
     calls,
+    /** the answers, to change during a test */
+    impl,
     /** the calls made with `token` ('shared': the env account) */
     by: (token: string) => calls.filter((c) => c.token === token).map((c) => c.method),
   };

@@ -77,7 +77,7 @@ const overtaken = new WeakSet<Promise<unknown>>();
  * Something changed while this query reads: its answer can be older than that, and it is put over what
  * the change put there. So read again after it (DISP-317).
  */
-function readAgain(qc: QueryClient, queryKey: unknown[]) {
+function readAgain(qc: QueryClient, queryKey: readonly unknown[]) {
   const q = qc.getQueryCache().find({ queryKey, exact: true });
   if (!q?.promise || q.state.fetchStatus !== 'fetching' || overtaken.has(q.promise)) return;
   overtaken.add(q.promise);
@@ -106,7 +106,12 @@ export function connectLive(qc: QueryClient): () => void {
       liveHealthy = true;
       apply(qc, JSON.parse(m.data) as LiveEvent);
     };
-    es.onopen = () => qc.invalidateQueries(); // catch up on anything missed while offline
+    // catch up on anything missed while offline. A page that loads for the first time is not read again by
+    // that, and its answer can be from before the stream: what changed in between would never show (DISP-331)
+    es.onopen = () => {
+      for (const q of qc.getQueryCache().findAll({ fetchStatus: 'fetching' })) if (q.state.data === undefined) readAgain(qc, q.queryKey);
+      void qc.invalidateQueries();
+    };
     es.onerror = () => {
       liveHealthy = false;
       es?.close();

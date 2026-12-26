@@ -16,7 +16,7 @@ import { planTools } from '../src/worker/mcp.ts';
 export type Server = Awaited<ReturnType<typeof startServer>>;
 
 export const facts = (extra: Partial<WorkerFacts> = {}): WorkerFacts => ({
-  os: 'linux', hostname: 'box', slots: 2, free_slots: 2, claude_accounts: [], github_accounts: [], local_repo_dirs: [], caps: ['github_cred', 'self_update', 'plan', 'docs', 'phases', 'browser'], ...extra,
+  os: 'linux', hostname: 'box', slots: 2, free_slots: 2, claude_accounts: [], github_accounts: [], local_repo_dirs: [], caps: ['github_cred', 'self_update', 'plan', 'docs', 'docs_edits', 'phases', 'browser'], ...extra,
 });
 
 type Msg = { t: string; spec?: StartSpec; session_id?: number; text?: string };

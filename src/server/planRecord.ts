@@ -210,7 +210,7 @@ export class PlanRecords {
     return r ? {
       id: Number(r.id), plan_version: Number(r.plan_version), phase_id: r.phase_id === null ? null : Number(r.phase_id), running: this.making.has(planId), again: !!r.again,
       documents: JSON.parse(String(r.documents)) as PlanFinish['documents'], items: JSON.parse(String(r.items)) as PlanFinish['items'],
-      steps: this.db.all<PlanFinishStep>('SELECT ref, kind, label, state, error, url FROM plan_finish_steps WHERE finish_id = ? ORDER BY id', Number(r.id)).map((x) => ({ ...x })),
+      steps: this.db.all<Omit<PlanFinishStep, 'edits'> & { edits: string | null }>('SELECT ref, kind, label, state, error, url, edits FROM plan_finish_steps WHERE finish_id = ? ORDER BY id', Number(r.id)).map((x) => ({ ...x, edits: x.edits ? JSON.parse(x.edits) as PlanFinishStep['edits'] : null })),
     } : null;
   }
 

@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { DOCS_COMMIT } from '../shared/protocol.ts';
 import { DOC_FILE, docPathProblem, docsFolder, mainDocument, partDocument, withWarning, type DocPart } from '../shared/planDocs.ts';
-import { FINAL_STATUSES, ITEM_TYPES, tagList, type finishCreateInput, type orchestrationInput, type Plan, type PlanFinish, type PlanFinishStep, type PlanPhase, type Project, type Repo, type Session } from '../shared/types.ts';
+import { FINAL_STATUSES, ITEM_TYPES, tagList, type DocsEdit, type finishCreateInput, type orchestrationInput, type Plan, type PlanFinish, type PlanFinishStep, type PlanPhase, type Project, type Repo, type Session } from '../shared/types.ts';
 import { mayUpdate } from '../shared/planState.ts';
 import { effortLevel, importanceLevel } from './assistant.ts';
 import type { Attachments } from './attachments.ts';
@@ -19,7 +19,7 @@ import type { Store } from './store.ts';
 import type { WorkerHub } from './workerHub.ts';
 import type { Workers } from './workers.ts';
 
-type Create = z.infer<typeof finishCreateInput>;
+type Create = Omit<z.infer<typeof finishCreateInput>, 'over'> & { over?: { ref: string; blobs: string[] }[] };
 type Doc = PlanFinish['documents'][number];
 type PageRef = Doc['pages'][number];
 
@@ -47,6 +47,29 @@ export const HALF = 'Dispatch changes these files: nothing of them is merged bef
 const oneTitle = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
 const slug = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'page';
 const json = <T>(v: unknown) => JSON.parse(String(v)) as T;
+
+/** Documents were changed by hand since Dispatch wrote them: nothing is written until the owner chose (DISP-328). */
+class EditedByHand extends Error {
+  readonly edits: DocsEdit[];
+  constructor(repo: Repo, folder: string, edits: DocsEdit[]) {
+    super(`${edits.map((e) => `${folder}/${e.path}`).join(', ')} in ${repo.github_name} ${edits.length === 1 ? 'was' : 'were'} changed by hand since Dispatch wrote ${edits.length === 1 ? 'it' : 'them'}. Nothing was written. Choose what happens with that change.`);
+    this.edits = edits;
+  }
+}
+
+/** Per path, the git blobs that may be written over. */
+type Blobs = Record<string, string[]>;
+const plus = (all: Blobs, edits: Pick<DocsEdit, 'path' | 'blob'>[]): Blobs => ({ ...all, ...Object.fromEntries(edits.map((e) => [e.path, [...new Set([...(all[e.path] ?? []), e.blob])]])) });
+
+/** Told in the planning chat when the owner wants a change made by hand in the plan (DISP-328). */
+export function takeAsk(repo: string, folder: string, edits: DocsEdit[], closed = false): string {
+  // the change can have code blocks of its own
+  const fence = '`'.repeat(Math.max(2, ...edits.flatMap((e) => (e.diff.match(/`+/g) ?? []).map((x) => x.length))) + 1);
+  return [
+    `Somebody changed documents of this plan by hand in ${repo}, after Dispatch wrote them. Take this into the plan, or the next update loses it: ${closed ? 'the plan is closed, so its phases stay as they are. Put it in the summary or the text of the document' : 'change the phases, the summary or the text of the document, whichever it belongs to'}. A changed page: publish it again with the change. Where a change is cut short below, read the file in the repo. Then call propose_finish with the whole set${closed ? ', without items' : ''}, and tell me what you did not take over, and why.`,
+    ...edits.map((e) => `${folder}/${e.path}, from what Dispatch wrote to what it is now:\n\n${fence}diff\n${e.diff}\n${fence}`),
+  ].join('\n\n');
+}
 
 interface Written { repo_id: number; folder: string; paths: string[]; merged: string[]; head: string | null; digest: string | null; pages: PageRef[]; session_id: number | null }
 
@@ -118,7 +141,9 @@ export class PlanFinishes {
     const plan = this.records.ofSession(s.id)!;
     if (this.records.making.has(plan.id)) throw new Error('Your last proposal is being made right now: wait until that is done.');
     if (!plan.phases.length) throw new Error('The plan has no phases yet: write them down with set_phases first.');
-    if (plan.state === 'closed') throw new Error('The plan is closed: every phase is done or dropped.');
+    // closed, but its owner wants a change made by hand in its documents (DISP-328)
+    const closed = plan.state === 'closed';
+    if (closed && !this.db.get("SELECT 1 FROM plan_doc_repos WHERE plan_id = ? AND taken != '{}'", plan.id)) throw new Error('The plan is closed: every phase is done or dropped.');
     if (!plan.main_repo_id) throw new Error('Say first which repo the main document goes to: set_plan_info with main_repo.');
     const input = checked(finishInput, p);
     const before = this.written(plan.id);
@@ -131,6 +156,7 @@ export class PlanFinishes {
     const items = (input.items ?? []).map((i) => this.item(s, i));
     const again = items.find((x, i) => items.findIndex((y) => y.project_key === x.project_key && oneTitle(y.item.title) === oneTitle(x.item.title)) !== i);
     if (again) throw new Error(`"${again.item.title}" is in your items twice.`);
+    if (closed && items.length) throw new Error('The plan is closed, so there are no new items to make: leave `items` out.');
     if (!phase && items.length) throw new Error(`Phase ${plan.phases.find((x) => x.status === 'running')!.position} runs, so there are no new items to make now. Note them on the phase they are for, and leave \`items\` out.`);
     // later the orchestrator of each phase files its own, with what the phases before it taught
     const under = plan.phases.some((x) => x.status === 'running' || x.status === 'done');
@@ -406,7 +432,9 @@ export class PlanFinishes {
       if (this.putOff.has(planId)) input = { ...input, start: false };
       const { plan, open, phase } = this.asked(id, input);
       this.db.tx(() => {
-        for (const x of open) this.db.run('UPDATE plan_finish_steps SET state = ?, error = NULL WHERE finish_id = ? AND ref = ?', input.leave_out.includes(x.ref) ? 'left_out' : 'waiting', id, x.ref);
+        // only what was on their screen: it can have changed again, and stopped again, since
+        for (const { ref, blobs } of input.over ?? []) this.mayGo(planId, ref, open.find((x) => x.ref === ref)?.edits?.filter((e) => blobs.includes(e.blob)) ?? [], 'blobs');
+        for (const x of open) this.db.run('UPDATE plan_finish_steps SET state = ?, error = NULL, edits = NULL WHERE finish_id = ? AND ref = ?', input.leave_out.includes(x.ref) ? 'left_out' : 'waiting', id, x.ref);
         this.db.run("DELETE FROM plan_finish_steps WHERE finish_id = ? AND kind = 'start' AND state != 'made'", id);
         if (!input.start) return;
         // the screen of Claude's proposal does not show a goal that was typed before
@@ -464,7 +492,8 @@ export class PlanFinishes {
     const name = this.workers.get(s.worker_id ?? -1)?.name ?? 'the worker';
     const facts = this.hub.isConnected(s.worker_id ?? -1) ? this.hub.facts(s.worker_id) : null;
     if (!facts) throw new SessionError(`Worker ${name} is not connected. Start it, then try again.`, 503);
-    if (!facts.caps?.includes('docs')) throw new SessionError(`Worker ${name} is too old to write documents. Update the worker, then try again.`, 409);
+    // one that does not know of changes by hand would write over them (DISP-328)
+    if (!facts.caps?.includes('docs') || !facts.caps.includes('docs_edits')) throw new SessionError(`Worker ${name} is too old to write documents. Update the worker, then try again.`, 409);
     for (const d of docs) {
       const project = this.projectOf(d);
       this.sessions.documentsWorker(project, s.worker_id!, s.started_by);
@@ -518,7 +547,7 @@ export class PlanFinishes {
 
   /** A step was not made. When Dispatch began this itself, its owner is told: no agent does. */
   private failed(planId: number, id: number, ref: string, e: Error) {
-    this.step(id, ref, { state: 'failed', error: e.message.slice(0, 1000) });
+    this.step(id, ref, { state: 'failed', error: e.message.slice(0, 1000), edits: e instanceof EditedByHand ? e.edits : null });
     const f = this.records.get(planId).proposal;
     const starts = !!f?.steps.some((x) => x.kind === 'start');
     if (f?.again) this.stopped(planId, starts ? f.phase_id : null, starts && ref !== 'start' ? `The documents are not written to the end: ${e.message}` : e.message);
@@ -563,8 +592,8 @@ export class PlanFinishes {
     this.sessions.systemNote(plan.session_id, `The goal you typed for phase ${position} is not used any more. You had typed:\n\n${typed}`);
   }
 
-  private step(id: number, ref: string, x: { state: PlanFinishStep['state']; error?: string | null; url?: string | null }) {
-    this.db.run('UPDATE plan_finish_steps SET state = ?, error = ?, url = ? WHERE finish_id = ? AND ref = ?', x.state, x.error ?? null, x.url ?? null, id, ref);
+  private step(id: number, ref: string, x: { state: PlanFinishStep['state']; error?: string | null; url?: string | null; edits?: DocsEdit[] | null }) {
+    this.db.run('UPDATE plan_finish_steps SET state = ?, error = ?, url = ?, edits = ? WHERE finish_id = ? AND ref = ?', x.state, x.error ?? null, x.url ?? null, x.edits ? JSON.stringify(x.edits) : null, id, ref);
   }
 
   private async makeDocuments(plan: Plan, id: number, d: Doc, texts: Map<number, string>, again = false): Promise<void> {
@@ -615,6 +644,16 @@ export class PlanFinishes {
       `INSERT INTO plan_doc_repos (plan_id, repo_id, folder, paths, merged, session_id) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (plan_id, repo_id) DO UPDATE SET folder = excluded.folder, digest = NULL, paths = excluded.paths, merged = excluded.merged, session_id = excluded.session_id`,
       plan.id, repo.id, d.folder, JSON.stringify(mine), JSON.stringify(merged), batch.id);
+    const row = this.db.get<{ blobs: string; taken: string }>('SELECT blobs, taken FROM plan_doc_repos WHERE plan_id = ? AND repo_id = ?', plan.id, repo.id)!;
+    let blobs = json<Blobs>(row.blobs);
+    const keepBlobs = (now: Record<string, string>) => {
+      blobs = plus(blobs, Object.entries(now).map(([path, blob]) => ({ path, blob })));
+      this.db.run('UPDATE plan_doc_repos SET blobs = ? WHERE plan_id = ? AND repo_id = ?', JSON.stringify(blobs), plan.id, repo.id);
+    };
+    // before it is written: an answer that gets lost must not make Dispatch's own text somebody's change
+    keepBlobs(Object.fromEntries(files.map((f) => [f.path, createHash('sha1').update(`blob ${f.data.length}\0`).update(f.data).digest('hex')])));
+    // what Claude was asked to take into the plan may go with its own proposal: Dispatch's own text has nothing of it
+    const taken = plan.proposal!.again ? {} : json<Blobs>(row.taken);
     let ignored = false;
     for (const [i, call] of calls.entries()) {
       const now = call.map((f) => f.path);
@@ -622,9 +661,12 @@ export class PlanFinishes {
       const replaces = mine.filter((x) => now.includes(x) || (i === 0 && !paths.includes(x)));
       const answer = await this.github.commitDocs(this.store.session(batch.id)!, repo, {
         folder: d.folder, files: call.map((f) => ({ path: f.path, data: f.data.toString('base64') })), replaces, fixed: mine.length > 0,
+        wrote: Object.fromEntries([...new Set([...mine, ...now])].map((x) => [x, [...(blobs[x] ?? []), ...(taken[x] ?? [])]])), wrote_at: before?.head ?? null,
         message: `${DOCS_COMMIT}${plan.title}${calls.length > 1 ? ` (${i + 1} of ${calls.length})` : ''}`,
       });
+      if (answer.edited?.length) throw new EditedByHand(repo, d.folder, answer.edited);
       ignored ||= !!answer.ignored;
+      keepBlobs(answer.blobs ?? {});
       mine = [...new Set([...mine.filter((x) => !replaces.includes(x)), ...now])];
       head = answer.head;
       keep();
@@ -640,7 +682,7 @@ export class PlanFinishes {
     this.db.tx(() => {
       // nothing to review: the default branch has them already
       if (!pr) this.db.run('UPDATE plan_doc_repos SET merged = paths WHERE plan_id = ? AND repo_id = ?', plan.id, repo.id);
-      this.db.run('UPDATE plan_doc_repos SET digest = ?, pages = ?, ignored = ? WHERE plan_id = ? AND repo_id = ?', this.digest(d, texts.get(d.repo_id)!), JSON.stringify(d.pages), Number(ignored), plan.id, repo.id);
+      this.db.run("UPDATE plan_doc_repos SET digest = ?, pages = ?, ignored = ?, taken = '{}' WHERE plan_id = ? AND repo_id = ?", this.digest(d, texts.get(d.repo_id)!), JSON.stringify(d.pages), Number(ignored), plan.id, repo.id);
       this.step(id, `doc:${repo.id}`, { state: 'made', url: pr && `/pr/${pr.id}` });
     });
   }
@@ -674,6 +716,27 @@ export class PlanFinishes {
       ...(at ? [`Page: ${at}`] : []),
       ...(mine[0] ? [`Document: ${link(`${mine[0].folder}/${DOC_FILE}`, this.address(mine[0].repo, `${mine[0].folder}/${DOC_FILE}`))}`] : []),
     ].map((l) => `- ${l}`).join('\n');
+  }
+
+  /** The versions of a step's documents that the owner was shown may be written over: always, or only by a proposal of Claude's. */
+  private mayGo(planId: number, ref: string, edits: DocsEdit[], as: 'blobs' | 'taken') {
+    const repoId = Number(ref.split(':')[1]);
+    const now = this.db.get<Record<string, string>>(`SELECT ${as} AS v FROM plan_doc_repos WHERE plan_id = ? AND repo_id = ?`, planId, repoId);
+    if (now) this.db.run(`UPDATE plan_doc_repos SET ${as} = ? WHERE plan_id = ? AND repo_id = ?`, JSON.stringify(plus(json<Blobs>(now.v), edits)), planId, repoId);
+  }
+
+  /** A change made by hand goes into the plan (DISP-328): Claude gets it in the planning chat, and what stopped on it goes away. */
+  take(id: number, input: { version: number; ref: string }): number {
+    const { plan, proposal } = this.finish(id);
+    if (this.records.making.has(plan.id)) throw new SessionError('Dispatch is making it right now: wait until that is done.', 409);
+    if (input.version !== plan.version) throw new SessionError(STALE_PLAN, 409);
+    const step = proposal.steps.find((x) => x.ref === input.ref && x.edits);
+    if (!step) throw new SessionError('Nothing was changed by hand there.', 409);
+    const d = proposal.documents.find((x) => step.ref === `doc:${x.repo_id}`)!;
+    // first the message: a chat that takes none leaves all as it is
+    this.sessions.send(plan.session_id, takeAsk(d.repo, d.folder, step.edits!, plan.state === 'closed'));
+    this.mayGo(plan.id, step.ref, step.edits!, 'taken');
+    return this.drop(id);
   }
 
   /** Keep planning: the proposal goes away. What was made of it stays. */

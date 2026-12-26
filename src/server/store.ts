@@ -1453,8 +1453,14 @@ export class Store {
     this.db.run('INSERT INTO merge_events (session_id, pr_id, kind, detail) VALUES (?, ?, ?, ?)', sessionId, prId, kind, detail);
   }
 
+  /** How a PR was merged, e.g. "by Dispatch (auto-merge)" (DISP-334); null: not known (merged before that was kept). */
+  mergedHow(prId: number): string | null {
+    return (this.db.get("SELECT detail FROM merge_events WHERE pr_id = ? AND kind = 'merged' ORDER BY id DESC LIMIT 1", prId)?.detail as string | null | undefined) ?? null;
+  }
+
+  /** What a batch asked before its merge: updates, and the owner's hands. */
   mergeEvents(sessionId: number): MergeEvent[] {
-    return this.db.all('SELECT * FROM merge_events WHERE session_id = ? ORDER BY id', sessionId).map((r) => ({
+    return this.db.all("SELECT * FROM merge_events WHERE session_id = ? AND kind != 'merged' ORDER BY id", sessionId).map((r) => ({
       id: Number(r.id), session_id: Number(r.session_id), pr_id: numOrNull(r.pr_id), kind: r.kind as MergeEvent['kind'],
       detail: (r.detail as string | null) ?? null, created_at: String(r.created_at),
     }));
