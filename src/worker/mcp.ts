@@ -660,7 +660,7 @@ export function planTools(rpc: Rpc, dir: string): SdkMcpToolDefinition<any>[] {
       into: z.number().int().optional().describe('The id of the phase that takes over its goal, outline and notes'),
       reason: z.string().min(1).describe('Why, in a line or two'),
     }, call(rpc, 'propose_phase_removal')),
-    tool('propose_finish', 'Propose what is made of the plan: the documents for the repos, and the items of the phase that is built next. The owner sees a summary and presses Create; nothing is made before that. Always give the whole set: Dispatch leaves out what is made already.', {
+    tool('propose_finish', 'Propose what is made of the plan: the documents for the repos, and the items of the phase that is built first. The owner sees a summary and presses Create; nothing is made before that. Always give the whole set: Dispatch leaves out what is made already.', {
       documents: z.array(z.object({
         repo: z.string().describe('The folder of the repo, e.g. acme-api'),
         folder: z.string().optional().describe("Only when the repo's own instructions say where plans go. Default: docs/plans/<date>-<name>/"),
@@ -681,7 +681,7 @@ export function planTools(rpc: Rpc, dir: string): SdkMcpToolDefinition<any>[] {
         tags: z.array(z.string()).optional(),
         modules: z.array(z.string()).optional(),
         page: z.string().optional().describe('The page that shows what it builds'),
-      })).optional().describe('Only for the phase that is ready, or the first one. Later phases stay outlines'),
+      })).optional().describe('The items of the phase that is built first: needed while no phase has started. After that the orchestrator of each phase files its own, and you leave this out unless the owner asks for them. Later phases stay outlines'),
     }, call(rpc, 'propose_finish')),
     tool('restore_page', 'Get a published page back as a file in _plan, to go on from it: for a version you no longer have.', {
       name: z.string().describe('The name of the page'),

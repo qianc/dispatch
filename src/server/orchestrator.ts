@@ -81,6 +81,12 @@ export class Orchestrator {
    */
   private makeTitle: ((s: Session, goal: string, projects: string[]) => Promise<string>) | undefined;
 
+  /** What an approved plan builds in the trackers is its phase's: with the write that approves it. */
+  private takeItems(sessionId: number) {
+    const phase = this.phases?.of(sessionId);
+    if (phase) this.phases!.takeItems(phase.id, this.must(sessionId).steps.flatMap((x) => x.item_ids));
+  }
+
   /** The files a pull request changes, with patches (app.ts: as the PR page shows them). */
   private prFiles: (prId: number) => Promise<BranchFile[]>;
 
@@ -107,6 +113,7 @@ export class Orchestrator {
     planOf(phase: PlanPhase): { title: string; count: number };
     note(s: Session, phase: PlanPhase, p: Record<string, unknown>): string;
     handOver(phaseId: number, handover: unknown, looks: unknown, gaps: string): void;
+    takeItems(phaseId: number, itemIds: number[]): void;
   } | null = null;
 
   stop() {
@@ -708,6 +715,7 @@ export class Orchestrator {
       const fixStep = change.kind === 'fix_blocker' ? ids[plan.steps.findIndex((st) => st.id === undefined)] : null;
       this.store.addPlanChange(o.session_id, { kind: change.kind, decided_by: 'orchestrator', summary, reason: change.reason, verification: change.verification || null, step_id: fixStep });
       if (carried) plan.steps.forEach((st, i) => st.id === undefined && this.store.setCarried(ids[i], carried));
+      this.takeItems(o.session_id);
       return ids;
     });
     this.sessions.systemNote(s.id, `Plan changed without approval (${CHANGE_WORDS[change.kind]}): ${summary}. Why: ${change.reason}${change.verification ? ` Verified by: ${change.verification}` : ''}`);
@@ -978,7 +986,10 @@ export class Orchestrator {
     if (o.phase === 'run' && o.proposal) return this.approveChange(o);
     if (o.phase !== 'plan') throw new SessionError(o.phase === 'run' ? 'The plan is already approved.' : 'This orchestration is closed.', 409);
     if (!o.steps.length) throw new SessionError('There is no plan to approve yet.', 409);
-    this.store.updateOrchestration(sessionId, { plan_approved: true, phase: 'run' });
+    this.store.db.tx(() => {
+      this.store.updateOrchestration(sessionId, { plan_approved: true, phase: 'run' });
+      this.takeItems(sessionId);
+    });
     this.sessions.systemNote(sessionId, 'Plan approved.');
     this.emit(sessionId);
     this.wake(sessionId, 'The owner approved the plan.');
@@ -999,6 +1010,7 @@ export class Orchestrator {
       this.store.replaceSteps(o.session_id, plan.steps);
       this.store.updateOrchestration(o.session_id, { plan_md: plan.plan_md, proposal: null });
       this.store.addPlanChange(o.session_id, { kind: 'approved', decided_by: 'owner', summary: p.summary, reason: '', verification: null, step_id: null });
+      this.takeItems(o.session_id);
     });
     this.sessions.systemNote(o.session_id, 'Plan change approved.');
     this.applyCheckLevels(o.session_id);

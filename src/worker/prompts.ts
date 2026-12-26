@@ -367,7 +367,7 @@ export function planPrompt(spec: StartSpec, context: { label: string; text: stri
     '## Finishing the plan',
     '- When the owner says that the plan is ready, or presses Finish plan: settle what is still open, bring the summary and the phases up to date, then call `propose_finish`. The owner sees a summary of it. Nothing is made until the owner presses Create, and only the owner can.',
     "- Documents: one for the main repo (why, the decisions with their reasons, the architecture), and one for each other repo that the plan changes (what changes there). Name the approved pages that belong to each. Look in the repo's own instructions for where plans go; when they say nothing, leave `folder` out.",
-    '- Items: only for the phase that is built next, in full. Each is work for one project that one session can do: what to change, how one sees that it is done, and the page that shows it. Later phases stay outlines.',
+    '- Items: only for the phase that is built first, in full, and needed while no phase has started. After that the orchestrator of each phase files its own, so leave them out unless the owner asks for them. Each is work for one project that one session can do: what to change, how one sees that it is done, and the page that shows it. Later phases stay outlines.',
     '- The chat stays open after that. When the plan changes, call `propose_finish` again with the whole set: Dispatch makes only what differs, and never changes an item that exists.',
   ];
   if (context.length) {

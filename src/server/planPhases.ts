@@ -22,14 +22,23 @@ const line = (s: string) => s.replace(/\s+/g, ' ').trim();
 /** The goal of the orchestration that builds a phase: all that the plan says about it, and where its documents are. */
 export function phaseGoal(plan: Plan, phase: PlanPhase, documents: string[]): string {
   const notes = phase.notes.filter((n) => !n.done);
+  // the last one that is done; what those before it left is in the documents
+  const before = plan.phases.findLast((p) => p.position < phase.position && p.status === 'done');
+  const left = before?.handover;
   const later = plan.phases.filter((p) => p.position > phase.position && p.status !== 'dropped' && p.status !== 'done');
   return [
     `Phase ${phase.position} of ${plan.phases.length} of the plan "${line(plan.title)}": ${line(phase.title)}`,
     phase.goal && `Goal: ${phase.goal}`,
     phase.outline_md && `What it changes:\n${phase.outline_md}`,
     phase.done_when && `Done when: ${phase.done_when}`,
+    left && [
+      `What the phase before it left for you (phase ${before.position}, "${line(before.title)}"):`,
+      `- What was built: ${left.built}`,
+      left.differs && `- What differs from the plan: ${left.differs}`,
+      left.next && `- What you must know: ${left.next}`,
+    ].filter(Boolean).join('\n'),
     notes.length && `Notes from the planning:\n${notes.map((n) => `- ${line(n.text)}`).join('\n')}`,
-    phase.items.length && `Its items are in the trackers already; plan with these:\n${phase.items.map((i) => `- ${i.key} ${line(i.title)}`).join('\n')}`,
+    phase.items.length ? `Its items are in the trackers already; plan with these:\n${phase.items.map((i) => `- ${i.key} ${line(i.title)}`).join('\n')}` : 'It has no items yet. Ask me what is open, file the items it needs, then plan them.',
     documents.length && `Read the plan's documents first. They have the reasons, the decisions and the approved pages:\n${documents.map((d) => `- ${d}`).join('\n')}`,
     later.length && `Build this phase only. These come later: tell me when something belongs to one of them, and do not build it now.\n${later.map((p) => `- ${p.position}. ${line(p.title)}`).join('\n')}`,
   ].filter(Boolean).join('\n\n');
@@ -158,6 +167,8 @@ export class PlanPhases {
   /** The phase runs, and its orchestration is made, in one transaction; `also` goes with it. */
   private begin(phase: PlanPhase, input: Input, startedBy: string | null, also?: () => void): Orchestration {
     this.records.mayMove(phase.id, 'running');
+    const waits = this.unanswered(phase);
+    if (waits) throw new SessionError(waits, 409);
     return this.orchestrator.start(input, startedBy, undefined, (s) => {
       this.records.run(phase.id, s.id);
       also?.();
@@ -188,7 +199,8 @@ export class PlanPhases {
     const open = this.open(this.records.get(plan_id));
     const closed = this.finishes.closedDocuments(plan_id);
     const half = this.finishes.halfWritten(plan_id);
-    const not = closed.length ? this.closedReview(closed) : half.length ? this.notWritten(half) : this.changedText(id);
+    // a change that waits can still be answered while the reviews are open
+    const not = closed.length ? this.closedReview(closed) : half.length ? this.notWritten(half) : this.changedText(id) ?? (open.length ? null : this.unanswered(phase));
     if (not) {
       made();
       return this.giveUp(phase, not);
@@ -235,6 +247,11 @@ export class PlanPhases {
   private changedText(phaseId: number): string | null {
     const parts = this.records.notApproved(phaseId);
     return parts.length ? `Claude changed its ${parts.join(' and ')} after you pressed "Create and start". Read it, then start it.` : null;
+  }
+
+  /** A change that the orchestrator of an earlier phase proposed: the owner answers it before the phase starts. Null: none waits. */
+  private unanswered(phase: PlanPhase): string | null {
+    return this.records.get(phase.plan_id).changes.some((c) => c.phase_id === phase.id) ? `Answer Claude's change to phase ${phase.position} first.` : null;
   }
 
   private notWritten = (repos: string[]) => `The documents in ${repos.join(' and ')} are not written to the end.`;

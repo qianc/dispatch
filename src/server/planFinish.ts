@@ -38,7 +38,7 @@ const finishInput = z.object({
 });
 
 /** What the agent gets when the owner presses Finish plan. */
-export const FINISH_ASK = 'I pressed "Finish plan". If something still has to be decided before the plan can be written down, ask me now. Else check that the title, the summary, the main repo and the phases are right, and call propose_finish: a document for the main repo and for each other repo that changes, and the items of the next phase, in full.';
+export const FINISH_ASK = 'I pressed "Finish plan". If something still has to be decided before the plan can be written down, ask me now. Else check that the title, the summary, the main repo and the phases are right, and call propose_finish: a document for the main repo and for each other repo that changes, and while no phase has started also the items of the first one, in full (after that, the orchestrator of each phase files its own).';
 
 /** Told in a documents batch that Dispatch writes in again. */
 export const HALF = 'Dispatch changes these files: nothing of them is merged before they are whole.';
@@ -126,7 +126,9 @@ export class PlanFinishes {
     const again = items.find((x, i) => items.findIndex((y) => y.project_key === x.project_key && oneTitle(y.item.title) === oneTitle(x.item.title)) !== i);
     if (again) throw new Error(`"${again.item.title}" is in your items twice.`);
     if (!phase && items.length) throw new Error(`Phase ${plan.phases.find((x) => x.status === 'running')!.position} runs, so there are no new items to make now. Note them on the phase they are for, and leave \`items\` out.`);
-    if (phase && !items.length && !phase.items.length) throw new Error(`Phase ${phase.position} "${phase.title}" would have no items. Give them in full: it is the phase that is built next.`);
+    // later the orchestrator of each phase files its own, with what the phases before it taught
+    const under = plan.phases.some((x) => x.status === 'running' || x.status === 'done');
+    if (phase && !under && !items.length && !phase.items.length) throw new Error(`Phase ${phase.position} "${phase.title}" would have no items. Give them in full: it is the phase that is built next.`);
 
     // only what is not there yet
     const made = this.db.all<{ title: string; now: string; project_id: number; phase_id: number }>('SELECT x.title, i.title AS now, i.project_id, x.phase_id FROM plan_phase_items x JOIN plan_phases p ON p.id = x.phase_id JOIN items i ON i.id = x.item_id WHERE p.plan_id = ?', plan.id);

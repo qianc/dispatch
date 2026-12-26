@@ -451,6 +451,13 @@ export class PlanRecords {
     return gaps && `${gaps[0].toUpperCase()}${gaps.slice(1)}.`;
   }
 
+  /** Items that its orchestrator plans with become the phase's, but for those of another phase. No new version: the plan says what it said. */
+  takeItems(phaseId: number, itemIds: number[]) {
+    if (!itemIds.length) return;
+    for (const it of this.store.itemsByIds([...new Set(itemIds)])) this.db.run('INSERT INTO plan_phase_items (phase_id, item_id, title) VALUES (?, ?, ?) ON CONFLICT (item_id) DO NOTHING', phaseId, it.id, it.title);
+    this.changed(this.phase(phaseId).plan_id);
+  }
+
   /** The owner moves what is left of a phase, with its open items, to one that has not started; null: to a new one right after it. */
   moveRest(phaseId: number, into: number | null) {
     const p = this.phase(phaseId);

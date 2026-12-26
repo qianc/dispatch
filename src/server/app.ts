@@ -270,6 +270,7 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
     },
     note: (s, phase, p) => plans.note(s, phase.plan_id, p),
     handOver: (id, handover, looks, gaps) => records.handOver(id, handover, looks, gaps),
+    takeItems: (id, itemIds) => records.takeItems(id, itemIds),
   };
   janitor.planRepos = (s) => plans.repos(s);
   const ctx: Ctx = { cfg, store, auth, access, devices, users, identities, secretKeyFile: secretKey.generatedFile, bus, hub, workers, hosted, sessions, github, notifier, attachments, janitor, scheduler, orchestrator, plans, records, finishes, phases, version, updates };
