@@ -751,7 +751,8 @@ export interface MergeEvent {
   id: number;
   session_id: number;
   pr_id: number | null;
-  kind: 'asked_update' | 'resolve_conflicts' | 'manual_merge';
+  /** `merged`: how a PR was merged, in words (DISP-334); not among the times the owner's hands were needed */
+  kind: 'asked_update' | 'resolve_conflicts' | 'manual_merge' | 'merged';
   detail: string | null;
   created_at: string;
 }

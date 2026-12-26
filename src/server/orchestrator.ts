@@ -3,7 +3,7 @@
 // its scope, the owner's approval of the plan, the order of the steps and the number at once.
 import type { StartSpec } from '../shared/protocol.ts';
 import { autoMergePending, failureReason, finishGaps, finishedAttention, phaseAttention } from '../shared/attention.ts';
-import { FINAL_STATUSES, type BranchFile, type CheckLevel, minorChangeInput, orchestratorDefaults, orchestratorModel, planInput, proposedItemSchema, sessionStatusWords, type OrchestratorDefaults, type Attention, type DeployState, type Item, type LiveEvent, type NotifyOwner, type Orchestration, type OrchestrationPatch, type OrchestrationStep, type PendingInput, type PlanPhase, type PlanProposal, type Project, type StepOffer, type Repo, type RunOptions, type Schedule, type Session, type StepState } from '../shared/types.ts';
+import { FINAL_STATUSES, type BranchFile, type CheckLevel, minorChangeInput, orchestratorDefaults, orchestratorModel, planInput, proposedItemSchema, sessionStatusWords, type OrchestratorDefaults, type Attention, type DeployState, type Item, type LiveEvent, type NotifyOwner, type Orchestration, type OrchestrationPatch, type OrchestrationStep, type PendingInput, type PlanPhase, type PlanProposal, type Project, type PullRequest, type StepOffer, type Repo, type RunOptions, type Schedule, type Session, type StepState } from '../shared/types.ts';
 import type { z } from 'zod';
 import type { orchestrationInput } from '../shared/types.ts';
 import { cleanTitle, firstWordsTitle } from '../shared/orchestrationTitle.ts';
@@ -2052,7 +2052,7 @@ export class Orchestrator {
       else this.tellOwner(orchId, { title: `${title}: step ${step.position} failed`, body: `${note}${/[.!?]$/.test(note ?? '') ? '' : '.'}${heldText}`.slice(0, 180), url: `/s/${orchId}`, tag: `orch-failed-${step.id}`, session_id: orchId, source: 'orchestrator.stepFailed' });
     } else if (state === 'done' && step.state !== 'done') {
       const completed = merged && this.completeQuietly(o, step, child);
-      events.push(`${name}: ${merged ? 'merged' : `done (${note})`}.${completed ? ' Its session is completed, and the owner was not told: check its result against the step and its items\' "Done when".' : ''}`);
+      events.push(`${name}: ${merged ? this.mergedText(prs) : `done (${note})`}.${completed ? ' Its session is completed, and the owner was not told: check its result against the step and its items\' "Done when".' : ''}`);
     } else if (state === 'review' && (step.state !== 'review' || note !== step.note)) {
       // a stopped merge: each new stop is the orchestrator's first while it has messages left; the owner is asked if it does not act (DISP-265)
       const left = Orchestrator.MAX_MESSAGES - step.messages_sent;
@@ -2072,6 +2072,15 @@ export class Orchestrator {
     if (events.length) this.wake(orchId, ...events);
     // no pull request after its turn: news only if it stays so (the batch often opens one a moment later)
     this.noPullRequestLater(this.store.step(step.id)!);
+  }
+
+  /** "merged", and how (DISP-334): by Dispatch or by hand, and whether a stop it was told about is over. */
+  private mergedText(prs: PullRequest[]): string {
+    const hows = prs.filter((p) => p.state === 'merged').flatMap((p) => {
+      const how = this.store.mergedHow(p.id);
+      return how ? [{ name: `${p.repo_full_name.split('/').pop()} ${p.local ? `branch ${p.head_ref}` : `PR #${p.number}`}`, how }] : [];
+    });
+    return hows.length > 1 ? `merged. ${hows.map((h) => `${h.name}: ${h.how}`).join('. ')}` : ['merged', ...hows.map((h) => h.how)].join(' ');
   }
 
   /**

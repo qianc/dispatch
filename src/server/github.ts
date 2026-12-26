@@ -1057,6 +1057,9 @@ export class GitHub {
     if (only && hostedReview) return note(only);
     if (only && repo.generate_command) return note(`${only}. ${GENERATE_NEEDS_WORKER.slice(0, -1)}`);
     const mergeHow = only ? 'github' : how;
+    // for its orchestrator (DISP-334): its own merge, though a check that only reports is red
+    const red = checks.filter((c) => !deciding.includes(c) && ciStateOf([c]) === 'failure').map((c) => c.name);
+    this.mergedBy.set(pr.id, `by Dispatch (auto-merge)${red.length ? `; red, but not required: ${red.join(', ')}` : ''}`);
     let res: Awaited<ReturnType<GitHub['merge']>>;
     try {
       // pinned to the head whose checks were read (DISP-210): GitHub refuses it if the branch moved on
@@ -1105,6 +1108,11 @@ export class GitHub {
     const before = this.store.prs({ session_id: s.id }).find((x) => x.repo_id === repo.id && x.number === row.number);
     const state = row.state;
     const pr = this.store.upsertPr({ ...row, session_id: s.id, repo_id: repo.id });
+    if (state === 'merged' && before?.state !== 'merged') {
+      const how = this.mergedBy.get(pr.id) ?? (pr.local ? 'in the repo, not by Dispatch' : 'on GitHub, not by Dispatch');
+      this.mergedBy.delete(pr.id);
+      this.store.addMergeEvent(s.id, 'merged', pr.id, `${how}${before?.blocked ? `. It had stopped before (${before.blocked}): that is over` : ''}`);
+    }
     this.bus.emit({ t: 'pr', pr });
     // a hosted repo's PR merged on GitHub: its default branch here follows
     if (repo.kind === 'hosted' && row.number > 0 && state === 'merged' && before?.state !== 'merged') await this.pullUpstream(repo, s);
@@ -1187,6 +1195,8 @@ export class GitHub {
 
   /** PRs being merged now (auto or by the owner), with the repo's check: the inbox shows them as merging. */
   readonly mergingNow = new Set<number>();
+  /** Who merges a PR through Dispatch, in words, until the PR is recorded as merged (DISP-334). */
+  private mergedBy = new Map<number, string>();
 
   /** A merge is in flight: a restart of the server now would cut it off (DISP-112). */
   busy() {
@@ -1234,12 +1244,17 @@ export class GitHub {
       if (how === 'local' || pr.local) throw refused(NO_SESSION);
     }
     this.mergingNow.add(prId);
+    if (!this.mergedBy.has(prId)) this.mergedBy.set(prId, 'by the owner, in Dispatch');
     this.bus.emit({ t: 'pr', pr });
+    let ok = false;
     try {
       const res = await this.mergeOpen(pr, how, method, caller, sha);
+      ok = res.ok;
       if (res.ok) this.deploy(pr);
       return res;
     } finally {
+      // merged, but GitHub does not show it yet: kept for the sync that sees it
+      if (!ok) this.mergedBy.delete(prId);
       this.mergingNow.delete(prId);
       this.bus.emit({ t: 'pr', pr: this.store.pr(prId)! });
     }
