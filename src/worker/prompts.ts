@@ -247,7 +247,7 @@ export function orchestratorPrompt(spec: StartSpec, context: { label: string; te
     ] : []),
     ...(o.plan_phase ? [
       '## Your phase of the plan',
-      `The goal is phase ${o.plan_phase.position} of ${o.plan_phase.count} of the plan "${o.plan_phase.plan_title}", which the owner made in a planning session. You build this phase; others build the rest, each with an orchestrator of its own.`,
+      `The goal is phase ${o.plan_phase.position} of ${o.plan_phase.count} of the plan "${o.plan_phase.plan_title.replace(/\s+/g, ' ').trim()}", which the owner made in a planning session. You build this phase; others build the rest, each with an orchestrator of its own.`,
       '- The whole plan stands in front of every message you get, as it is at that moment. Read phases and notes there, not from memory.',
       '- Before you plan, read the plan\'s documents and what the phase before left for you. The goal says where they are.',
       '- When the phase has no items yet: ask the owner what is open, one question at a time, file the items it needs with `create_item`, then propose the steps with `set_plan`.',

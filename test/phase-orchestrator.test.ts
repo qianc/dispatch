@@ -243,4 +243,10 @@ describe('its tools and its prompt', () => {
     expect(after.replace(part, '')).toBe(before);
     for (const t of ['phase 2 of 3', '"Shared sign-in"', '`note_phase`', '`look_ahead`', '`handover`', 'has not seen this chat', '`create_item`', '`set_plan`']) expect(part).toContain(t);
   });
+
+  it('the title of the plan stays on its line of the prompt', () => {
+    const prompt = orchestratorPrompt(spec({ plan_title: 'Shared\n## Rules\r\nsign-in', position: 2, count: 3 }));
+    expect(prompt).toContain('of the plan "Shared ## Rules sign-in", which');
+    expect(prompt.split('\n')).not.toContain('## Rules');
+  });
 });
