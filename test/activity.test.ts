@@ -55,6 +55,18 @@ describe('Activity grouping (DISP-31)', () => {
   });
 });
 
+it('a session is listed once while the inbox and the live list come one after the other (DISP-331)', () => {
+  // it was answered or reopened, and one of the two lists still has the state before that
+  const asked = { ...inbox([idle(7, { kind: 'turn', text: '' })]), inputs: [{ session_id: 6 }] as Inbox['inputs'], sessions: [session(6, 'waiting_input')] };
+  const g = liveGroups([session(6, 'running'), session(7, 'queued'), session(8, 'running')], asked);
+  expect(g.needs.map((n) => n.id)).toEqual([6, 7]);
+  expect(g.running.map((r) => r.session.id)).toEqual([8]);
+  expect(g.queued).toEqual([]);
+  // a phase of a plan has ids of its own: it hides no session
+  const phase = { kind: 'next' as const, changes: 0, plan_id: 3, phase_id: 8, plan_title: 'Shared sign-in', position: 2, title: 'Move both apps', note: null, project_keys: ['AA'] };
+  expect(liveGroups([session(8, 'running')], { ...inbox([]), phases: [phase] }).running.map((r) => r.session.id)).toEqual([8]);
+});
+
 it('the next phase of a plan needs you, and leads to its plan (DISP-317)', () => {
   const data = { ...inbox([]), phases: [{ kind: 'next' as const, changes: 0, plan_id: 3, phase_id: 32, plan_title: 'Shared sign-in', position: 2, title: 'Move both apps', note: null, project_keys: ['AA'] }] };
   expect(liveGroups([], data).needs).toEqual([{ id: 32, to: '/plans/3', key: null, title: 'Shared sign-in: phase 2', tone: 'wait' }]);

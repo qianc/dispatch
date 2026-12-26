@@ -306,6 +306,8 @@ for (const size of [{ width: 390, height: 664 }, { width: 1280, height: 800 }]) 
     const box = page.getByLabel('Message');
     const text = 'what i meant is that we should loosen a bit on the limitations in @WRP so that the agent actually can edit these things as well, and we do not get comments only, and this goes on until it wraps onto a third line';
     await box.fill(text);
+    // the tag is one only once the projects are here
+    await expect(page.locator('[data-chip]')).toBeAttached();
     const laid = await box.evaluate((el: HTMLTextAreaElement) => {
       const back = el.previousElementSibling as HTMLElement;
       const chip = back.querySelector('[data-chip]') as HTMLElement;
@@ -454,8 +456,8 @@ test('projects get a colour and an icon, shown in the list', async ({ page }) =>
   await page.getByRole('radio', { name: 'teal' }).click();
   await page.getByRole('radio', { name: 'slides' }).click();
   await expect(page.getByRole('radio', { name: 'slides' })).toHaveAttribute('aria-checked', 'true');
-  const p = await (await page.request.get('/api/projects/LOOK')).json();
-  expect(p).toMatchObject({ color: 'teal', icon: 'slides' });
+  // the page shows the choice before the server has it
+  await expect.poll(async () => (await page.request.get('/api/projects/LOOK')).json()).toMatchObject({ color: 'teal', icon: 'slides' });
   // a name that is not on the list is refused
   expect((await page.request.patch('/api/projects/LOOK', { data: { color: 'chartreuse' } })).status()).toBe(400);
   await page.getByRole('link', { name: 'Projects' }).click();
@@ -576,10 +578,10 @@ test('phone: an item key in a proposal card opens the item page, Back returns to
   await expect(page.getByRole('button', { name: /Start batch/ })).toBeVisible();
   // read a little further up the chat, so it is not just pinned to the newest message
   const area = page.locator('.scroll-area');
-  await area.evaluate((el) => (el.scrollTop = el.scrollHeight - el.clientHeight - 150)); // more than near the bottom
+  // more than near the bottom; again while the chat still grows (its items load) and is too short to scroll that far
+  await expect.poll(() => area.evaluate((el) => (el.scrollTop = el.scrollHeight - el.clientHeight - 150, el.scrollTop))).toBeGreaterThan(0);
   await expect(page.getByRole('button', { name: 'Show PKM-2' })).toBeInViewport();
   const scrolled = await area.evaluate((el) => el.scrollTop);
-  expect(scrolled).toBeGreaterThan(0);
   const cardTop = async () => (await page.getByText('Proposed batch').boundingBox())!.y;
   const before = await cardTop();
   await page.getByRole('button', { name: 'Show PKM-2' }).click();
