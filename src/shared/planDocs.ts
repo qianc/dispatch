@@ -35,10 +35,11 @@ export function docPathProblem(path: string): string | null {
   return null;
 }
 
-/** Where a plan's documents go when the repo's instructions say nothing else. `date`: an ISO date or time. */
-export function docsFolder(date: string, title: string): string {
+/** Where a plan's documents go when the repo's instructions say nothing else, with the date in the server's time zone (DISP-325). */
+export function docsFolder(at: Date, title: string): string {
   const slug = title.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50).replace(/-$/, '');
-  return `docs/plans/${date.slice(0, 10)}-${slug || 'plan'}`;
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `docs/plans/${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}-${slug || 'plan'}`;
 }
 
 const line = (s: string) => s.replace(/\s+/g, ' ').trim();

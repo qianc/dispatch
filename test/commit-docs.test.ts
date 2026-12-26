@@ -205,6 +205,72 @@ describe.each([['GitHub', () => github()], ['local', () => local()], ['hosted', 
   });
 });
 
+// DISP-335: somebody amends or rebases the branch of an open review, and pushes it with force
+describe.each([['GitHub', () => github()], ['hosted', hosted], ['local, in a clone', () => local(undefined, { worktree_from: 'clone' })]] as const)('the branch of an open review that was rewritten in a %s repo', (_name, make) => {
+  const kept = (blobs: Record<string, string>) => Object.fromEntries(Object.entries(blobs).map(([path, blob]) => [path, [blob]]));
+  const NEXT: Extra = { files: [file('README.md', '# Two\n'), FILES[1]], replaces: MINE };
+  /** the branch is one new commit on `onto`, with this text in the document */
+  const rewrite = (p: Place, text: string, onto = 'main') => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsp-docs-rewrite-'));
+    git(dir, 'clone', '-q', p.git('rev-parse', '--absolute-git-dir'), 'x');
+    const x = (...a: string[]) => git(join(dir, 'x'), ...a);
+    x('checkout', '-q', '-B', 'mine', `origin/${onto}`);
+    x('checkout', '-q', `origin/${BRANCH}`, '--', FOLDER);
+    writeFileSync(join(dir, 'x', FOLDER, 'README.md'), text);
+    x('add', '-A');
+    x('commit', '-qm', 'Rewritten');
+    p.git('fetch', '-q', join(dir, 'x'), `+mine:refs/heads/${BRANCH}`);
+    return p.git('rev-parse', BRANCH);
+  };
+
+  it('only its history: the update goes on from there', async () => {
+    const p = (open = await make());
+    const { blobs } = await write(p);
+    p.git('branch', 'newer', p.git('commit-tree', 'main^{tree}', '-p', 'main', '-m', 'newer'));
+    const at = rewrite(p, '# Shared sign-in\n', 'newer');
+    const { sha } = await write(p, { ...NEXT, wrote: kept(blobs!) });
+    expect(sha).toBe(p.git('rev-parse', BRANCH));
+    expect(p.git('rev-parse', `${BRANCH}^`)).toBe(at);
+    expect(p.git('show', `${BRANCH}:${FOLDER}/README.md`)).toBe('# Two');
+  });
+
+  it('with a change in a document: the owner is asked, and it goes on when they gave it up', async () => {
+    const p = (open = await make());
+    const { blobs } = await write(p);
+    const at = rewrite(p, '# Mine\n');
+    const wrote = kept(blobs!);
+    const { edited } = await write(p, { ...NEXT, wrote });
+    expect(edited).toMatchObject([{ path: 'README.md', diff: expect.stringContaining('+# Mine') }]);
+    expect(p.git('rev-parse', BRANCH)).toBe(at);
+    wrote['README.md'].push(edited![0].blob);
+    expect((await write(p, { ...NEXT, wrote })).sha).toBe(p.git('rev-parse', BRANCH));
+    expect(p.git('rev-parse', `${BRANCH}^`)).toBe(at);
+  });
+
+  it.each([['another file', 'b.txt'], ['a document', `${FOLDER}/README.md`]])('while the checkout has a change of %s that is not there: it stops, and nothing is lost', async (_n, path) => {
+    const p = (open = await make());
+    const { blobs } = await write(p);
+    const wt = p.ws.repoDir(9, p.repo);
+    writeFileSync(join(wt, path), 'only here\n');
+    git(wt, 'add', '-A');
+    git(wt, 'commit', '-qm', 'Only here');
+    const head = git(wt, 'rev-parse', 'HEAD');
+    const at = rewrite(p, '# Shared sign-in\n');
+    await expect(write(p, { ...NEXT, wrote: kept(blobs!) })).rejects.toThrow(`was rewritten in app since, and the checkout here has changes that are not in it: ${path}. Merge or close that review`);
+    expect([git(wt, 'rev-parse', 'HEAD'), p.git('rev-parse', BRANCH)]).toEqual([head, at]);
+  });
+
+  it('while a document is being changed in the checkout: it stops, and that stays', async () => {
+    const p = (open = await make());
+    const { blobs } = await write(p);
+    const at = join(p.ws.repoDir(9, p.repo), FOLDER, 'README.md');
+    writeFileSync(at, 'not committed\n');
+    rewrite(p, '# Mine\n');
+    await expect(write(p, { ...NEXT, wrote: kept(blobs!) })).rejects.toThrow('was rewritten in app since');
+    expect(readFileSync(at, 'utf8')).toBe('not committed\n');
+  });
+});
+
 describe('in a review that is open, in its workspace (DISP-328)', () => {
   const NEXT: Extra = { files: [file('README.md', '# Two\n'), FILES[1]], replaces: MINE };
   const kept = (blobs: Record<string, string>) => Object.fromEntries(Object.entries(blobs).map(([path, blob]) => [path, [blob]]));
