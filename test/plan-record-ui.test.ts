@@ -2,20 +2,20 @@
 import { createElement } from 'react';
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PhaseStatus, Plan, PlanFinish, PlanFinishStep, PlanPhase } from '../src/shared/types.ts';
+import type { PhaseChange, PhaseStatus, Plan, PlanFinish, PlanFinishStep, PlanPhase } from '../src/shared/types.ts';
 import { apply } from '../web/src/live.ts';
-import { finishLines, itemFacts, planLine } from '../web/src/planRecord.ts';
+import { finishLines, itemFacts, planLine, startLimit } from '../web/src/planRecord.ts';
 import { renderPage, stubBrowser, textOf } from './web-render.ts';
 
 vi.mock('../web/src/wide.ts', () => ({ useWide: () => false, useVeryWide: () => false }));
 
 const phase = (position: number, status: PhaseStatus, extra: Partial<PlanPhase> = {}): PlanPhase => ({
   id: 30 + position, plan_id: 3, position, title: `Phase title ${position}`, goal: `Goal ${position}`, outline_md: `- Outline ${position}`, done_when: `Done when ${position}`,
-  status, dropped_reason: null, notes: [], item_ids: [], items: [], orchestration_id: null, start_when_merged: false, start_note: null, next_up: false, ended: null, ...extra,
+  status, dropped_reason: null, notes: [], item_ids: [], items: [], orchestration_id: null, start_when_merged: false, start_note: null, next_up: false, ended: null, handover: null, looked: [], ...extra,
 });
 const plan = (state: Plan['state'], statuses: PhaseStatus[], extra: Partial<Plan> = {}): Plan => ({
   id: 3, session_id: 7, title: 'Shared sign-in', summary_md: 'Why we do it', project_keys: ['AA', 'BB'], main_repo_id: null, state, version: 4,
-  phases: statuses.map((s, i) => phase(i + 1, s)), documents: [], proposal: null, removal: null, can_edit: true, start: null, ...extra,
+  phases: statuses.map((s, i) => phase(i + 1, s)), documents: [], proposal: null, removal: null, changes: [], can_edit: true, start: null, documents_behind: [], ...extra,
 });
 
 describe('the one line of a plan', () => {
@@ -118,7 +118,7 @@ describe('Finish on the page of a plan', () => {
   const item = (project_key: string, title: string) => ({ project_key, item: { type: 'backlog' as const, title, body_md: '', importance: 2, effort: null, labels: [], modules: [] } });
   const step = (ref: string, state: PlanFinishStep['state'] = 'waiting', error: string | null = null): PlanFinishStep => ({ ref, kind: ref.startsWith('doc') ? 'documents' : 'item', label: ref, state, error, url: null });
   const finish = (steps: PlanFinishStep[], extra: Partial<PlanFinish> = {}): PlanFinish => ({
-    id: 9, plan_version: 4, phase_id: 31, running: false, documents: [doc(1, 'acme/app', true), doc(2, 'acme/api'), doc(3, 'acme/web')], items: [item('AA', 'One'), item('AA', 'Two'), item('BB', 'Three')], steps, ...extra,
+    id: 9, plan_version: 4, phase_id: 31, running: false, again: false, documents: [doc(1, 'acme/app', true), doc(2, 'acme/api'), doc(3, 'acme/web')], items: [item('AA', 'One'), item('AA', 'Two'), item('BB', 'Three')], steps, ...extra,
   });
   const all = ['doc:1', 'doc:2', 'doc:3', 'item:0', 'item:1', 'item:2'];
 
@@ -166,6 +166,45 @@ describe('Finish on the page of a plan', () => {
     expect(await at({}, finish([step('doc:1', 'made'), step('doc:2', 'failed', 'Worker away')]))).toMatch(/It stopped.*Worker away.*1 of 2 made/);
     // stopped, and the plan changed since: say both
     expect(await at({ version: 5 }, finish([step('doc:1', 'made'), step('doc:2', 'failed', 'Worker away')]))).toMatch(/The plan changed.*Finish plan/);
+    // Dispatch's own: Claude has no part in it, also on a plan that is closed
+    const own = finish([step('doc:1', 'failed', 'Worker away')], { again: true, items: [] });
+    expect(await at({ state: 'closed' }, own)).toMatch(/Writing the documents stopped halfway.*Worker away.*See why, and go on/);
+    expect(await at({ state: 'closed', version: 5, documents_behind: ['acme/app'] }, own)).toMatch(/Writing the documents stopped halfway.*The plan changed.*Update the documents.*Put it away/);
+    // the plan is again as the documents say it: nothing to update, and still a way out
+    expect(await at({ state: 'closed', version: 5 }, own)).toMatch(/The plan changed.*Put it away/);
+    // cut off before its first step was through
+    expect(await at({ state: 'closed' }, { ...own, steps: [step('doc:1')] })).toContain('Writing the documents stopped halfway');
+  });
+
+  it('has a way on from a proposal of Claude\'s that the plan went past, also on a closed plan', async () => {
+    const behind = { version: 5, documents_behind: ['acme/app'] };
+    const documents = [{ project_key: 'AA', session_id: 40, prs: [] }];
+    const old = finish(all.map((r) => step(r)));
+    const half = finish([step('doc:1', 'made'), step('doc:2', 'failed', 'Worker away')]);
+    const update = 'Update the documents';
+    const open = await show(plan('open', ['ready'], { ...behind, documents, proposal: old }));
+    expect(open).toMatch(/Finish plan.*Update the documents/);
+    expect(await show(plan('open', ['ready'], { version: 5, documents, proposal: old }))).not.toContain(update);
+    expect(await show(plan('open', ['ready'], { ...behind, documents, proposal: half }))).toMatch(/It stopped halfway.*Finish plan.*Update the documents.*Put it away/);
+    const closed = await show(plan('closed', ['done'], { ...behind, documents, proposal: old }));
+    expect(closed).not.toContain('Finish plan');
+    expect(closed.split(update)).toHaveLength(2);
+    const stopped = await show(plan('closed', ['done'], { ...behind, documents, proposal: half }));
+    expect(stopped).toMatch(/It stopped halfway.*Update the documents.*Put it away/);
+    expect(stopped).not.toContain('Claude proposes the rest again');
+    expect(stopped.split(update)).toHaveLength(2);
+    // what becomes of the proposal stands beside each of them, and beside none that replaces nothing
+    const says = "The update puts Claude's proposal away: what that had not made yet is not made.";
+    for (const text of [open, closed, stopped]) expect(text.split(says)).toHaveLength(2);
+    expect(await show(plan('closed', ['done'], { ...behind, documents }))).not.toContain(says);
+    expect(await show(plan('closed', ['done'], { ...behind, documents, proposal: { ...half, again: true } }))).not.toContain(says);
+    for (const proposal of [old, half]) expect(await show(plan('closed', ['done'], { ...behind, documents, proposal, can_edit: false }))).not.toMatch(/Update the documents|Put it away/);
+  });
+
+  it('says with what cost limit the phase would start', () => {
+    const p = plan('open', ['ready', 'outline']);
+    expect(startLimit(p)).toBe('It starts without a cost limit. To set one, press Create, and start the phase from the plan.');
+    expect(startLimit({ ...p, start: { phase_id: 31, goal: 'G', documents_behind: [], input: null, cost_limit_usd: 12 } })).toBe('It starts with the cost limit you set before: $12.00.');
   });
 
   it('shows where the documents are', async () => {
@@ -186,7 +225,7 @@ describe('a phase at work, on the page of a plan', () => {
     return renderPage(createElement(PlanPage), { qc, path: '/plans/3', route: '/plans/:id' });
   };
   const first = (status: PhaseStatus, extra: Partial<PlanPhase> = {}, more: Partial<Plan> = {}) => {
-    const p = plan('open', [status, 'outline'], { start: status === 'ready' ? { phase_id: 31, goal: 'G', documents_behind: [] } : null, ...more });
+    const p = plan('open', [status, 'outline'], { start: status === 'ready' ? { phase_id: 31, goal: 'G', documents_behind: [], input: null, cost_limit_usd: null } : null, ...more });
     Object.assign(p.phases[0], extra);
     return show(p);
   };
@@ -220,9 +259,72 @@ describe('a phase at work, on the page of a plan', () => {
     expect(at).toContain('href="/s/60"');
     expect(textOf(at)).not.toContain('Mark phase done');
     const text = 'Its orchestration ended, but the goal is not fully met: step 2 failed.';
-    const ended = { orchestration_id: 60, ended: { met: false, text } };
-    expect(textOf(await first('running', ended))).toMatch(/not fully met: step 2 failed.*Mark phase done/);
-    expect(textOf(await first('running', ended, { can_edit: false }))).not.toContain('Mark phase done');
+    const ended = { orchestration_id: 60, ended: { met: false, text, choose: true } };
+    const choose = textOf(await first('running', { ...ended, handover: { built: 'The service', differs: '', next: '', left: 'The second app' } }));
+    expect(choose).toMatch(/not fully met: step 2 failed.*The second app.*Go on with it.*Move the rest to a later phase.*Call it done/);
+    expect(choose).not.toContain('Mark phase done');
+    const met = { orchestration_id: 60, ended: { met: true, text: 'Its orchestration reached the goal.', choose: false } };
+    expect(textOf(await first('running', met))).toMatch(/reached the goal.*Mark phase done/);
+    for (const x of [met, ended]) expect(textOf(await first('running', x, { can_edit: false }))).not.toMatch(/Mark phase done|Call it done|Go on with it/);
+  });
+
+  it('shows what a phase that is done left, and what it said of the later ones', async () => {
+    const p = plan('open', ['done', 'ready', 'outline', 'outline']);
+    Object.assign(p.phases[0], {
+      handover: { built: 'The service', differs: 'No tables', next: 'Use the token', left: 'The second app' },
+      looked: [{ phase_id: 32, why: 'Still right', state: 'kept' }, { phase_id: 33, why: 'No tables', state: 'open' }, { phase_id: 34, why: 'Later', state: 'accepted' }],
+    });
+    p.phases[1].looked = [{ phase_id: 34, why: 'Not needed', state: 'lapsed' }, { phase_id: 33, why: 'Fine', state: 'declined' }];
+    expect(textOf(await show(p))).toMatch(/What was built.*The service.*What differs from the plan.*No tables.*What the next phase must know.*Use the token.*Left undone.*The second app.*Looked at the later phases:.*Phase 2 stays: Still right.*Phase 3 should change, and waits for you: No tables.*Phase 4 was changed: Later/);
+    expect(textOf(await show(p))).toMatch(/Phase 4 should have changed, but it was dropped, merged or done before you answered: Not needed.*Phase 3 stays, you kept it as it was: Fine/);
+  });
+
+  it('starts nothing while a change to it waits, and leads to it', async () => {
+    const changes = [change({ phase_id: 31 })];
+    const text = textOf(await first('ready', {}, { changes }));
+    expect(text).toContain('A change waits for you');
+    expect(text).toContain("Answer Claude's change to phase 1 first");
+    expect(text).not.toContain('Start phase 1');
+    // one to another phase holds nothing back
+    expect(textOf(await first('ready', {}, { changes: [change({ phase_id: 32 })] }))).toContain('Start phase 1');
+  });
+
+  it('a closed plan whose documents are behind offers to write them once more', async () => {
+    const closed = (extra: Partial<Plan> = {}) => show(plan('closed', ['done', 'done'], { documents, documents_behind: ['acme/app'], ...extra }));
+    expect(textOf(await closed())).toMatch(/Documents.*The documents in acme\/app do not say yet how the plan ended.*Update the documents/);
+    expect(textOf(await closed({ documents_behind: [] }))).not.toContain('Update the documents');
+    expect(textOf(await closed({ can_edit: false }))).not.toContain('Update the documents');
+  });
+});
+
+const change = (extra: Partial<PhaseChange> = {}): PhaseChange => ({ id: 70, phase_id: 32, from_phase_id: 31, why: 'The tables are gone', title: null, goal: 'New goal', outline_md: null, done_when: 'New end', close_notes: [], moved: [], ...extra });
+
+describe('a change that Claude proposes to a later phase', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const card = async (extra: Partial<PhaseChange> = {}, more: Partial<Plan> = {}) => {
+    vi.resetModules();
+    stubBrowser();
+    const { ChangeCards } = await import('../web/src/components/planChange.tsx');
+    const p = plan('open', ['running', 'outline'], { changes: [change(extra)], ...more });
+    p.phases[1].notes = [{ id: 8, text: 'Keep the redirect', author: 'owner', done: false, created_at: '' }];
+    return renderPage(createElement(ChangeCards, { plan: p }));
+  };
+
+  it('has the new text of each part, with what it says now behind it, and the two answers', async () => {
+    const text = textOf(await card({ close_notes: [8] }));
+    expect(text).toMatch(/Claude proposes to change phase 2 "Phase title 2".*The tables are gone.*Goal.*New goal.*What it says now.*Goal 2.*Done when.*New end.*What it says now.*Done when 2.*It closes this note.*Keep the redirect.*Change phase 2.*Keep it as it is/);
+    expect(text).not.toContain('Outline');
+    expect(text).not.toContain('changed after');
+  });
+
+  it('says which part changed since, by you or by the planning', async () => {
+    expect(textOf(await card({ moved: ['goal'] }))).toMatch(/Goal.*This changed after Claude proposed it\..*Done when/);
+  });
+
+  it('gives nothing to press to somebody who may not', async () => {
+    const text = textOf(await card({}, { can_edit: false }));
+    expect(text).toContain('New goal');
+    expect(text).not.toMatch(/Keep it as it is|Change phase 2/);
   });
 });
 
@@ -231,10 +333,15 @@ it('Needs you has the next phase of a plan, with the way to it and Later', async
   stubBrowser();
   const { Inbox } = await import('../web/src/pages/Inbox.tsx');
   const qc = new QueryClient();
-  const phases = [{ plan_id: 3, phase_id: 32, plan_title: 'Shared sign-in', position: 2, title: 'Move both apps', note: null, project_keys: ['AA', 'BB'] }];
+  const phases = [
+    { kind: 'next', plan_id: 3, phase_id: 32, plan_title: 'Shared sign-in', position: 2, title: 'Move both apps', note: null, changes: 2, project_keys: ['AA', 'BB'] },
+    { kind: 'choose', plan_id: 4, phase_id: 41, plan_title: 'Other plan', position: 1, title: 'One', note: null, changes: 0, project_keys: ['AA'] },
+  ];
   qc.setQueryData(['inbox'], { inputs: [], idle: [], failed: [], prs: [], sessions: [], cleanup: null, phases });
   const html = renderPage(createElement(Inbox), { qc });
-  expect(textOf(html)).toMatch(/Shared sign-in.*Phase 2 is ready to start: Move both apps.*Open the plan.*Later/);
+  expect(textOf(html)).toMatch(/Shared sign-in.*Phase 2 is ready: Move both apps\. Claude proposes 2 changes\..*Open the plan.*Later.*Other plan.*Phase 1 ended, but its goal is not fully met: choose what happens.*Open the plan/);
+  // a choice cannot be put off
+  expect(textOf(html).match(/Later/g)).toHaveLength(1);
   expect(textOf(html)).not.toContain('Nothing needs you');
   expect(html).toContain('href="/plans/3"');
   vi.unstubAllGlobals();

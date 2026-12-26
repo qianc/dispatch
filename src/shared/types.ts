@@ -1329,8 +1329,24 @@ export interface PlanPhase {
   start_note: string | null;
   /** it became ready after another phase ended, and the owner has not said Later */
   next_up: boolean;
-  /** its work ended: whether the goal is met, and that in words. The owner marks it done */
-  ended: { met: boolean; text: string } | null;
+  /** its work ended: whether the goal is met, and that in words. `choose`: it is not, and the owner says what happens */
+  ended: { met: boolean; text: string; choose: boolean } | null;
+  /** what its orchestrator left for whoever goes on; null: it gave none */
+  handover: Handover | null;
+  /** what its orchestrator said of each later phase */
+  looked: PhaseLook[];
+}
+/** What a phase's orchestrator leaves for whoever goes on: what was built, what differs from the plan, what the next phase must know, and what is left of this one. */
+export interface Handover { built: string; differs: string; next: string; left: string }
+/** A later phase it looked at, and why it stays (`kept`) or should change; then what became of that change. `lapsed`: the phase was dropped, merged or done before the owner answered. */
+export interface PhaseLook { phase_id: number; why: string; state: 'kept' | 'open' | 'accepted' | 'declined' | 'replaced' | 'lapsed' }
+/** A change of a later phase that an orchestrator proposes; null: that part stays. */
+export interface PhaseChange {
+  id: number; phase_id: number; from_phase_id: number; why: string;
+  title: string | null; goal: string | null; outline_md: string | null; done_when: string | null;
+  close_notes: number[];
+  /** the parts it changes that say something else now than when it was proposed */
+  moved: ('title' | 'goal' | 'outline_md' | 'done_when')[];
 }
 /** The plan of a planning session: the record that Dispatch keeps; the documents in the repos are its copy. */
 export interface Plan {
@@ -1345,12 +1361,22 @@ export interface Plan {
   /** what the agent proposes to make, until the owner made all of it or put it away */
   proposal: PlanFinish | null;
   removal: PhaseRemoval | null;
+  /** those that wait for the owner */
+  changes: PhaseChange[];
   can_edit: boolean;
-  /** what the start of the ready phase says; `documents_behind`: the repos whose documents do not say what the plan says now */
-  start: { phase_id: number; goal: string; documents_behind: string[] } | null;
+  /** what the start of the ready phase says; `documents_behind`: the repos whose documents do not say what the plan says now; `cost_limit_usd`: of a start without the form */
+  start: { phase_id: number; goal: string; documents_behind: string[]; input: StartInput | null; cost_limit_usd: number | null } | null;
+  /** the same repos, also of a plan that is closed, or that has a proposal */
+  documents_behind: string[];
 }
-/** A phase in Needs you: it is ready, and the one before it ended. */
-export interface InboxPhase { plan_id: number; phase_id: number; plan_title: string; position: number; title: string; note: string | null; project_keys: string[] }
+/** What the owner picked for the start of a phase that waits for its documents. `goal` null: as Dispatch makes it when it starts; so too once the phase says something else than when they typed theirs. */
+export type StartInput = Omit<z.infer<typeof orchestrationInput>, 'goal'> & { goal: string | null };
+/**
+ * A phase in Needs you. `next`: it is ready, and the one before it ended; `choose`: its orchestration is
+ * closed with something left, and the owner says what happens with that. `changes`: how many changes of
+ * the plan's phases wait for the owner.
+ */
+export interface InboxPhase { kind: 'next' | 'choose'; plan_id: number; phase_id: number; plan_title: string; position: number; title: string; note: string | null; changes: number; project_keys: string[] }
 /** A phase the agent asks the owner to drop, or to merge into another one. */
 export interface PhaseRemoval { id: number; phase_id: number; into_phase_id: number | null; reason: string }
 /** The batch that holds a project's documents, and their reviews. `note`: what the owner has to know about the files. */
@@ -1363,6 +1389,8 @@ export interface PlanFinish {
   phase_id: number | null;
   /** it is being made now */
   running: boolean;
+  /** Dispatch's own: the documents again, as the plan is now. Claude did not propose it */
+  again: boolean;
   documents: { repo_id: number; repo: string; main: boolean; folder: string; body_md: string; pages: { name: string; version: number; path: string }[] }[];
   items: { project_key: string; item: ProposedItem; page?: string }[];
   /** `ref`: `doc:<repo id>`, `item:<index in items>` or `start` */
@@ -1378,6 +1406,12 @@ export const phaseInput = z.object({ title: phaseTitle, goal: planText(4000).def
 export const phasePatch = z.object({ title: phaseTitle.optional(), goal: planText(4000).optional(), outline_md: planText(20_000).optional(), done_when: planText(4000).optional() });
 export const planPatch = z.object({ title: z.string().trim().min(1, 'Give the plan a title.').max(200).optional(), summary_md: planText(20_000).optional(), main_repo_id: z.number().int().nullable().optional() });
 export const phaseNoteText = z.string().trim().min(1, 'Write a note first.').max(4000);
+/** How a phase ends whose orchestration did. `into`: what is left goes to this phase; null: to a new one right after it. */
+export const phaseEndInput = z.discriminatedUnion('how', [
+  z.object({ how: z.literal('done') }), z.object({ how: z.literal('go_on') }),
+  z.object({ how: z.literal('move'), into: z.number({ error: 'Say which phase it goes to.' }).int().nullable() }),
+]);
+export type PhaseEnd = z.infer<typeof phaseEndInput>;
 export type PhaseInput = z.input<typeof phaseInput>;
 export type PhasePatch = z.infer<typeof phasePatch>;
 export type PlanPatch = z.infer<typeof planPatch>;

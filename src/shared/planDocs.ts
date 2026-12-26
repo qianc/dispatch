@@ -48,6 +48,12 @@ const blocks = (parts: string[]) => `${parts.map((p) => p.trim()).filter(Boolean
 
 const pageList = (part: DocPart) => (part.pages.length ? `## Pages\n\n${part.pages.map((p) => `- ${linkTo(p.title, p.path)}`).join('\n')}` : '');
 
+/**
+ * What stands above every document that Dispatch writes. It is not in the text that tells whether a document
+ * is behind the plan: those that were written before it was there would all be behind for this alone.
+ */
+export const withWarning = (text: string) => `> Dispatch writes this whole file again each time the plan's documents are updated. A change made here is lost: change the plan in Dispatch instead.\n\n${text}`;
+
 /** The repo's own document of the plan: the body, the pages, the other parts, and the phases as Dispatch has them. */
 export function mainDocument(plan: Plan, parts: DocPart[]): string {
   const main = parts.find((p) => p.main)!;
@@ -64,12 +70,17 @@ export function mainDocument(plan: Plan, parts: DocPart[]): string {
       // only what an ended phase says: a phase that starts must not make a new document
       const ended = p.status === 'done' || p.status === 'dropped' ? ` (${p.status})` : '';
       const notes = p.notes.filter((n) => !n.done);
+      const left = p.status === 'done' ? p.handover : null;
       return [
         `### ${p.position}. ${line(p.title)}${ended}`,
         p.dropped_reason ? `Dropped: ${line(p.dropped_reason)}` : '',
         p.goal,
         p.outline_md,
         p.done_when ? `**Done when:** ${p.done_when}` : '',
+        left?.built ? `**What was built:** ${left.built}` : '',
+        left?.differs ? `**What differs from the plan:** ${left.differs}` : '',
+        left?.next ? `**What the next phase must know:** ${left.next}` : '',
+        left?.left ? `**Left undone:** ${left.left}` : '',
         notes.length ? `**Notes for this phase:**\n\n${notes.map((n) => `- ${line(n.text)}`).join('\n')}` : '',
       ];
     }),

@@ -491,6 +491,13 @@ export function SessionView({ chat }: { chat?: ChatMode } = {}) {
         : <p className="px-4 text-[13px] text-run animate-pulse">Claude is working…</p>)}
       {data.checks?.map((c) => <CheckProgressCard key={`${c.pr_id ?? 'turn'}-${c.repo}`} run={c} />)}
       {testable && <SessionTests session={s} />}
+      {/* what this phase leaves to its owner is answered on the plan */}
+      {data.phase_of && [
+        data.phase_of.changes === 1 ? '1 change to a later phase waits for you' : !!data.phase_of.changes && `${data.phase_of.changes} changes to later phases wait for you`,
+        attention.kind === 'finished' && !attention.met && `Choose what happens with phase ${data.phase_of.position}`,
+      ].map((text) => text && (
+        <Link key={text} to={`/plans/${data.phase_of!.plan_id}`} className="flex items-center mx-4 mt-3 rounded-xl border border-wait/40 bg-wait/5 px-3 py-2.5 min-h-11 text-[14px]"><span className="flex-1">{text}</span><span className="text-muted" aria-hidden>›</span></Link>
+      ))}
       {drive && ((s.status === 'idle' && nextStepsOnPage(s, attention)) || (attention.kind === 'login' && (s.status === 'idle' || s.status === 'failed'))) && (
         <div className="px-4 pt-2 pb-1">
           {attention.kind === 'checking' && !data.checks?.length && <p className="text-[13px] text-run animate-pulse mb-2">{attention.text}</p>}

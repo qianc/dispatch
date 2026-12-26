@@ -60,6 +60,8 @@ export interface StartSpec {
     status_md: string;
     /** a scheduled run nobody watches (DISP-307): its first plan approves itself */
     unattended?: boolean;
+    /** it builds this phase of a plan (DISP-317): it gets the plan before each message, notes on later phases, and hands over at the end */
+    plan_phase?: { plan_title: string; position: number; count: number };
   };
   /** a planning session's projects, and the folder and setup command of each of their repos (DISP-317) */
   plan?: { projects: { key: string; name: string; description: string; repos: { dir: string; setup_command: string | null }[] }[] };

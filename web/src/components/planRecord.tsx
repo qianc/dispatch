@@ -5,6 +5,7 @@ import type { PhaseNote, PhaseStatus, Plan, PlanPhase } from '../../../src/share
 import { setDraft, useDraft } from '../drafts.ts';
 import { usePlanAction, usePlans, type PlanChange } from '../planData.ts';
 import { PHASE_LABEL, activePhase, planLine } from '../planRecord.ts';
+import { ChangeCards, ChangeWaits, HandoverText, Label, LookedAt } from './planChange.tsx';
 import { FinishCard, PlanDocuments } from './planFinish.tsx';
 import { PhaseNow } from './planPhase.tsx';
 import { Button, Card, Chip, ErrorText, Field, ItemStatusIcon, Md, Section, Sheet, cx, inputCls } from './ui.tsx';
@@ -125,8 +126,6 @@ export function RemovalCard({ plan, className }: { plan: Plan; className?: strin
   );
 }
 
-const Label = ({ children }: { children: ReactNode }) => <span className="block text-[12px] text-faint">{children}</span>;
-
 function Note({ plan, note: n }: { plan: Plan; note: PhaseNote }) {
   const act = usePlanAction(plan);
   // the box shows what you did at once, not after the answer
@@ -172,7 +171,11 @@ function Phase({ plan, phase: p, onOpen }: { plan: Plan; phase: PlanPhase; onOpe
           <span className="text-faint transition-transform group-open:rotate-90" aria-hidden>›</span>
         </summary>
         <div className="px-3 pb-3 pl-[60px] space-y-2.5 text-[14px]">
+          <ChangeWaits plan={plan} phase={p} />
           <PhaseNow plan={plan} phase={p} />
+          {/* what is left is with the choice above, while there is one */}
+          {p.handover && <HandoverText handover={p.ended?.choose ? { ...p.handover, left: '' } : p.handover} />}
+          <LookedAt plan={plan} phase={p} />
           {p.dropped_reason && <div><Label>Dropped because</Label><p className="whitespace-pre-wrap break-words">{p.dropped_reason}</p></div>}
           {p.goal && <div><Label>Goal</Label><Md className="text-[14px]">{p.goal}</Md></div>}
           {p.outline_md && <div><Label>Outline</Label><Md className="text-[14px]">{p.outline_md}</Md></div>}
@@ -225,6 +228,7 @@ export function PlanView({ plan }: { plan: Plan }) {
       </div>
       <FinishCard plan={plan} className="mx-3 mt-4" />
       <RemovalCard plan={plan} className="mx-3 mt-4" />
+      <ChangeCards plan={plan} className="mx-3 mt-4" />
       <Section title="Phases">
         {plan.phases.length
           ? <Card><ol>{plan.phases.map((p) => <Phase key={p.id} plan={plan} phase={p} onOpen={setOpen} />)}</ol></Card>

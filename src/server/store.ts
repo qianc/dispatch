@@ -653,6 +653,10 @@ export class Store {
     return this.db.get<{ session_id: number }>('SELECT pl.session_id FROM phase_removals r JOIN plans pl ON pl.id = r.plan_id WHERE r.id = ?', removalId)?.session_id;
   }
 
+  phaseChangeSessionId(changeId: number): number | undefined {
+    return this.db.get<{ session_id: number }>('SELECT pl.session_id FROM phase_looks l JOIN plans pl ON pl.id = l.plan_id WHERE l.id = ?', changeId)?.session_id;
+  }
+
   finishSessionId(finishId: number): number | undefined {
     return this.db.get<{ session_id: number }>('SELECT pl.session_id FROM plan_finishes f JOIN plans pl ON pl.id = f.plan_id WHERE f.id = ?', finishId)?.session_id;
   }

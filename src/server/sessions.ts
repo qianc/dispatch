@@ -248,7 +248,7 @@ export class Sessions {
    */
   orchestrationOf: ((s: Session) => { repos: Repo[]; first: Project | undefined; spec: NonNullable<StartSpec['orchestration']> } | null) | null = null;
   /** Planning sessions: their checkouts, their part of the start spec and their tools (set by app.ts; DISP-317). */
-  plans: Pick<Plans, 'repos' | 'spec' | 'rpc' | 'planText'> | null = null;
+  plans: Pick<Plans, 'repos' | 'spec' | 'rpc' | 'planText' | 'planGiven'> | null = null;
   /** As whom sessions act on GitHub (set by app.ts; without it, the env accounts as before users). */
   identity: IdentityResolver | null = null;
   /** Secrets a session's worker messages must not carry: its starter's token, the env accounts' (set by app.ts; DISP-63). */
@@ -821,6 +821,11 @@ export class Sessions {
     return null;
   }
 
+  /** Whether the worker of a session says that it can do this; not when it is away. */
+  workerCan(s: Pick<Session, 'worker_id'>, cap: string): boolean {
+    return !!this.hub.facts(s.worker_id)?.caps?.includes(cap);
+  }
+
   private unfit(s: Session): string | null {
     return s.kind === 'plan' ? this.planProblem(s.worker_id) : null;
   }
@@ -1353,7 +1358,7 @@ export class Sessions {
    * before a message still on its way, not the session's turn (DISP-202). Kept in memory: after a
    * restart nothing is compared.
    */
-  private turns = new Map<number, { id: string; worker: number; msg: TurnMsg }>();
+  private turns = new Map<number, { id: string; worker: number; msg: TurnMsg; begins: boolean }>();
 
   /**
    * An idle or failed that names an older turn than the last start or send (`ack`): it ends the turn
@@ -1364,9 +1369,9 @@ export class Sessions {
     return (msg.status === 'idle' || msg.status === 'failed') && !!msg.ack && !!turn && msg.ack !== turn.id;
   }
 
-  /** What goes to a planning session's agent has the plan in front (DISP-317), also when it is sent again; the chat and the queue keep the message as it was. */
+  /** What goes to the agent of a planning session, or of a phase's orchestration, has the plan in front (DISP-317), also when it is sent again; the chat and the queue keep the message as it was. */
   private withPlan(msg: TurnMsg): TurnMsg {
-    const s = msg.spec.kind === 'plan' ? this.store.session(msg.spec.session_id) : undefined;
+    const s = msg.spec.kind === 'plan' || msg.spec.kind === 'orchestrator' ? this.store.session(msg.spec.session_id) : undefined;
     const plan = s && this.plans?.planText(s);
     if (!plan) return msg;
     const front = (text: string) => withPlan(plan, text);
@@ -1374,11 +1379,16 @@ export class Sessions {
     return msg.t === 'send' ? { ...msg, text: front(msg.text), spec } : { ...msg, spec };
   }
 
-  /** A start or send, named so the worker's statuses and hello can say whether it arrived. */
-  private sendTurn(workerId: number | null | undefined, msg: TurnMsg) {
+  /**
+   * A start or send, named so the worker's statuses and hello can say whether it arrived. `begins`: it is
+   * the first message of a turn. One that joins a running turn can come after what the agent does next,
+   * so the plan in front of it does not count as read (DISP-317).
+   */
+  private sendTurn(workerId: number | null | undefined, msg: TurnMsg, begins = msg.t === 'start' || !['running', 'waiting_input', 'queued'].includes(this.store.session(msg.spec.session_id)?.status ?? '')) {
     const id = randomUUID();
     if (!this.hub.send(workerId, { ...this.withPlan(msg), turn_id: id })) return false;
-    this.turns.set(msg.spec.session_id, { id, worker: workerId!, msg });
+    if (begins && msg.spec.kind === 'orchestrator') this.plans?.planGiven(this.store.session(msg.spec.session_id)!);
+    this.turns.set(msg.spec.session_id, { id, worker: workerId!, msg, begins });
     return true;
   }
 
@@ -1409,7 +1419,7 @@ export class Sessions {
       console.warn(`session ${id}: its last ${turn.msg.t} to worker ${workerId} was lost; sent again`);
       this.addEvent(id, { kind: 'system', text: `The last message did not reach worker ${name} (the link to it dropped): Dispatch sent it again.` });
       const msg: TurnMsg = turn.msg.t === 'send' ? { ...turn.msg, spec: this.spec(s, turn.msg.text, s.sdk_session_id, null, identity) } : turn.msg;
-      this.sendTurn(workerId, msg);
+      this.sendTurn(workerId, msg, turn.begins);
     }
   }
 

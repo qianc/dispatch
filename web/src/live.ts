@@ -68,7 +68,7 @@ function refreshPlans(qc: QueryClient, about: (p: Plan) => boolean) {
   for (const id of new Set(cached.map((p) => p.id))) qc.invalidateQueries({ queryKey: ['plan', id] });
   // what its session needs from you comes from the plan too
   qc.invalidateQueries({ queryKey: ['inbox'] });
-  for (const id of new Set(cached.map((p) => p.session_id))) qc.invalidateQueries({ queryKey: ['session', id] });
+  for (const id of new Set(cached.flatMap((p) => [p.session_id, ...p.phases.flatMap((x) => x.orchestration_id ?? [])]))) qc.invalidateQueries({ queryKey: ['session', id] });
 }
 
 /** Reads that a change overtook. */

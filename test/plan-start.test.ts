@@ -1,8 +1,9 @@
 // DISP-317: a phase starts as an orchestration, once the plan's documents are merged; it ends when the
 // owner says so, and the next one is then in Needs you. Nothing starts twice, and no phase is forgotten.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Orchestration, Plan } from '../src/shared/types.ts';
+import { itemInput, type Orchestration, type Plan } from '../src/shared/types.ts';
 import { as, startMultiUser, startServer } from './helpers.ts';
+import { phased } from './phase-helpers.ts';
 import { planWorld, type Server } from './plan-helpers.ts';
 
 type World = Awaited<ReturnType<typeof planWorld>>;
@@ -42,7 +43,7 @@ describe('Start', () => {
     const r = await start();
     expect(r.status, JSON.stringify(r.data)).toBe(200);
     expect(phase(1)).toMatchObject({ status: 'running', orchestration_id: (r.data as Orchestration).session_id });
-    expect((await s.call('GET', `/sessions/${r.data.session_id}`)).data.phase_of).toEqual({ plan_id: p.plan().id, title: 'Shared sign-in', position: 1 });
+    expect((await s.call('GET', `/sessions/${r.data.session_id}`)).data.phase_of).toEqual({ plan_id: p.plan().id, title: 'Shared sign-in', position: 1, changes: 0 });
   });
 
   it('pressed twice makes one orchestration', async () => {
@@ -425,13 +426,14 @@ describe('the end of a phase', () => {
     expect(statuses()[0]).toBe('ready');
   });
 
-  it.each([['met', 'done', /^Its orchestration reached the goal/, true], ['not fully met', 'failed', /^Its orchestration ended, but the goal is not fully met: .*failed/, false]] as const)('offers Mark phase done when the goal is %s, and only the owner marks it', async (_, state, text, met) => {
+  it.each([['met', 'done', /^Its orchestration reached the goal/, true], ['not fully met', 'failed', /^Its orchestration ended, but the goal is not fully met: .*failed/, false]] as const)('offers Mark phase done when the goal is %s, and nothing but its owner ends it', async (_, state, text, met) => {
     const id = await run();
     expect(phase(1).ended).toBeNull();
     expect(await status(1, 'done')).toMatchObject({ status: 409, data: { error: expect.stringMatching(/still works on it/) } });
     s.ctx.store.db.run('INSERT INTO orchestration_steps (orchestration_id, position, title, project_id, prompt_md, state) VALUES (?, 1, ?, ?, ?, ?)', id, 'One', s.ctx.store.projectByKey('AA')!.id, '', state);
     s.ctx.store.updateOrchestration(id, { phase: 'done' });
-    expect(phase(1)).toMatchObject({ status: 'running', ended: { met, text: expect.stringMatching(text) } });
+    s.ctx.phases.resume();
+    expect(phase(1)).toMatchObject({ status: 'running', ended: { met, choose: !met, text: expect.stringMatching(text) } });
     expect((await status(1, 'done')).status).toBe(200);
     expect(statuses()).toEqual(['done', 'ready', 'outline']);
     // its documents say so at the next Finish; until then Start says that they do not
@@ -527,4 +529,114 @@ it('a closed plan keeps the newest version of a page, and those with a comment o
   expect(left()).toEqual([['Sign in', [5, 3, 2]], ['Other', [1]]]);
   await vi.waitFor(async () => expect(await s.ctx.attachments.readPage(p.id, gone)).toBeNull());
   expect(await s.ctx.attachments.readPage(p.id, kept)).not.toBeNull();
+});
+
+describe('the next phase starts from the handover', () => {
+  let w: Awaited<ReturnType<typeof phased>>;
+  const next = async () => {
+    s = await startServer();
+    p = w = await phased(s);
+  };
+  const goal = async () => (await view()).start!.goal;
+  /** phase 1 ran, and its owner is through with it */
+  const first = async (o: Parameters<typeof w.finish>[1] = {}) => {
+    const id = await w.start(1);
+    await w.finish(id, o);
+    await w.complete(id);
+    return id;
+  };
+
+  it('its goal has what the phase before it left, after its own "Done when"', async () => {
+    await next();
+    s.ctx.records.setPhase(phase(2).id, { done_when: 'Both apps sign in' }, 'owner');
+    await first();
+    const text = await goal();
+    expect(text).toContain([
+      'Done when: Both apps sign in', '',
+      'What the phase before it left for you (phase 1, "Sign-in service"):', '- What was built: The service', '- What differs from the plan: No tables', '- What you must know: Use the token', '',
+      'It has no items yet. Ask me what is open, file the items it needs, then plan them.',
+    ].join('\n'));
+    expect(text).not.toContain('Its items are in the trackers');
+  });
+
+  it('says nothing of it when there is no handover, or no phase before it that is done', async () => {
+    await next();
+    await status(1, 'done');
+    expect(await goal()).not.toContain('left for you');
+    await p.w.close();
+    await s.app.close();
+    await next();
+    await status(1, 'dropped', { reason: 'No need' });
+    expect([statuses(), (await goal()).includes('left for you')]).toEqual([['dropped', 'ready', 'outline'], false]);
+  });
+
+  it('is that of the last phase that is done, over one that was dropped', async () => {
+    await next();
+    await first();
+    await status(2, 'dropped', { reason: 'No need' });
+    expect(await goal()).toContain('(phase 1, "Sign-in service")');
+    expect(await goal()).toContain('- What you must know: Use the token');
+  });
+
+  it('it does not start while a change of Claude to it waits, and starts with the answer in its text', async () => {
+    await next();
+    await first({ changes: { 2: { goal: 'With the token' }, 3: { goal: 'All of it' } } });
+    expect(await start(2)).toMatchObject({ status: 409, data: { error: "Answer Claude's change to phase 2 first." } });
+    expect([statuses()[1], orchestrations().length]).toEqual(['ready', 1]);
+    await s.call('POST', `/phase-changes/${p.plan().changes[0].id}`, { accept: true, version: p.plan().version });
+    expect(await goal()).toContain('Goal: With the token');
+    // the change to phase 3 holds nothing back
+    expect((await start(2)).status).toBe(200);
+  });
+
+  it('"Create and start" gives up with the same words', async () => {
+    await next();
+    await first({ changes: { 2: { goal: 'With the token' } } });
+    await p.propose({ items: [] });
+    await p.create({ start: true });
+    for (const repo of ['aa', 'bb']) if (p.prs.some((x) => x.repo === repo && x.state === 'open')) await p.onGitHub('merge', repo);
+    expect(phase(2)).toMatchObject({ status: 'ready', start_when_merged: false, start_note: "Phase 2 did not start by itself. Answer Claude's change to phase 2 first." });
+    expect(pushes('planPhases.notStarted')).toMatchObject([{ body: "Answer Claude's change to phase 2 first." }]);
+  });
+});
+
+describe('the items of a phase', () => {
+  let w: Awaited<ReturnType<typeof phased>>;
+  const item = (title: string) => s.ctx.store.createItem(s.ctx.store.projectByKey('AA')!.id, itemInput.parse({ title }));
+  const keys = (n: number) => phase(n).items.map((i) => i.title);
+  const plan = (id: number, method: string, steps: { id?: number; title: string; item_keys: string[] }[], extra = {}) => w.agent(id, method, { plan_md: 'x', steps: steps.map((x) => ({ project_key: 'AA', prompt: 'Do it', after: [], ...x })), ...extra });
+
+  it('are those that its orchestrator puts in its steps, once the owner approves them', async () => {
+    s = await startServer();
+    p = w = await phased(s);
+    await status(1, 'done');
+    const id = await w.start(2);
+    const [mine, theirs, followUp, more] = [item('Move app one'), phase(1).items[0], item('Someday'), item('Move app two')];
+    await plan(id, 'set_plan', [{ title: 'One', item_keys: [mine.key, theirs.key] }]);
+    expect(keys(2)).toEqual([]);
+    const version = p.plan().version;
+    s.ctx.orchestrator.approve(id);
+    // a proposal to finish that waits is not out of date by this
+    expect([keys(2), keys(1).includes(theirs.title), p.plan().version]).toEqual([['Move app one'], true, version]);
+
+    // a change that the owner approves
+    const step = s.ctx.store.orchestration(id)!.steps[0].id;
+    await plan(id, 'set_plan', [{ id: step, title: 'One', item_keys: [mine.key, theirs.key] }, { title: 'Two', item_keys: [more.key] }]);
+    expect(keys(2)).toEqual(['Move app one']);
+    s.ctx.orchestrator.approve(id);
+    expect(keys(2)).toEqual(['Move app one', 'Move app two']);
+    expect([...keys(1), ...keys(2), ...keys(3)]).not.toContain(followUp.title);
+  });
+
+  it('and those of a step that it adds without asking', async () => {
+    s = await startServer();
+    p = w = await phased(s);
+    const id = await w.start(1);
+    const [a, b, c] = [item('One'), item('Two'), item('Three')];
+    await plan(id, 'set_plan', [{ title: 'Both', item_keys: [a.key, b.key] }]);
+    s.ctx.orchestrator.approve(id);
+    const step = s.ctx.store.orchestration(id)!.steps[0].id;
+    await plan(id, 'amend_plan', [{ id: step, title: 'Both', item_keys: [a.key, b.key] }, { title: 'Fix', item_keys: [c.key] }], { change: { kind: 'fix_blocker', reason: 'The check fails', verification: 'npm test', touches: ['test_config'], unblocks: step } });
+    expect(keys(1).slice(-3)).toEqual(['One', 'Two', 'Three']);
+  });
 });

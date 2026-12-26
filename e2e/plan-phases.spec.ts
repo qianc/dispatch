@@ -152,7 +152,8 @@ test.describe('on a desktop', () => {
     await page.evaluate(async ({ id, version, phase }) => fetch(`/api/plan-records/${id}/phases/${phase}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to: 'dropped', reason: 'All of it', version }) }), { id: plan.id, version: plan.version, phase: plan.phases[0].id });
     await expect(menu.getByRole('link', { name: /Shared sign-in Draft/ })).toHaveCount(0);
     await menu.getByRole('link', { name: 'Projects' }).click();
-    await expect(page.getByRole('link', { name: /Shared sign-in/ })).toHaveCount(0);
+    // the chat, which has the plan's name, is still in the menu
+    await expect(page.getByRole('main').getByRole('link', { name: /Shared sign-in/ })).toHaveCount(0);
     await page.getByRole('button', { name: 'Show closed (1)' }).click();
     await expect(page.getByRole('link', { name: /Shared sign-in Closed · dropped/ })).toBeVisible();
   });

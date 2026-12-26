@@ -194,13 +194,20 @@ presses a button.
   writes to it, an agent starts on its branch, for example to solve a conflict.
 - **The record in Dispatch is the truth; the documents are its copy** (my call). The phase list in
   the main plan is written from the record. When a phase ends, its handover and the changes the
-  owner accepted go into the documents before the next phase starts, in the same way.
+  owner accepted go into the documents before the next phase starts, in the same way. Dispatch
+  writes them again by itself then, from its record: no agent takes part. A phase that is done has
+  its handover in the main plan. After the last phase the closed plan offers this once more, else
+  its last handover would only be in Dispatch.
 - **Items** for phase 1 only, in full, each in its project and linked to the phase, its document and
   the page it builds. Later phases stay outlines (the owner's choice: they would go stale).
 - **Order.** A phase starts when its documents are merged, since its agents build from them. This
   holds for every phase; when nothing in them changed, there is nothing to wait for.
   "Create and start phase 1" merges them when their checks pass, where the repo allows that;
-  otherwise it waits for the owner's merge and then starts by itself.
+  otherwise it waits for the owner's merge and then starts by itself. Between phases the start
+  offers **Update the documents and start** first, and **Start without** second: documents that are
+  behind are a notice, they block nothing. What the owner picked in the form is kept until the phase
+  starts, also when they put it off. A goal they typed holds only for the phase text it was typed for,
+  and "Create and start", which does not show it, never uses it; Dispatch says when it drops one.
 - If something fails halfway (a push, one item), the summary says what was made and what was not,
   and Create continues from there. It never makes an item or a pull request twice.
 
@@ -222,7 +229,7 @@ documents, and a link to the planning chat. The owner can edit phases and notes 
 group in the desktop menu and a section at the top of Projects on the phone (my call).
 
 A phase that becomes ready shows in Needs you, with one push. **Later** takes it out; it then shows
-only under Plans, with no further push.
+only under Plans, with no further push. It also cancels a start that waits for documents.
 
 ## Part 3: working phase by phase
 
@@ -236,11 +243,18 @@ only under Plans, with no further push.
 - It works on its own phase only. What belongs to a later phase becomes a note there.
 - **The look ahead.** Before `finish` it must go through every remaining phase and its notes, and say
   for each: keep, or change, with the new text and why. The server refuses `finish` while one is
-  missing. The owner accepts or declines each change on the plan page.
+  missing, and once when a phase differs from what this orchestrator was given of it, with the new text. The owner accepts or declines each change on the plan page. A change that waits holds
+  back only its own phase: that one starts once it is answered. Merging another phase into it ends the
+  change unanswered, since a yes would write over the merged text.
 - `finish` also needs a handover: what was built, what differs from the plan, what the next phase
   must know. It is kept on the phase.
-- A phase is done when its orchestration finished with its goal met. When it was not fully met, the
-  owner chooses: go on with the phase, move what is left to a later phase, or call it done.
+- A phase is done when its orchestration finished with its goal met and the owner presses **Mark
+  complete** on it, or **Mark phase done** on the plan: either one does both. The goal is met when no
+  step failed, was skipped or never started, and the handover leaves nothing. When it was not fully
+  met, the owner chooses: go on with the phase, move what is left to a later phase (as a note there,
+  with the items that are open), or call it done. Completing the orchestration settles nothing then:
+  the phase stays in Needs you until the choice is made.
+- An orchestration that goes on after its phase is done is an ordinary one: the phase stays done.
 - Then the next phase becomes ready. It never starts by itself.
 
 Until part 3 is built, Start on a phase opens the ordinary orchestration form with the phase's goal

@@ -258,16 +258,16 @@ export class FakeRunner implements AgentRunner {
   /**
    * An orchestrator, as Claude would act: the first turn plans one step per project that has open
    * items, each after the one before; a message from Dispatch starts what it names as ready, and
-   * ends the orchestration when all steps are finished.
+   * ends the orchestration when all steps are finished. One of a phase (DISP-317) leaves its handover then.
    */
-  private async orchestratorTurn(text: string) {
+  private async orchestratorTurn(full: string) {
+    const text = withoutPlan(full);
     const ready = text.match(/^Ready to start: ([\d, ]+)$/m)?.[1].split(',').map((n) => Number(n.trim())).filter(Boolean) ?? [];
     // what its batches asked it: the first option, and a yes to a plan
     const asked = [...text.matchAll(/asks you \(input_id (\d+)\)/g)].map((m) => ({ input_id: Number(m[1]), answer: 'Small fix' }));
     const plans = [...text.matchAll(/wants its plan approved \(input_id (\d+)\)/g)].map((m) => ({ input_id: Number(m[1]), approve: true }));
-    if (/All steps are finished/.test(text)) {
-      await this.deps.rpc('finish', { result: '(fake) All done.' });
-      this.say('(fake) All done.');
+    if (/All steps are finished|^Go on with this phase/.test(text)) {
+      await this.finishWork(full, text.startsWith('Go on'));
     } else if (ready.length || asked.length || plans.length) {
       const said: string[] = [];
       for (const a of [...asked, ...plans]) said.push(String(await this.deps.rpc('answer_session', a).catch((e: Error) => e.message)));
@@ -286,6 +286,33 @@ export class FakeRunner implements AgentRunner {
       this.say(`(fake) You said: ${text.split('\n')[0]}`);
     }
     this.finishTurn();
+  }
+
+  /**
+   * It forgets the look ahead first, as Claude may, and says it once Dispatch asks: every later phase stays,
+   * but the last one of several changes, and its notes are answered by that. Tests: "[fake:left]" in the goal
+   * leaves something, until it goes on.
+   */
+  private async finishWork(full: string, again: boolean) {
+    const result = '(fake) All done.';
+    const refused = await this.deps.rpc('finish', { result }).then(() => '', (e: Error) => e.message);
+    if (refused) {
+      this.say(`(fake) Refused: ${refused}`);
+      // what is in front of the message: the plan, a phase per heading
+      const later = full.split(/^(?=Phase \d+ \(id \d+\): )/m).filter((x) => /^Phase .* \[(outline|ready)\]$/m.test(x));
+      const look_ahead = later.map((x, i) => {
+        const phase = Number(x.match(/^Phase \d+ \(id (\d+)\)/)![1]);
+        if (!i || i < later.length - 1) return { phase, keep: true, why: '(fake) What was built fits it.' };
+        return {
+          phase, keep: false, why: '(fake) The export still reads the old table, so the table cannot go yet.',
+          outline: '- Move the export to the service\n- Remove the code, then its tables', done_when: 'The export works, and the old tables are gone.',
+          close_notes: [...x.matchAll(/^ {2}Note (\d+)/gm)].map((n) => Number(n[1])),
+        };
+      });
+      const left = /handover\.left/.test(refused) || (!again && this.spec.orchestration!.goal.includes('[fake:left]')) ? '- The page for a forgotten password' : '';
+      await this.deps.rpc('finish', { result, look_ahead, handover: { built: 'A sign-in service with a login page.', differs: 'A token lives one hour, not a day.', next: 'Ask the service for its key at `/keys`; do not copy it.', left } });
+    }
+    this.say(result);
   }
 
   /** A planning session: it says back what it got, or does what the message asks for with the plan's tools. */

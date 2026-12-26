@@ -2,7 +2,7 @@
 // only who started the session writes (SESSION_ROUTES), naming the version they saw.
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { PHASE_STATUSES, finishCreateInput, phaseInput, phaseNoteText, phasePatch, planPatch } from '../../shared/types.ts';
+import { PHASE_STATUSES, finishCreateInput, orchestrationInput, phaseEndInput, phaseInput, phaseNoteText, phasePatch, planPatch } from '../../shared/types.ts';
 import { intParam, notFound, type Ctx } from './ctx.ts';
 
 const seen = z.object({ version: z.number().int() });
@@ -52,7 +52,16 @@ export function planRecordRoutes(app: FastifyInstance, { records, plans, finishe
   app.post('/api/plan-records/:id/phases/:phaseId/status', async (req) => {
     const p = phaseOf(req);
     const { to, reason } = z.object({ to: z.enum(PHASE_STATUSES), reason: z.string().max(2000).optional() }).parse(req.body);
-    records.setStatus(p.id, to, { reason });
+    // a page from before `end`: an orchestration worked on it
+    if (to === 'done' && p.status === 'running') phases.end(p.id, { how: 'done' });
+    else records.setStatus(p.id, to, { reason });
+    return view(req, p.plan_id);
+  });
+
+  // a phase whose orchestration ended: done, on with it, or what is left to another one
+  app.post('/api/plan-records/:id/phases/:phaseId/end', async (req) => {
+    const p = phaseOf(req);
+    phases.end(p.id, phaseEndInput.parse(req.body));
     return view(req, p.plan_id);
   });
 
@@ -70,6 +79,11 @@ export function planRecordRoutes(app: FastifyInstance, { records, plans, finishe
     finishes.ask(id);
     return view(req, id);
   });
+  // between two phases, or after the last one: Dispatch writes the documents again by itself
+  app.post('/api/plan-records/:id/documents', async (req) => {
+    const id = mine(req);
+    return view(req, await finishes.again(id, seen.extend({ start: orchestrationInput.optional() }).parse(req.body)));
+  });
   app.post('/api/plan-finishes/:id/create', async (req) => view(req, await finishes.create(intParam(params(req).id), finishCreateInput.parse(req.body))));
   app.delete('/api/plan-finishes/:id', async (req) => view(req, finishes.drop(intParam(params(req).id))));
 
@@ -77,6 +91,12 @@ export function planRecordRoutes(app: FastifyInstance, { records, plans, finishe
   app.post('/api/phase-removals/:id', async (req) => {
     const { accept } = z.object({ accept: z.boolean() }).parse(req.body);
     return view(req, plans.answerRemoval(intParam(params(req).id), accept));
+  });
+
+  // and to a change that the orchestrator of a phase proposed
+  app.post('/api/phase-changes/:id', async (req) => {
+    const { accept, version } = seen.extend({ accept: z.boolean() }).parse(req.body);
+    return view(req, plans.answerChange(intParam(params(req).id), accept, version));
   });
 
   app.patch('/api/phase-notes/:id', async (req) => {

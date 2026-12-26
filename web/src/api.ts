@@ -115,7 +115,8 @@ export interface SessionDetail {
   /** a batch that holds the documents of a plan (DISP-317) */
   documents_of?: { id: number; title: string } | null;
   /** an orchestration of a plan's phase (DISP-317) */
-  phase_of?: { plan_id: number; title: string; position: number } | null;
+  /** the phase of a plan it is for; `changes`: those of later phases that it proposed and that wait for you */
+  phase_of?: { plan_id: number; title: string; position: number; changes?: number } | null;
 }
 
 /** A planning session's pages, and the comments on them: drafts only for who drives it (DISP-317). */
