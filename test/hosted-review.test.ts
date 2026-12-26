@@ -116,6 +116,37 @@ describe('review and merge of hosted repos in Dispatch', () => {
     }
   });
 
+  for (const [method, how] of [['squash', 'a squash merge'], ['merge', 'a merge commit']] as const) {
+    it(`new commits after ${how} open the review again, as in local repos (DISP-319)`, async () => {
+      const { s, session, w } = await setup();
+      try {
+        const [row] = await s.ctx.github.syncSession(session);
+        expect((await s.call('POST', `/prs/${row.id}/merge`, { how: 'local', method })).data).toMatchObject({ ok: true });
+        // the session is reopened and commits more on its branch
+        writeFileSync(join(w, 'c.txt'), 'three\n');
+        git(w, 'add', '.');
+        git(w, 'commit', '--quiet', '-m', 'Add c (HV-1)');
+        git(w, 'push', '--quiet', 'origin', session.branch!);
+        const [again] = await s.ctx.github.syncSession(s.ctx.store.session(session.id)!);
+        expect(again).toMatchObject({ id: row.id, state: 'open', head_sha: git(w, 'rev-parse', 'HEAD') });
+      } finally {
+        await s.app.close();
+      }
+    });
+
+    it(`a branch with nothing new after ${how} stays merged (DISP-319)`, async () => {
+      const { s, session } = await setup();
+      try {
+        const [row] = await s.ctx.github.syncSession(session);
+        expect((await s.call('POST', `/prs/${row.id}/merge`, { how: 'local', method })).data).toMatchObject({ ok: true });
+        expect(await s.ctx.github.syncSession(s.ctx.store.session(session.id)!)).toEqual([expect.objectContaining({ id: row.id, state: 'merged' })]);
+        expect(s.ctx.store.prs({ session_id: session.id })).toHaveLength(1);
+      } finally {
+        await s.app.close();
+      }
+    });
+  }
+
   it('a squash merge names the items in its message, not the branch (DISP-248)', async () => {
     const { s, repo, session } = await setup();
     try {
@@ -303,7 +334,7 @@ describe('review and merge of hosted repos in Dispatch', () => {
   });
 
   it('opens a PR on the upstream instead; merged there, it comes back into the hosted repo', async () => {
-    const { s, repo, session, upstream } = await setup({ upstream: true });
+    const { s, repo, session, upstream, w } = await setup({ upstream: true });
     try {
       // the upstream starts like the hosted repo
       await s.ctx.hosted.pushUpstream(repo, upstream, ['refs/heads/main'], {});
@@ -336,6 +367,14 @@ describe('review and merge of hosted repos in Dispatch', () => {
       await s.ctx.github.syncSession(s.ctx.store.session(session.id)!);
       expect((await s.ctx.hosted.readFile(repo, 'b.txt')).toString()).toBe('two\n');
       expect(s.ctx.store.prs({ session_id: session.id }).find((p) => p.number === 12)?.state).toBe('merged');
+
+      // new commits after that: the review in Dispatch stays closed, it moved to GitHub (DISP-319)
+      writeFileSync(join(w, 'c.txt'), 'three\n');
+      git(w, 'add', '.');
+      git(w, 'commit', '--quiet', '-m', 'Add c (HV-1)');
+      git(w, 'push', '--quiet', 'origin', session.branch!);
+      await s.ctx.github.syncSession(s.ctx.store.session(session.id)!);
+      expect(s.ctx.store.pr(row.id)!.state).toBe('closed');
     } finally {
       await s.app.close();
     }
