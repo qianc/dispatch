@@ -147,6 +147,11 @@ describe('Update the documents and start', () => {
     await restart();
     await p.sync();
     expect([p.statuses()[1], p.phase(2).start_when_merged]).toEqual(['ready', false]);
+    // whoever closed the page hears of it, once
+    const why = `The documents are not written to the end: ${op} ${at === 'before' ? 'failed' : 'lost'}`;
+    expect(p.phase(2).start_note).toBe(`Phase 2 did not start by itself. ${why}`);
+    expect(p.pushes('planPhases.notStarted')).toMatchObject([{ body: why }]);
+    expect((await p.inbox()).phases).toMatchObject([{ kind: 'next', position: 2, note: p.phase(2).start_note }]);
     await p.create({ start: true });
     await p.sync();
     await p.sync();

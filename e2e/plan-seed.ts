@@ -70,3 +70,34 @@ export async function mergeDocuments(page: Page, planId: number) {
     expect(await r.json(), await r.text()).toMatchObject({ ok: true });
   }
 }
+
+/** Start phase 1 of a finished plan as its form does, with `goal` after its own, and wait for the steps to approve; the answer is its orchestration. */
+export async function startPhase(page: Page, planId: number, goal = ''): Promise<number> {
+  const plan = await (await page.request.get(`/api/plan-records/${planId}`)).json() as { project_keys: string[]; start: { goal: string }; phases: { id: number; status: string }[] };
+  const r = await page.request.post('/api/orchestrations', { data: { phase_id: plan.phases.find((p) => p.status === 'ready')!.id, goal: `${plan.start.goal}${goal && `\n\n${goal}`}`, project_keys: plan.project_keys, max_children: 2, answer_children: true, notify_owner: 'needs_you', cost_limit_usd: null } });
+  expect(r.ok(), await r.text()).toBe(true);
+  return ((await r.json()) as { session_id: number }).session_id;
+}
+
+/** Approve what an orchestration proposes, and complete each batch, until it says that it is done. */
+export async function buildPhase(page: Page, orchestration: number) {
+  type Orchestration = { phase: string; steps: { state: string; child: { id: number; status: string } | null }[] };
+  const now = async () => await (await page.request.get(`/api/orchestrations/${orchestration}`)).json() as Orchestration;
+  await expect.poll(async () => (await now()).steps.length, { timeout: 15_000 }).toBeGreaterThan(0);
+  expect((await page.request.post(`/api/orchestrations/${orchestration}/approve`, { data: {} })).ok()).toBe(true);
+  await expect.poll(async () => {
+    const o = await now();
+    const child = o.steps.map((x) => x.child).find((c) => c && /^(idle|waiting_input)$/.test(c.status));
+    if (child) await page.request.post(`/api/sessions/${child.id}/finish`, { data: { status: 'completed' } });
+    return o.phase;
+  }, { timeout: 30_000 }).toBe('done');
+}
+
+/** All of a proposed plan made and merged, from the open sheet that says what it makes. */
+export async function finishPlan(page: Page, planId: number) {
+  const sheet = page.getByRole('dialog', { name: 'Finish plan' });
+  await sheet.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(sheet.getByText('Everything is made')).toBeVisible();
+  await sheet.getByRole('button', { name: 'Close' }).last().click();
+  await mergeDocuments(page, planId);
+}

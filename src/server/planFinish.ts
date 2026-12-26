@@ -64,6 +64,9 @@ export class PlanFinishes {
   /** "Create and start": what the last step does with the phase (app.ts) */
   start: (phase: PlanPhase, made: () => void) => Promise<void> = async (_, made) => made();
 
+  /** the documents that a phase was to start after are not written to the end (app.ts) */
+  stopped: (phaseId: number, why: string) => void = () => {};
+
   constructor(deps: { store: Store; bus: Bus; sessions: Sessions; github: GitHub; hub: WorkerHub; workers: Workers; records: PlanRecords; plans: Plans; attachments: Attachments }) {
     this.store = deps.store;
     this.bus = deps.bus;
@@ -471,6 +474,7 @@ export class PlanFinishes {
     const done = () => this.db.run("UPDATE plan_finishes SET state = 'done' WHERE id = ?", id);
     const failed = (ref: string, e: unknown) => {
       this.step(id, ref, { state: 'failed', error: (e as Error).message.slice(0, 1000) });
+      if (plan.proposal!.again && now().some((x) => x.kind === 'start')) this.stopped(phaseId!, ref === 'start' ? (e as Error).message : `The documents are not written to the end: ${(e as Error).message}`);
       this.records.changed(plan.id);
       console.warn('plan %s: %s failed: %s', plan.id, ref, (e as Error).message);
     };

@@ -267,6 +267,11 @@ export class PlanPhases {
     this.tell(plan, phase, 'planPhases.notStarted', `${line(plan.title)}: phase ${phase.position} did not start`, why);
   }
 
+  /** "Update the documents and start" stopped while it wrote them: whoever closed the page hears of it. */
+  documentsStopped(phaseId: number, why: string) {
+    this.giveUp(this.records.phase(phaseId), why);
+  }
+
   /** A batch whose reviews are all merged is through; one that an agent works in ends its turn first. */
   private closeBatches(planId: number) {
     for (const d of this.records.get(planId).documents) {

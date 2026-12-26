@@ -36,6 +36,17 @@ describe('a plan and its phases', () => {
     expect(plan()).toMatchObject({ session_id: p.id, title: 'Shared sign-in', state: 'draft', phases: [], documents: [], removal: null, project_keys: ['AA', 'BB'], main_repo_id: null });
   });
 
+  it('its session is called what the plan is called, until its owner gave it a name of its own', async () => {
+    const title = () => s.ctx.store.session(p.id)!.title;
+    await p.rpc('set_plan_info', { title: 'One account' });
+    expect([plan().title, title()]).toEqual(['One account', 'One account']);
+    await s.call('PATCH', `/plan-records/${planId}`, { title: 'One sign-in', version: plan().version });
+    expect(title()).toBe('One sign-in');
+    s.ctx.sessions.setTitle(p.id, 'My talk');
+    await p.rpc('set_plan_info', { title: 'Something else' });
+    expect([plan().title, title()]).toEqual(['Something else', 'My talk']);
+  });
+
   it.each(PHASE_STATUSES.flatMap((from) => PHASE_STATUSES.map((to) => [from, to] as const)))('%s to %s follows the table', (from, to) => {
     const [a] = phases('One');
     force(a.id, from);

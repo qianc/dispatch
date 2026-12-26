@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { DEFAULT_RUN_OPTIONS, type Attention, type NotifyOwner, type OrchestratorDefaults, type Orchestration, type OrchestrationStep, type OrchPhase, type RunOptions, type Session, type StepState } from '../../../src/shared/types.ts';
+import { DEFAULT_RUN_OPTIONS, type Attention, type NotifyOwner, type OrchestratorDefaults, type Orchestration, type OrchestrationStep, type OrchPhase, type RunOptions, type Session, type StartInput, type StepState } from '../../../src/shared/types.ts';
 import { api, type ProjectSummary, type SessionDetail } from '../api.ts';
 import { useWorkers, workerName } from '../workers.ts';
 import { STEP_LABEL, STEP_MARK, changeLine, costText, doneCount, foldLive, isOpen, mergeHint, orchestrationProblem, parseLimit, partOfIndex, proposalLines, stepActions, stepRight } from '../orchestration.ts';
@@ -396,27 +396,35 @@ export function NewOrchestration() {
   );
 }
 
-/** `preset`: for a phase of a plan (DISP-317), its title, projects and goal, all yours to change. */
-export function NewOrchestrationForm({ onDone, preset }: { onDone: () => void; preset?: { title: string; goal: string; project_keys: string[]; phase_id: number } }) {
+/**
+ * `preset`: for a phase of a plan (DISP-317), its title, projects and goal, all yours to change, and what
+ * you picked before when it did not start by itself. `update`: writes the plan's documents first, and starts then.
+ */
+export function NewOrchestrationForm({ onDone, preset }: { onDone: () => void; preset?: { title: string; goal: string; project_keys: string[]; phase_id: number; picked: StartInput | null; update?: (start: Record<string, unknown>) => Promise<unknown> } }) {
   const nav = useNavigate();
   const qc = useQueryClient();
   const { data: projects = [] } = useQuery({ queryKey: ['projects'], queryFn: () => api.get<ProjectSummary[]>('/projects') });
-  const [title, setTitle] = useState(preset?.title.slice(0, 80) ?? '');
-  const [goal, setGoal] = useState(preset?.goal ?? '');
-  const [keys, setKeys] = useState<string[]>(preset?.project_keys ?? []);
-  const [max, setMax] = useState(2);
-  const [answers, setAnswers] = useState(true);
-  const [notify, setNotify] = useState<NotifyOwner>('needs_you');
-  const [limit, setLimit] = useState('');
+  const picked = preset?.picked;
+  const [title, setTitle] = useState(picked?.title ?? preset?.title.slice(0, 80) ?? '');
+  // until you type, it says what the plan says, also when that changes under the open form
+  const [typed, setGoal] = useState<string | null>(picked?.goal ?? null);
+  const goal = typed ?? preset?.goal ?? '';
+  const [keys, setKeys] = useState<string[]>(picked?.project_keys ?? preset?.project_keys ?? []);
+  const [max, setMax] = useState(picked?.max_children ?? 2);
+  const [answers, setAnswers] = useState(picked?.answer_children ?? true);
+  const [notify, setNotify] = useState<NotifyOwner>(picked?.notify_owner ?? 'needs_you');
+  const [limit, setLimit] = useState(picked?.cost_limit_usd ? String(picked.cost_limit_usd) : '');
   const amount = parseLimit(limit);
   // the orchestrator's own model and effort: your default (Settings) until you pick here
   const { data: mine } = useOrchestratorDefaults();
-  const [own, setOwn] = useState<Partial<OrchestratorDefaults>>({});
+  const [own, setOwn] = useState<Partial<OrchestratorDefaults>>({ ...(picked?.model && { model: picked.model }), ...(picked?.effort && { effort: picked.effort }) });
   const model = own.model ?? mine?.model ?? 'default';
   const effort = own.effort ?? mine?.effort ?? 'default';
-  const [options, setOptions] = useState<RunOptions>(DEFAULT_RUN_OPTIONS);
+  const [options, setOptions] = useState<RunOptions>(picked?.options ?? DEFAULT_RUN_OPTIONS);
+  const input = () => ({ ...(preset && { title, phase_id: preset.phase_id }), goal, project_keys: keys, max_children: max, answer_children: answers, notify_owner: notify, cost_limit_usd: amount ?? null, model, effort, options });
+  const update = useMutation({ mutationFn: async () => preset!.update!(input()), onSuccess: onDone });
   const start = useMutation({
-    mutationFn: () => api.post<Orchestration>('/orchestrations', { ...(preset && { title, phase_id: preset.phase_id }), goal, project_keys: keys, max_children: max, answer_children: answers, notify_owner: notify, cost_limit_usd: amount ?? null, model, effort, options }),
+    mutationFn: () => api.post<Orchestration>('/orchestrations', input()),
     onSuccess: (o) => {
       void qc.invalidateQueries({ queryKey: ['sessions'] });
       onDone();
@@ -424,8 +432,10 @@ export function NewOrchestrationForm({ onDone, preset }: { onDone: () => void; p
     },
   });
   const problem = orchestrationProblem(goal, keys);
+  const first = preset?.update ? update : start;
+  const off = !!problem || amount === undefined || start.isPending || update.isPending;
   return (
-    <form onSubmit={(e) => { e.preventDefault(); if (!problem && amount !== undefined) start.mutate(); }}>
+    <form onSubmit={(e) => { e.preventDefault(); if (!off) first.mutate(); }}>
       <p className="text-[13px] text-muted mb-3">An orchestrator plans a larger goal as steps, over one or more projects. You approve the plan; then it starts each step as a batch and goes on by itself when one is merged.</p>
       {preset && <Field label="Title"><input className={inputCls} value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} aria-label="Title" /></Field>}
       <Field label="Goal" hint="What should be true at the end. It asks you about the rest.">
@@ -453,8 +463,14 @@ export function NewOrchestrationForm({ onDone, preset }: { onDone: () => void; p
       </Field>
       <h3 className="text-[12px] font-semibold uppercase tracking-wide text-muted mt-4 mb-2">Each step's batch</h3>
       <RunOptionsFields value={options} set={(p) => setOptions((o) => ({ ...o, ...p }))} />
-      <ErrorText error={start.error} />
-      <Button type="submit" variant="primary" className="w-full" disabled={!!problem || amount === undefined || start.isPending}>{problem ?? 'Start planning'}</Button>
+      <ErrorText error={update.error ?? start.error} />
+      <Button type="submit" variant="primary" className={cx('w-full', preset && 'max-lg:h-11')} disabled={off}>{problem ?? (preset?.update ? 'Update the documents and start' : 'Start planning')}</Button>
+      {preset?.update && !problem && (
+        <>
+          <p className="mt-1.5 mb-3 text-center text-[13px] text-muted">Dispatch writes the documents, merges them when their checks pass, and starts then.</p>
+          <Button type="button" className="w-full max-lg:h-11" disabled={off} onClick={() => start.mutate()}>Start without</Button>
+        </>
+      )}
     </form>
   );
 }

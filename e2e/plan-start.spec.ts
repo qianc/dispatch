@@ -57,14 +57,14 @@ test('start a phase, stop it, mark it done, and hear of the next one until Later
   await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
 
   await page.getByRole('link', { name: 'Inbox' }).click();
-  await expect(page.getByText('Phase 2 is ready to start: Move both apps')).toBeVisible();
+  await expect(page.getByText('Phase 2 is ready: Move both apps')).toBeVisible();
   await shot(page, 'inbox-next-phase');
   for (const b of [page.getByRole('main').getByRole('link', { name: 'Open the plan' }), page.getByRole('button', { name: 'Later' })]) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await page.getByRole('button', { name: 'Later' }).click();
-  await expect(page.getByText('Phase 2 is ready to start: Move both apps')).toHaveCount(0);
+  await expect(page.getByText('Phase 2 is ready: Move both apps')).toHaveCount(0);
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
-  await expect(page.getByText('Phase 2 is ready to start: Move both apps')).toHaveCount(0);
+  await expect(page.getByText('Phase 2 is ready: Move both apps')).toHaveCount(0);
   await page.goto(plan.path);
   await expect(page.getByRole('button', { name: 'Start phase 2' })).toBeVisible();
 });

@@ -43,7 +43,7 @@ describe('Start', () => {
     const r = await start();
     expect(r.status, JSON.stringify(r.data)).toBe(200);
     expect(phase(1)).toMatchObject({ status: 'running', orchestration_id: (r.data as Orchestration).session_id });
-    expect((await s.call('GET', `/sessions/${r.data.session_id}`)).data.phase_of).toEqual({ plan_id: p.plan().id, title: 'Shared sign-in', position: 1 });
+    expect((await s.call('GET', `/sessions/${r.data.session_id}`)).data.phase_of).toEqual({ plan_id: p.plan().id, title: 'Shared sign-in', position: 1, changes: 0 });
   });
 
   it('pressed twice makes one orchestration', async () => {

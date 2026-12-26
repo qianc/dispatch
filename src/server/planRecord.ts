@@ -176,9 +176,9 @@ export class PlanRecords {
     return r ? this.phase(r.id) : null;
   }
 
-  /** For the orchestration's own page: the plan and phase it is for. */
-  phaseOfOrchestration(sessionId: number): { plan_id: number; title: string; position: number } | null {
-    const r = this.db.get<{ plan_id: number; title: string; position: number }>('SELECT p.plan_id, pl.title, p.position FROM plan_phases p JOIN plans pl ON pl.id = p.plan_id WHERE p.orchestration_id = ?', sessionId);
+  /** For the orchestration's own page: the plan and phase it is for, and how many changes of later phases it proposed that wait. */
+  phaseOfOrchestration(sessionId: number): { plan_id: number; title: string; position: number; changes: number } | null {
+    const r = this.db.get<{ plan_id: number; title: string; position: number; changes: number }>("SELECT p.plan_id, pl.title, p.position, (SELECT count(*) FROM phase_looks l WHERE l.from_phase_id = p.id AND l.state = 'open') AS changes FROM plan_phases p JOIN plans pl ON pl.id = p.plan_id WHERE p.orchestration_id = ?", sessionId);
     return r ? { ...r } : null;
   }
 
@@ -238,7 +238,12 @@ export class PlanRecords {
       const repo = this.store.repo(patch.main_repo_id);
       if (!repo || !plan.project_keys.includes(this.store.project(repo.project_id)!.key)) throw new SessionError('That repo is not in this plan.');
     }
-    this.set('plans', planId, plan, patch, planId);
+    this.db.tx(() => {
+      this.set('plans', planId, plan, patch, planId);
+      // its session is called the same, unless its owner gave that a name of its own
+      const s = this.store.session(plan.session_id)!;
+      if (patch.title !== undefined && patch.title !== plan.title && s.title === plan.title) this.bus.emit({ t: 'session', session: this.store.updateSession(s.id, { title: patch.title }) });
+    });
     return this.get(planId);
   }
 

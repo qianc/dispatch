@@ -6,7 +6,8 @@ export function finishState(p: Pick<Plan, 'version' | 'proposal'>): FinishState 
   const f = p.proposal;
   if (!f) return 'none';
   if (f.running) return 'running';
-  const begun = f.steps.some((x) => x.state === 'made' || x.state === 'failed');
+  // what Dispatch proposed itself it also made at once
+  const begun = f.again || f.steps.some((x) => x.state === 'made' || x.state === 'failed');
   if (f.plan_version !== p.version) return begun ? 'stopped_old' : 'old';
   return begun ? 'stopped' : 'ready';
 }

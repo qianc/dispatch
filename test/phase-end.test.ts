@@ -54,6 +54,8 @@ describe('with its goal met', () => {
     await p.complete(id);
     expect(ready()).toMatchObject([{ body: `Phase 2 is ready: ${p.phase(2).title}. Claude proposes 2 changes.` }]);
     expect((await p.inbox()).phases).toMatchObject([{ kind: 'next', position: 2, changes: 2 }]);
+    // and its own page
+    expect((await s.call('GET', `/sessions/${id}`)).data.phase_of).toMatchObject({ position: 1, changes: 2 });
     await s.call('POST', `/phase-changes/${p.plan().changes[0].id}`, { accept: false, version: p.plan().version });
     expect((await p.inbox()).phases).toMatchObject([{ kind: 'next', position: 2, changes: 1 }]);
   });

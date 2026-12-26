@@ -62,7 +62,7 @@ function proposalText(open: OpenProposal[]): string {
 /** What a plan waits for from the owner (DISP-317): a proposal to finish it, or to drop a phase. Null: nothing. */
 export function planAttention(p: Pick<Plan, 'version' | 'proposal' | 'removal' | 'phases'>): string | null {
   const finish = finishState(p);
-  if (finish === 'stopped' || finish === 'stopped_old') return 'Finishing the plan stopped halfway. Open the plan to see why, and to go on.';
+  if (finish === 'stopped' || finish === 'stopped_old') return `${p.proposal!.again ? 'Writing the documents' : 'Finishing the plan'} stopped halfway. Open the plan to see why, and to go on.`;
   if (finish === 'ready') return 'The plan is ready to finish: look at what it makes, then press Create.';
   const drop = p.removal && p.phases.find((x) => x.id === p.removal!.phase_id);
   return drop ? `Claude proposes to ${p.removal!.into_phase_id ? 'merge' : 'drop'} phase ${drop.position} "${drop.title}".` : null;
