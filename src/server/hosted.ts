@@ -10,6 +10,9 @@ import { diffFiles, mergedRange } from '../shared/mergedRange.ts';
 
 type Env = Record<string, string | undefined>;
 
+/** The last squash merge of a branch: the branch's commit that was merged, and the commit it became on the default branch. */
+export interface Squash { head: string; commit: string }
+
 /** git's empty tree (always known to git, also when not stored). */
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
@@ -198,8 +201,26 @@ export class HostedGit {
     return `refs/heads/${repo.default_branch}`;
   }
 
+  /**
+   * What a branch is compared with and merged into: the default branch. After a squash merge (DISP-327) git does not
+   * know that the default branch has those commits: all of them would show again, and a change of them would be a
+   * conflict. Then it is a commit of the same files that has them in its history too, on no branch; the same one each time.
+   */
+  private async against(repo: Repo, squash?: Squash | null): Promise<string> {
+    const base = this.base(repo);
+    if (!squash) return base;
+    const dir = this.dir(repo);
+    const inside = async (a: string, b: string) => (await git(dir, ['merge-base', '--is-ancestor', a, b])).code === 0;
+    // not in it any more (it was set back by hand), or in its history after all: nothing to add
+    if (!(await inside(squash.commit, base)) || await inside(squash.head, base)) return base;
+    // an old commit that git threw away
+    if ((await git(dir, ['cat-file', '-e', `${squash.head}^{commit}`])).code !== 0) return base;
+    const same = Object.fromEntries(['AUTHOR', 'COMMITTER'].flatMap((who) => [[`GIT_${who}_NAME`, 'Dispatch'], [`GIT_${who}_EMAIL`, 'dispatch@localhost'], [`GIT_${who}_DATE`, '2000-01-01T00:00:00Z']]));
+    return must(dir, ['commit-tree', `${base}^{tree}`, '-p', base, '-p', squash.head, '-m', 'With what was squashed'], same);
+  }
+
   /** `lastSha`: the branch's last known commit, to tell whether a deleted branch was merged. */
-  async branchStatus(repo: Repo, branch: string, lastSha?: string | null): Promise<BranchStatus> {
+  async branchStatus(repo: Repo, branch: string, lastSha?: string | null, squash?: Squash | null): Promise<BranchStatus> {
     const dir = this.dir(repo);
     const head = `refs/heads/${branch}`;
     const base = this.base(repo);
@@ -208,19 +229,20 @@ export class HostedGit {
       const merged = !!lastSha && (await git(dir, ['merge-base', '--is-ancestor', lastSha, base])).code === 0;
       return { exists: false, ahead: 0, behind: 0, merged, conflicts: false, differs: false, head_sha: null };
     }
-    const counts = (await must(dir, ['rev-list', '--left-right', '--count', `${base}...${head}`])).split(/\s+/).map(Number);
+    const against = await this.against(repo, squash);
+    const count = async (range: string) => Number(await must(dir, ['rev-list', '--count', range]));
     const merged = (await git(dir, ['merge-base', '--is-ancestor', head, base])).code === 0;
-    const conflicts = !merged && (await git(dir, ['merge-tree', '--write-tree', base, head])).code === 1;
+    const conflicts = !merged && (await git(dir, ['merge-tree', '--write-tree', against, head])).code === 1;
     // same tree as the default branch: nothing to review, even if the commits differ (DISP-33)
     const differs = (await must(dir, ['rev-parse', `${base}^{tree}`])) !== (await must(dir, ['rev-parse', `${head}^{tree}`]));
-    const fork_sha = merged ? null : (await git(dir, ['merge-base', base, head])).out.trim() || null;
-    return { exists: true, behind: counts[0], ahead: counts[1], merged, conflicts, differs, head_sha: sha.out.trim(), fork_sha };
+    const fork_sha = merged ? null : (await git(dir, ['merge-base', against, head])).out.trim() || null;
+    return { exists: true, behind: await count(`${head}..${base}`), ahead: await count(`${against}..${head}`), merged, conflicts, differs, head_sha: sha.out.trim(), fork_sha };
   }
 
   /** `mergedSha`: the branch is merged; show it from that last commit (the branch may be gone). */
-  async branchDiff(repo: Repo, branch: string, mergedSha?: string, forkSha?: string | null): Promise<BranchFile[]> {
+  async branchDiff(repo: Repo, branch: string, mergedSha?: string, forkSha?: string | null, squash?: Squash | null): Promise<BranchFile[]> {
     const dir = this.dir(repo);
-    const range = mergedSha ? await mergedRange((a) => must(dir, a), this.base(repo), mergedSha, forkSha) : `${this.base(repo)}...refs/heads/${branch}`;
+    const range = mergedSha ? await mergedRange((a) => must(dir, a), this.base(repo), mergedSha, forkSha) : `${await this.against(repo, squash)}...refs/heads/${branch}`;
     return diffFiles((a) => must(dir, a), range);
   }
 
@@ -239,7 +261,7 @@ export class HostedGit {
    * `author`: GIT_AUTHOR_* / GIT_COMMITTER_* for the merge commit (the session's user, DISP-63); else the server's.
    * `sha`: the branch commit the caller looked at; a branch that moved on since is not merged (DISP-232).
    */
-  merge(repo: Repo, branch: string, message: string, method: 'merge' | 'squash', author?: Env, sha?: string): Promise<MergeResult> {
+  merge(repo: Repo, branch: string, message: string, method: 'merge' | 'squash', author?: Env, sha?: string, squash?: Squash | null): Promise<MergeResult> {
     return this.serial(repo, async () => {
       const dir = this.dir(repo);
       const baseRef = this.base(repo);
@@ -247,7 +269,7 @@ export class HostedGit {
       const head = await must(dir, ['rev-parse', '--verify', `refs/heads/${branch}`]);
       if (sha && head !== sha) return { ok: false, conflict: false, moved: true, output: BRANCH_MOVED };
       if ((await git(dir, ['merge-base', '--is-ancestor', head, base])).code === 0) return { ok: true, sha: base, head };
-      const mt = await git(dir, ['merge-tree', '--write-tree', '--name-only', base, head]);
+      const mt = await git(dir, ['merge-tree', '--write-tree', '--name-only', await this.against(repo, squash), head]);
       if (mt.code === 1) return { ok: false, conflict: true, output: mt.out.trim() };
       if (mt.code !== 0) return { ok: false, conflict: false, output: (mt.err || mt.out).trim() };
       const tree = mt.out.split('\n')[0].trim();

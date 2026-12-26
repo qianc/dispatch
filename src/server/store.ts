@@ -518,6 +518,12 @@ export class Store {
     return out;
   }
 
+  /** The last merge of a review in Dispatch, for a branch that goes on after a squash (DISP-327). Open again: `fork_sha` is that commit of the branch. */
+  lastSquash(prId: number): { head: string; commit: string } | null {
+    const r = this.db.get<{ head: string | null; merge_sha: string | null }>("SELECT CASE state WHEN 'merged' THEN head_sha ELSE fork_sha END AS head, merge_sha FROM pull_requests WHERE id = ?", prId);
+    return r?.head && r.merge_sha ? { head: r.head, commit: r.merge_sha } : null;
+  }
+
   /** The commits of each item's merged PRs into a repo (head, and the merge commit when known): where a release finds its work (DISP-280). */
   mergedShas(projectId: number, repoId: number): Map<number, string[]> {
     const rows = this.db.all<{ item_id: number; head_sha: string | null; merge_sha: string | null }>(

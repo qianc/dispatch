@@ -147,6 +147,94 @@ describe('review and merge of hosted repos in Dispatch', () => {
     });
   }
 
+  describe('open again after a squash merge (DISP-327)', () => {
+    /** The review was squashed into main, and the session commits `files` on its branch. */
+    const again = async (files: Record<string, string>) => {
+      const all = await setup();
+      const { s, repo, session, w } = all;
+      const bare = s.ctx.hosted.dir(repo);
+      const sync = async () => (await s.ctx.github.syncSession(s.ctx.store.session(session.id)!))[0];
+      const commit = async (more: Record<string, string>) => {
+        for (const [path, text] of Object.entries(more)) writeFileSync(join(w, path), text);
+        git(w, 'add', '.');
+        git(w, 'commit', '--quiet', '-m', 'More (HV-1)');
+        git(w, 'push', '--quiet', '--force', 'origin', session.branch!);
+        return sync();
+      };
+      const merge = async (id: number) => (await s.call('POST', `/prs/${id}/merge`, { how: 'local', method: 'squash' })).data;
+      const shown = async (id: number) => ((await s.call('GET', `/prs/${id}`)).data.files as { filename: string; patch: string }[]).map((f) => [f.filename, f.patch.split('\n').filter((l) => /^[+-]/.test(l)).join(' ')]);
+      const first = await sync();
+      expect(await merge(first.id)).toMatchObject({ ok: true });
+      const row = await commit(files);
+      expect(row).toMatchObject({ id: first.id, state: 'open' });
+      return { ...all, bare, sync, commit, merge, shown, row, main: (path: string) => git(bare, 'show', `main:${path}`) };
+    };
+
+    it('shows only what is new, also once that is merged', async () => {
+      const t = await again({ 'c.txt': 'three\n' });
+      try {
+        expect(await t.shown(t.row.id)).toEqual([['c.txt', '+three']]);
+        expect(await t.merge(t.row.id)).toMatchObject({ ok: true });
+        expect(await t.shown(t.row.id)).toEqual([['c.txt', '+three']]);
+        // and once more
+        const row = await t.commit({ 'd.txt': 'four\n' });
+        expect(row.state).toBe('open');
+        expect(await t.shown(row.id)).toEqual([['d.txt', '+four']]);
+      } finally { await t.s.app.close(); }
+    });
+
+    it('a change of what was merged is no conflict', async () => {
+      const t = await again({ 'b.txt': 'two, better\n' });
+      try {
+        expect(t.row.mergeable).toBe(true);
+        expect(await t.shown(t.row.id)).toEqual([['b.txt', '-two +two, better']]);
+        expect(await t.merge(t.row.id)).toMatchObject({ ok: true });
+        expect(t.main('b.txt')).toBe('two, better');
+      } finally { await t.s.app.close(); }
+    });
+
+    it('what main changed since stays, and is a conflict where the branch changed it too', async () => {
+      const t = await again({ 'c.txt': 'three\n' });
+      try {
+        const m = mkdtempSync(join(tmpdir(), 'dsp-hrm-'));
+        git(m, 'clone', '--quiet', t.bare, '.');
+        const onMain = (path: string, text: string) => {
+          writeFileSync(join(m, path), text);
+          git(m, 'add', '.');
+          git(m, 'commit', '--quiet', '-m', 'On main');
+          git(t.bare, 'fetch', '--quiet', m, 'HEAD:main');
+        };
+        onMain('b.txt', 'two on main\n');
+        expect(await t.sync()).toMatchObject({ mergeable: true });
+        expect(await t.shown(t.row.id)).toEqual([['c.txt', '+three']]);
+        expect(await t.commit({ 'b.txt': 'two on the branch\n' })).toMatchObject({ mergeable: false });
+        expect(await t.merge(t.row.id)).toMatchObject({ ok: false });
+        expect(t.main('b.txt')).toBe('two on main');
+      } finally { await t.s.app.close(); }
+    });
+
+    it('a merge that is not in main any more does not count: all of the branch is shown and merged', async () => {
+      const t = await again({ 'c.txt': 'three\n' });
+      try {
+        git(t.bare, 'update-ref', 'refs/heads/main', git(t.bare, 'rev-parse', 'main^'));
+        const row = await t.sync();
+        expect((await t.shown(row.id)).map(([path]) => path)).toEqual(['b.txt', 'c.txt']);
+        expect(await t.merge(row.id)).toMatchObject({ ok: true });
+        expect([t.main('b.txt'), t.main('c.txt')]).toEqual(['two', 'three']);
+      } finally { await t.s.app.close(); }
+    });
+
+    it('main merged into the branch: as any review', async () => {
+      const t = await again({ 'c.txt': 'three\n' });
+      try {
+        git(t.w, 'fetch', '--quiet', 'origin', 'main');
+        git(t.w, 'merge', '--quiet', '--no-edit', 'FETCH_HEAD');
+        const row = await t.commit({ 'd.txt': 'four\n' });
+        expect((await t.shown(row.id)).map(([path]) => path)).toEqual(['c.txt', 'd.txt']);
+      } finally { await t.s.app.close(); }
+    });
+  });
+
   it('a squash merge names the items in its message, not the branch (DISP-248)', async () => {
     const { s, repo, session } = await setup();
     try {

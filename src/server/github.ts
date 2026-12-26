@@ -654,7 +654,7 @@ export class GitHub {
     const prs = this.store.prs({ session_id: s.id }).filter((p) => p.repo_id === repo.id);
     const known = prs.find((p) => p.number < 0);
     if (known?.state === 'closed' && prs.some((p) => p.number > 0)) return known;
-    return this.recordBranch(s, repo, await this.hosted!.branchStatus(repo, s.branch!, known?.head_sha), known);
+    return this.recordBranch(s, repo, await this.hosted!.branchStatus(repo, s.branch!, known?.head_sha, known && this.store.lastSquash(known.id)), known);
   }
 
   /** Merges pushed to a hosted repo's upstream that failed, told once each. */
@@ -1172,7 +1172,7 @@ export class GitHub {
       return { pr, repo: this.repoSummary(repo), hands, body: '', base_ref: repo.default_branch, files, checks: [], auto_merge, ...merge };
     }
     if (repo.kind === 'hosted' && pr.local) {
-      const files = await this.hosted!.branchDiff(repo, pr.head_ref, merged_sha, pr.fork_sha);
+      const files = await this.hosted!.branchDiff(repo, pr.head_ref, merged_sha, pr.fork_sha, this.store.lastSquash(pr.id));
       return { pr, repo: this.repoSummary(repo), hands, body: '', base_ref: repo.default_branch, files, checks: [], auto_merge, ...merge };
     }
     const o = this.mustTarget(repo);
@@ -1414,19 +1414,22 @@ export class GitHub {
     const message = this.mergeMessage(pr);
     // the commit that was merged: the branch may have moved on since the last sync (DISP-318)
     let head = pr.head_sha;
+    let commit: string | undefined;
     if (repo.check_command || repo.generate_command) {
       const res = await this.mergeOnWorker(pr, repo, message, sha);
       if (!res.ok) return { ok: false as const, conflict: !!res.conflict, output: res.output ?? '' };
       head = res.head_sha ?? head;
+      commit = res.merge_sha;
     } else {
-      const res = await this.hosted!.merge(repo, pr.head_ref, message, method === 'squash' ? 'squash' : 'merge', authorEnv(this.credOf(s)), sha);
+      const res = await this.hosted!.merge(repo, pr.head_ref, message, method === 'squash' ? 'squash' : 'merge', authorEnv(this.credOf(s)), sha, this.store.lastSquash(pr.id));
       if (!res.ok && res.moved) throw moved();
       if (!res.ok) return { ok: false as const, conflict: res.conflict, output: res.output };
       head = res.head;
+      commit = res.sha;
     }
     // a squash leaves the branch outside the history: say it is merged, do not work it out
     const merged = await this.recordRow(s, repo, {
-      number: pr.number, url: pr.url, title: pr.title, state: 'merged', mergeable: pr.mergeable, mergeable_state: pr.mergeable_state, head_ref: pr.head_ref, head_sha: head,
+      number: pr.number, url: pr.url, title: pr.title, state: 'merged', mergeable: pr.mergeable, mergeable_state: pr.mergeable_state, head_ref: pr.head_ref, head_sha: head, merge_sha: commit ?? null,
     });
     await this.pushUpstreamAfterMerge(repo, s);
     return { ok: true as const, pr: merged };
