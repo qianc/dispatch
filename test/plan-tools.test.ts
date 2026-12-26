@@ -37,6 +37,16 @@ describe('the plan tools', () => {
     expect(plan().title).toBe('One sign-in');
   });
 
+  it('names its session too, as Activity shows it, unless the owner gave that a name of its own (DISP-324)', async () => {
+    const title = () => s.ctx.store.session(p.id)!.title;
+    expect(title()).toBe(plan().title);
+    await p.use('set_plan_info', { title: 'One sign-in' });
+    expect(title()).toBe('One sign-in');
+    s.ctx.store.updateSession(p.id, { title: 'Mine' });
+    await p.use('set_plan_info', { title: 'Two sign-ins' });
+    expect([title(), plan().title]).toEqual(['Mine', 'Two sign-ins']);
+  });
+
   it('writes the phases down, and says in the chat what changed', async () => {
     const [a, b, c] = await three();
     expect(plan().phases).toMatchObject([
