@@ -1,0 +1,46 @@
+# Playwright e2e tests on every pull request and on push to main (DISP-330).
+# Report only: `e2e` is not a required check in the repo's ruleset, so Dispatch's auto-merge ignores it (DISP-329).
+# Keep the job name `e2e` stable. CHROMIUM_PATH stays unset: Playwright uses the Chromium it installs.
+name: E2E
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  e2e:
+    name: e2e
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          # setup-node reads engines.node from package.json
+          node-version-file: package.json
+          cache: npm
+      # the tests make commits
+      - name: Git identity
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      # e2e/setup.ts refuses to run without dist/web
+      - run: npm run build
+      - run: npm run e2e
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14
