@@ -5,7 +5,8 @@ import type { FinalizeGroup, ManualTest } from '../../../src/shared/types.ts';
 import { Page } from '../components/Layout.tsx';
 import { ProjectKey } from '../components/ProjectBadge.tsx';
 import { FailSheet, TestRow, useFinalizeGroups, type Failing } from '../components/manualTests.tsx';
-import { Card, Empty, loadingText, timeAgo } from '../components/ui.tsx';
+import { Icon } from '../components/icons.tsx';
+import { ButtonLink, Card, Empty, loadingText, timeAgo } from '../components/ui.tsx';
 
 const ended = (iso: string) => (timeAgo(iso) === 'now' ? 'just now' : `${timeAgo(iso)} ago`);
 
@@ -42,7 +43,15 @@ export function Finalize() {
   return (
     <Page title="Finalize" subtitle="Manual tests left to do" back="/">
       {!data && <Empty>{loadingText(error)}</Empty>}
-      {data?.length === 0 && <Empty>Nothing to finalize.</Empty>}
+      {data?.length === 0 && (
+        <Empty
+          icon={<span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-ok/15 text-ok"><Icon name="ticked" size={28} /></span>}
+          title="All caught up"
+          action={<ButtonLink to="/activity">Open Activity</ButtonLink>}
+        >
+          When a session ends with checks only you can do, like “try it on the phone”, they wait here so you can tick them off later.
+        </Empty>
+      )}
       {data?.map((g) => <Group key={g.session.id} group={g} onFail={setFailing} />)}
       <FailSheet failing={failing} onClose={() => setFailing(null)} />
     </Page>

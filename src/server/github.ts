@@ -97,8 +97,22 @@ export interface BranchRules {
   status_checks: boolean;
   non_fast_forward: boolean;
   linear_history: boolean;
+  /** The names of the status checks it requires (DISP-329): only these decide auto-merge. None: all checks do. */
+  required_checks: string[];
 }
-export const NO_RULES: BranchRules = { signatures: false, pull_request: false, status_checks: false, non_fast_forward: false, linear_history: false };
+export const NO_RULES: BranchRules = { signatures: false, pull_request: false, status_checks: false, non_fast_forward: false, linear_history: false, required_checks: [] };
+
+/**
+ * The checks that decide a merge (DISP-329): where the default branch requires some, only those (one with no
+ * run on the head yet waits, as pending); the others only report. No required checks: all of them, as before.
+ */
+export function decidingChecks(checks: Check[], required: string[]): Check[] {
+  if (!required.length) return checks;
+  return required.flatMap((name) => {
+    const runs = checks.filter((c) => c.name === name);
+    return runs.length ? runs : [{ name, status: 'queued', conclusion: null, html_url: null }];
+  });
+}
 
 /**
  * A branch that requires a pull request or status checks takes no direct push: why, or null. Whoever could bypass, too.
@@ -109,8 +123,10 @@ export function githubOnlyReason(branch: string, r: BranchRules, instead = 'merg
   return what ? `${branch} requires ${what}: ${instead}` : null;
 }
 
-type StatusChecks = { enforcement_level?: string; contexts?: string[]; checks?: unknown[] } | null | undefined;
+type StatusChecks = { enforcement_level?: string; contexts?: string[]; checks?: { context: string }[] } | null | undefined;
 const requiresChecks = (c: StatusChecks) => !!c && c.enforcement_level !== 'off' && (c.contexts?.length ?? 0) + (c.checks?.length ?? 0) > 0;
+const checkNames = (c: StatusChecks) => (requiresChecks(c) ? [...(c!.contexts ?? []), ...(c!.checks ?? []).map((x) => x.context)] : []);
+type RulesetRule = { type: string; parameters?: { required_status_checks?: { context: string }[] } };
 
 /**
  * Read a branch's rules. `rules/branches` returns rulesets only; the branch itself says whether classic
@@ -123,7 +139,7 @@ async function readBranchRules(octo: Octokit, owner: string, repo: string, branc
   type Branch = { protected?: boolean; protection?: { required_status_checks?: StatusChecks } };
   type Protection = { required_status_checks?: StatusChecks; required_pull_request_reviews?: unknown; required_linear_history?: { enabled?: boolean }; allow_force_pushes?: { enabled?: boolean }; required_signatures?: { enabled?: boolean } };
   const [rules, classic] = await Promise.all([
-    octo.request('GET /repos/{owner}/{repo}/rules/branches/{branch}', opts).then((r) => r.data as { type: string }[], () => null),
+    octo.request('GET /repos/{owner}/{repo}/rules/branches/{branch}', opts).then((r) => r.data as RulesetRule[], () => null),
     octo.request('GET /repos/{owner}/{repo}/branches/{branch}', opts).then((r) => r.data as Branch, () => null),
   ]);
   if (!rules) return last;
@@ -137,6 +153,11 @@ async function readBranchRules(octo: Octokit, owner: string, repo: string, branc
     status_checks: has('required_status_checks') || requiresChecks(classic?.protection?.required_status_checks) || requiresChecks(full?.required_status_checks),
     non_fast_forward: has('non_fast_forward') || (!!full && !full.allow_force_pushes?.enabled),
     linear_history: has('required_linear_history') || !!full?.required_linear_history?.enabled,
+    required_checks: [...new Set([
+      ...rules.flatMap((rule) => (rule.type === 'required_status_checks' ? rule.parameters?.required_status_checks ?? [] : []).map((c) => c.context)),
+      ...checkNames(classic?.protection?.required_status_checks),
+      ...checkNames(full?.required_status_checks),
+    ])],
   };
 }
 
@@ -611,6 +632,8 @@ export class GitHub {
       return this.recordRow(s, repo, { ...known, state: st.merged ? 'merged' : 'closed' });
     }
     if (!st.exists || (!st.merged && st.ahead === 0)) return known ?? null;
+    // merged, and the branch has nothing since: a squash leaves it outside the history, not open again (DISP-319)
+    if (known?.state === 'merged' && st.head_sha === known.head_sha) return known;
     if (st.merged && !known) return null; // nothing was ever offered for review
     if (!st.differs && !known) return null; // same tree as the default branch (rewritten under it): nothing to review, DISP-33
     return this.recordRow(s, repo, {
@@ -621,12 +644,13 @@ export class GitHub {
 
   /**
    * A hosted repo's session branch, read on the server (no worker needed): a review entry like a
-   * local repo's. It stays as it is once merged here, or once the owner moved the review to a PR on
-   * the upstream.
+   * local repo's, open again when the branch gets commits after its merge (DISP-319). It stays
+   * closed once the owner moved the review to a PR on the upstream.
    */
   private async syncHosted(s: Session, repo: Repo): Promise<PullRequest | null> {
-    const known = this.store.prs({ session_id: s.id }).find((p) => p.repo_id === repo.id && p.number < 0);
-    if (known && known.state !== 'open') return known;
+    const prs = this.store.prs({ session_id: s.id }).filter((p) => p.repo_id === repo.id);
+    const known = prs.find((p) => p.number < 0);
+    if (known?.state === 'closed' && prs.some((p) => p.number > 0)) return known;
     return this.recordBranch(s, repo, await this.hosted!.branchStatus(repo, s.branch!, known?.head_sha), known);
   }
 
@@ -942,8 +966,11 @@ export class GitHub {
    */
   private checksMayStart(repo: Repo, pr: PullRequest): boolean {
     const hasCi = this.store.prs({ repo_id: repo.id }).some((p) => p.id !== pr.id && p.ci_state !== null && p.ci_state !== 'none');
-    if (!hasCi) return false;
-    const key = `${pr.id}:${pr.head_sha}`;
+    return hasCi && this.mayStillStart(`${pr.id}:${pr.head_sha}`);
+  }
+
+  /** Within CHECKS_MAY_START_MS of auto-merge first waiting on `key`. */
+  private mayStillStart(key: string): boolean {
     const since = this.noChecksSince.get(key) ?? Date.now();
     this.noChecksSince.set(key, since);
     return Date.now() - since < CHECKS_MAY_START_MS;
@@ -1010,11 +1037,17 @@ export class GitHub {
       // a head pushed just before the turn ended: its runs may not be registered yet (DISP-231)
       if (ci === 'none' && this.checksMayStart(repo, pr)) return this.tell(s.id);
     }
-    if (checks.some((c) => c.status !== 'completed')) return this.tell(s.id); // wait for them
-    const bad = checks.filter((c) => !['success', 'neutral', 'skipped'].includes(c.conclusion ?? ''));
+    // the checks the default branch requires decide; the others only report (DISP-329). None required: all decide.
+    const required = pr.local ? [] : (await this.branchRules(repo, s).ask).required_checks;
+    const missing = required.filter((name) => !checks.some((c) => c.name === name));
+    if (missing.length && !this.mayStillStart(`${pr.id}:${pr.head_sha}:required`)) return note(`required checks did not start (${missing.join(', ')})`);
+    const deciding = decidingChecks(checks, required);
+    if (deciding.some((c) => c.status !== 'completed')) return this.tell(s.id); // wait for them
+    const bad = deciding.filter((c) => !['success', 'neutral', 'skipped'].includes(c.conclusion ?? ''));
     if (bad.length) return note(`checks failed (${bad.map((c) => c.name).join(', ')})`);
-    // GitHub sees a status or check that is not green, which this read did not (DISP-231)
-    if (pr.mergeable_state === 'unstable') return note('GitHub says its checks are not all green (unstable)');
+    // GitHub sees a status or check that is not green, which this read did not (DISP-231).
+    // With required checks GitHub merges an unstable PR once they pass: they decided above.
+    if (!required.length && pr.mergeable_state === 'unstable') return note('GitHub says its checks are not all green (unstable)');
     // its default branch takes no direct push (DISP-285): GitHub merges it, whatever the setting says
     const hostedReview = repo.kind === 'hosted' && pr.local;
     const only = how === 'local' || repo.generate_command || hostedReview ? await this.githubOnly(pr, repo, s) : null;
@@ -1293,9 +1326,11 @@ export class GitHub {
     const github = this.target(repo) && repo.kind !== 'hosted' ? this.as(s, repo, 'write').cred : this.credOf(s);
     let res: Res | undefined;
     const worker = this.workerOf(pr);
-    // GitHub CI passed on exactly this head (read now, not a stale ci_state): the worker does not run the check again on its tree (DISP-260)
+    // GitHub CI passed on exactly this head (read now, not a stale ci_state): the worker does not run the check again on its tree (DISP-260).
+    // Where the default branch requires checks, those passing is enough (DISP-329).
     const ciGreen = !!sha && !pr.local && !!repo.check_command && !!this.target(repo)
-      && await this.checkRuns(s, repo, sha).then((c) => ciStateOf(c) === 'success', () => false);
+      && await Promise.all([this.checkRuns(s, repo, sha), this.branchRules(repo, s).ask])
+        .then(([c, r]) => ciStateOf(decidingChecks(c, r.required_checks)) === 'success', () => false);
     // its default branch requires signed commits (DISP-282): a worker that cannot sign does not merge
     const signed = await this.requiresSignatures(repo, s).ask;
     const t = this.target(repo);

@@ -33,7 +33,7 @@ for (const [name, size] of [['phone', null], ['desktop', { width: 1280, height: 
       await expect(page.locator(`main a[href="/s/${s.id}"]`)).toBeVisible();
 
       await row.getByRole('checkbox', { name: 'You said: looks' }).click();
-      await expect(page.getByText('Nothing to finalize.')).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible();
       await expect(page.getByRole('link', { name: 'Finalize 1' })).toHaveCount(0);
       // ticked by mistake: its session still has it
       await page.goto(`/s/${s.id}`);
@@ -62,7 +62,7 @@ for (const [name, size] of [['phone', null], ['desktop', { width: 1280, height: 
       await expect(page).toHaveURL(new RegExp(`/s/${s.id}$`));
       await expect(page.getByText('What I saw: The bar stays at 0%').first()).toBeVisible();
       await page.goto('/finalize');
-      await expect(page.getByText('Nothing to finalize.')).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible();
     });
 
     test('it failed: what is typed stays when the session is reopened elsewhere meanwhile', async ({ page }) => {
@@ -74,7 +74,7 @@ for (const [name, size] of [['phone', null], ['desktop', { width: 1280, height: 
       const sheet = page.getByRole('dialog', { name: 'It failed' });
       await sheet.getByLabel('What did you see?').fill('The bar stays at 0%');
       await page.request.post(`/api/manual-tests/${t.id}/fail`, { data: { how: 'reopen', saw: 'From the phone' } });
-      await expect(page.getByText('Nothing to finalize.')).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible();
       await expect(sheet.getByLabel('What did you see?')).toHaveValue('The bar stays at 0%');
       await sheet.getByRole('button', { name: 'Reopen the session' }).click();
       await expect(page).toHaveURL(new RegExp(`/s/${s.id}$`));
@@ -126,7 +126,7 @@ for (const [name, size] of [['phone', null], ['desktop', { width: 1280, height: 
       // the other test is done, so the next viewport starts with none
       await page.goto('/finalize');
       await main.getByRole('checkbox', { name: 'Sign out during an import' }).click();
-      await expect(page.getByText('Nothing to finalize.')).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible();
     });
 
     test("the same on the session's own page: edit, tick, fail, delete", async ({ page }) => {

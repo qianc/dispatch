@@ -40,7 +40,7 @@ In all three, a check could be skipped on files it never passed on.
 - **Fix in `contentTree`:** give the index copy the source's atime and mtime (`stat` + `utimes`). The copy then behaves exactly as git's own index, so git's own racy-git rules hold. One change covers all three reuse paths. Building the tree without the index would also work, but it hashes every file on every check.
 - **Tests that hit the case every time:** set file and index mtimes on purpose instead of hoping for timing. 50 runs in a row of the test file then show that the flake is gone.
 - **CI on GitHub:** unit tests in their own workflow (`test.yml`) on every pull request and push to main; CodeQL's default setup stays. The owner can make that check required in the repo's ruleset.
-- **Playwright tests report only:** they are slow, so they must not hold up a merge. A separate workflow (`e2e.yml`), not a required check on GitHub. Dispatch's auto-merge today waits for every check run and stops on any red one, and the merge skips its worker check only when every check on the PR head is green. So Dispatch must also leave report-only checks out. How Dispatch knows a check is report only is open and is decided when that phase starts: follow GitHub's required checks (recommended), or a list of check names per repo.
+- **Playwright tests report only:** they are slow, so they must not hold up a merge. A separate workflow (`e2e.yml`), not a required check on GitHub. Dispatch's auto-merge today waits for every check run and stops on any red one, and the merge skips its worker check only when every check on the PR head is green. So Dispatch must also leave report-only checks out. The owner decided that Dispatch follows GitHub's required checks (DISP-329): a check the default branch does not require is report only.
 
 ## Phases
 
@@ -79,8 +79,6 @@ The e2e tests run on every pull request and report, but neither GitHub nor Dispa
 - Upload the Playwright report as an artifact when it fails
 - Not a required check on GitHub
 - Dispatch's auto-merge today waits for every check run and stops on any red one (`github.ts` ~1006), and the merge skips its worker check only when *all* checks on the PR head are green (`github.ts` ~1296). Both must leave report-only checks out.
-- **Open, the owner decides when this phase starts:** how Dispatch knows a check is report only
-  1. **Recommended: follow GitHub's required checks.** If the branch has required checks, Dispatch waits only for those; with none, it waits for all, as today. Dispatch already reads the branch rules (`BranchRules`), and "not required" is how GitHub itself says report only.
-  2. **A setting per repo:** a list of check names that only report.
+- **Decided (DISP-329): follow GitHub's required checks.** If the default branch has required checks, Dispatch waits only for those (one with no run yet is waited for, up to 30 minutes) and GitHub's `unstable` state no longer stops it; with none, it waits for all, as before. `BranchRules.required_checks` holds the names. A branch that requires checks sends every merge to GitHub (DISP-285), so the worker check is not run there anyway; the worker's skip follows the same rule all the same.
 
 **Done when:** A test PR shows the e2e check; Dispatch auto-merges a PR while e2e still runs, and also when e2e is red; a failing run leaves a downloadable report.
