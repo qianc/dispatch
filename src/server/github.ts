@@ -364,12 +364,12 @@ export class GitHub {
     return this.mustClient(this.as(s, repo, mode).octo, repo);
   }
 
-  /** Each repo's default branch rules (DISP-282, DISP-285), read from GitHub and kept an hour. */
+  /** Each repo's default branch rules (DISP-282, DISP-285), read from GitHub and kept a minute: a change there counts at the next sync (DISP-332). */
   private rulesCache = new Map<string, { at: number; value?: BranchRules; ask: Promise<BranchRules> }>();
 
   /**
    * The rules of a repo's default branch: its rulesets and its classic branch protection. `value`:
-   * the last answer (undefined until GitHub gave one); `ask`: the answer, read again after an hour.
+   * the last answer (undefined until GitHub gave one); `ask`: the answer, read again after a minute.
    * A lookup that fails keeps the last answer (none: no rule). A repo without GitHub has none.
    */
   branchRules(repo: Repo, s?: Session | null): { value?: BranchRules; ask: Promise<BranchRules> } {
@@ -377,7 +377,7 @@ export class GitHub {
     if (!t) return { value: NO_RULES, ask: Promise.resolve(NO_RULES) };
     const key = `${t.owner}/${t.repo}@${repo.default_branch}`;
     const hit = this.rulesCache.get(key);
-    if (hit && Date.now() - hit.at < 60 * 60_000) return hit;
+    if (hit && Date.now() - hit.at < 60_000) return hit;
     let octo: Octokit | null = null;
     try {
       octo = this.as(s, repo, 'read').octo;
@@ -1044,10 +1044,12 @@ export class GitHub {
     const deciding = decidingChecks(checks, required);
     if (deciding.some((c) => c.status !== 'completed')) return this.tell(s.id); // wait for them
     const bad = deciding.filter((c) => !['success', 'neutral', 'skipped'].includes(c.conclusion ?? ''));
-    if (bad.length) return note(`checks failed (${bad.map((c) => c.name).join(', ')})`);
+    // the owner sees what to change, when a check that should only report stops it (DISP-332)
+    const all = required.length ? '' : `: Dispatch sees no required check on ${repo.default_branch}, so every check counts`;
+    if (bad.length) return note(`checks failed (${bad.map((c) => c.name).join(', ')})${all}`);
     // GitHub sees a status or check that is not green, which this read did not (DISP-231).
     // With required checks GitHub merges an unstable PR once they pass: they decided above.
-    if (!required.length && pr.mergeable_state === 'unstable') return note('GitHub says its checks are not all green (unstable)');
+    if (!required.length && pr.mergeable_state === 'unstable') return note(`GitHub says its checks are not all green (unstable)${all}`);
     // its default branch takes no direct push (DISP-285): GitHub merges it, whatever the setting says
     const hostedReview = repo.kind === 'hosted' && pr.local;
     const only = how === 'local' || repo.generate_command || hostedReview ? await this.githubOnly(pr, repo, s) : null;
