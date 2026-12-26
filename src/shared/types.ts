@@ -1365,8 +1365,12 @@ export interface Plan {
   changes: PhaseChange[];
   can_edit: boolean;
   /** what the start of the ready phase says; `documents_behind`: the repos whose documents do not say what the plan says now */
-  start: { phase_id: number; goal: string; documents_behind: string[] } | null;
+  start: { phase_id: number; goal: string; documents_behind: string[]; input: StartInput | null } | null;
+  /** the same repos, while no phase runs: also of a plan that is closed */
+  documents_behind: string[];
 }
+/** What the owner picked for the start of a phase that waits for its documents. `goal` null: as Dispatch makes it when it starts. */
+export type StartInput = Omit<z.infer<typeof orchestrationInput>, 'goal'> & { goal: string | null };
 /**
  * A phase in Needs you. `next`: it is ready, and the one before it ended; `choose`: its orchestration is
  * closed with something left, and the owner says what happens with that. `changes`: how many changes of
@@ -1385,6 +1389,8 @@ export interface PlanFinish {
   phase_id: number | null;
   /** it is being made now */
   running: boolean;
+  /** Dispatch's own: the documents again, as the plan is now. Claude did not propose it */
+  again: boolean;
   documents: { repo_id: number; repo: string; main: boolean; folder: string; body_md: string; pages: { name: string; version: number; path: string }[] }[];
   items: { project_key: string; item: ProposedItem; page?: string }[];
   /** `ref`: `doc:<repo id>`, `item:<index in items>` or `start` */

@@ -261,6 +261,7 @@ export async function buildApp(cfg: Config, opts: { dbFile?: string; logger?: bo
   const phases = new PlanPhases({ store, bus, sessions, github, orchestrator, notifier, records, finishes, attachments });
   finishes.start = (phase, made) => phases.startAfterCreate(phase, made);
   records.startOf = (plan) => phases.form(plan);
+  records.behindOf = (plan) => finishes.behind(plan);
   sessions.plans = plans;
   orchestrator.phases = {
     of: (id) => records.workedOnBy(id),

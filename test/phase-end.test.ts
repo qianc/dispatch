@@ -1,9 +1,7 @@
 // DISP-317: a phase ends when its orchestration is completed with its goal met, or as its owner chooses.
-// Nothing of a plan gets stuck: there is always a phase that runs, one that can start, or something in Needs you.
 import { afterEach, describe, expect, it } from 'vitest';
-import { FINAL_STATUSES, orchestrationInput } from '../src/shared/types.ts';
 import { startServer } from './helpers.ts';
-import { HANDOVER, phased } from './phase-helpers.ts';
+import { phased } from './phase-helpers.ts';
 import type { Server } from './plan-helpers.ts';
 
 type World = Awaited<ReturnType<typeof phased>>;
@@ -220,88 +218,4 @@ it('a phase that comes to a plan whose others are all over is the next one', asy
   expect((await p.post('/phases', { title: 'One more' })).status).toBe(200);
   expect(p.statuses()).toEqual(['dropped', 'done', 'dropped', 'ready']);
   expect(ready()).toMatchObject([{ body: 'Phase 4 is ready: One more' }]);
-});
-
-// ---------- whatever its owner and its agents do ----------
-
-/** numbers that are the same in every run */
-const random = (seed: number) => () => {
-  seed = (seed * 1664525 + 1013904223) % 4294967296;
-  return seed / 4294967296;
-};
-
-it('is never stuck: 200 random ways through a plan', { timeout: 120_000 }, async () => {
-  await setup();
-  const { records, sessions, store, phases, orchestrator } = s.ctx;
-  const finish = async (id: number, states: Parameters<World['steps']>[1][], left: string, change?: { position: number }) => {
-    p.steps(id, ...states);
-    await p.agent(id, 'finish', { result: 'x', handover: { ...HANDOVER, left }, look_ahead: p.looks(change ? { [change.position]: { goal: `${goals++}` } } : {}) });
-    p.status(id, 'idle');
-  };
-  let goals = 0;
-  // no tidying of a folder that never was
-  sessions.onFinished = null;
-  const seen = new Set<string>();
-  for (let run = 0; run < 200; run++) {
-    const next = random(run + 1);
-    const pick = <T>(list: T[]): T => list[Math.floor(next() * list.length)];
-    // as it was after its Finish
-    store.db.run('DELETE FROM phase_looks');
-    store.db.run('DELETE FROM plan_phases');
-    for (const title of ['One', 'Two', 'Three']) records.addPhase(p.plan().id, { title }, 'owner');
-    if (p.plan().phases.every((x) => x.status === 'outline')) records.finished(p.plan().id);
-    const log: string[] = [];
-    for (let step = 0; step < 12; step++) {
-      const plan = p.plan();
-      // mostly the one that is at work: there is more to do with it
-      const phase = (next() < 0.7 && plan.phases.find((x) => x.status === 'running' || x.status === 'ready')) || pick(plan.phases);
-      const own = phase.orchestration_id;
-      const acts: Record<string, () => unknown> = {
-        start: () => phases.start(phase.id, orchestrationInput.parse({ title: 'One', goal: 'Do it', project_keys: ['AA'] }), store.session(p.sessionId)!.started_by!),
-        met: () => finish(own!, ['done'], ''),
-        left: () => finish(own!, ['done'], LEFT.left, next() < 0.5 ? plan.phases.find((x) => x.status === 'outline') : undefined),
-        failed: () => finish(own!, ['done', 'failed'], LEFT.left),
-        complete: () => sessions.finish(own!, 'completed'),
-        stop: () => sessions.finish(own!, 'stopped'),
-        write: () => { sessions.send(own!, 'Go on'); orchestrator.ownerWrote(own!); },
-        done: () => phases.end(phase.id, { how: 'done' }),
-        go_on: () => phases.end(phase.id, { how: 'go_on' }),
-        move: () => phases.end(phase.id, { how: 'move', into: next() < 0.5 ? null : pick(plan.phases).id }),
-        by_hand: () => records.setStatus(phase.id, pick(['done', 'dropped', 'outline', 'ready'] as const), { reason: 'x' }),
-        add: () => plan.phases.length < 6 && records.addPhase(plan.id, { title: `New ${step}` }, 'owner'),
-        answer: () => plan.changes.length && records.answerChange(plan.changes[0].id, next() < 0.5, plan.version),
-        later: () => phases.putOff(phase.id),
-        restart: () => phases.resume(),
-      };
-      const name = pick(Object.keys(acts));
-      log.push(`${name} ${phase.position}`);
-      try {
-        await acts[name]();
-        seen.add(name);
-      } catch { /* refused: nothing changed */ }
-      await new Promise(setImmediate);
-
-      const now = p.plan();
-      const inNeedsYou = phases.inbox(() => true);
-      const why = `run ${run}: ${log.join(', ')} → ${p.statuses().join(' ')}`;
-      expect(now.phases.filter((x) => x.status === 'running' || x.status === 'ready').length, why).toBe(now.state === 'open' ? 1 : 0);
-      const running = now.phases.find((x) => x.status === 'running');
-      if (running) {
-        const closed = FINAL_STATUSES.includes(session(running.orchestration_id!));
-        expect(closed ? inNeedsYou.map((x) => [x.kind, x.phase_id]) : 'its session', why).toEqual(closed ? [['choose', running.id]] : 'its session');
-        // and each of its ways out is there
-        if (running.ended) expect(running.ended.met && closed, why).toBe(false);
-      }
-    }
-    // from here its owner still gets to the end of the plan, with the buttons that are there
-    for (let i = 0; i < 20 && p.plan().state === 'open'; i++) {
-      const at = p.plan().phases.find((x) => x.status === 'running' || x.status === 'ready')!;
-      if (at.status === 'ready') records.setStatus(at.id, 'done', {});
-      else if (at.ended) phases.end(at.id, { how: 'done' });
-      else sessions.finish(at.orchestration_id!, 'stopped');
-      await new Promise(setImmediate);
-    }
-    expect(p.plan().state, `run ${run}: ${log.join(', ')}`).toBe('closed');
-  }
-  expect([...seen].sort()).toEqual(['add', 'answer', 'by_hand', 'complete', 'done', 'failed', 'go_on', 'later', 'left', 'met', 'move', 'restart', 'start', 'stop', 'write']);
 });

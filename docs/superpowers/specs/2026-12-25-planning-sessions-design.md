@@ -194,13 +194,19 @@ presses a button.
   writes to it, an agent starts on its branch, for example to solve a conflict.
 - **The record in Dispatch is the truth; the documents are its copy** (my call). The phase list in
   the main plan is written from the record. When a phase ends, its handover and the changes the
-  owner accepted go into the documents before the next phase starts, in the same way.
+  owner accepted go into the documents before the next phase starts, in the same way. Dispatch
+  writes them again by itself then, from its record: no agent takes part. A phase that is done has
+  its handover in the main plan. After the last phase the closed plan offers this once more, else
+  its last handover would only be in Dispatch.
 - **Items** for phase 1 only, in full, each in its project and linked to the phase, its document and
   the page it builds. Later phases stay outlines (the owner's choice: they would go stale).
 - **Order.** A phase starts when its documents are merged, since its agents build from them. This
   holds for every phase; when nothing in them changed, there is nothing to wait for.
   "Create and start phase 1" merges them when their checks pass, where the repo allows that;
-  otherwise it waits for the owner's merge and then starts by itself.
+  otherwise it waits for the owner's merge and then starts by itself. Between phases the start
+  offers **Update the documents and start** first, and **Start without** second: documents that are
+  behind are a notice, they block nothing. What the owner picked in the form is kept until the phase
+  starts, or they put it off.
 - If something fails halfway (a push, one item), the summary says what was made and what was not,
   and Create continues from there. It never makes an item or a pull request twice.
 
@@ -236,7 +242,8 @@ only under Plans, with no further push.
 - It works on its own phase only. What belongs to a later phase becomes a note there.
 - **The look ahead.** Before `finish` it must go through every remaining phase and its notes, and say
   for each: keep, or change, with the new text and why. The server refuses `finish` while one is
-  missing. The owner accepts or declines each change on the plan page.
+  missing. The owner accepts or declines each change on the plan page. A change that waits holds
+  back only its own phase: that one starts once it is answered.
 - `finish` also needs a handover: what was built, what differs from the plan, what the next phase
   must know. It is kept on the phase.
 - A phase is done when its orchestration finished with its goal met and the owner presses **Mark

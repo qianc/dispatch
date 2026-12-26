@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { DOCS_COMMIT } from '../shared/protocol.ts';
 import { DOC_FILE, docPathProblem, docsFolder, mainDocument, partDocument, type DocPart } from '../shared/planDocs.ts';
-import { FINAL_STATUSES, ITEM_TYPES, tagList, type finishCreateInput, type Plan, type PlanFinish, type PlanFinishStep, type PlanPhase, type Project, type Repo, type Session } from '../shared/types.ts';
+import { FINAL_STATUSES, ITEM_TYPES, tagList, type finishCreateInput, type orchestrationInput, type Plan, type PlanFinish, type PlanFinishStep, type PlanPhase, type Project, type Repo, type Session } from '../shared/types.ts';
 import { effortLevel, importanceLevel } from './assistant.ts';
 import type { Attachments } from './attachments.ts';
 import type { Bus } from './bus.ts';
@@ -151,14 +151,19 @@ export class PlanFinishes {
       this.db.run("UPDATE plan_finishes SET state = 'dropped' WHERE plan_id = ? AND state = 'open'", plan.id);
       // all documents are kept: they name each other. The steps say which of them are written
       const id = this.db.run('INSERT INTO plan_finishes (plan_id, plan_version, phase_id, documents, items) VALUES (?, ?, ?, ?, ?)', plan.id, plan.version, phase?.id ?? null, JSON.stringify(documents), JSON.stringify(proposal.items)).lastId;
-      const step = (ref: string, kind: PlanFinishStep['kind'], label: string) => this.db.run('INSERT INTO plan_finish_steps (finish_id, ref, kind, label) VALUES (?, ?, ?, ?)', id, ref, kind, label);
-      for (const d of docs) step(`doc:${d.repo_id}`, 'documents', `${d.repo}: ${d.main ? 'main plan' : 'its part'}`);
-      proposal.items.forEach((x, i) => step(`item:${i}`, 'item', `${x.project_key}: ${x.item.title}`));
+      for (const d of docs) this.addStep(id, `doc:${d.repo_id}`, 'documents', this.docLabel(d));
+      proposal.items.forEach((x, i) => this.addStep(id, `item:${i}`, 'item', `${x.project_key}: ${x.item.title}`));
     });
     this.records.changed(plan.id);
     const n = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`;
     this.sessions.systemNote(s.id, `Proposed to finish the plan: ${n(docs.length, 'document')}, ${n(proposal.items.length, 'item')}`);
     return `The owner sees a summary (${n(docs.length, 'document')}, ${n(proposal.items.length, 'item')}${documents.length - docs.length + items.length - proposal.items.length ? '; what is made already is left out' : ''}) and decides. Nothing is made until they press Create. End your turn. When the plan changes after this, propose again.${elsewhere.map((x) => ` ${x}`).join('')}`;
+  }
+
+  private docLabel = (d: Doc) => `${d.repo}: ${d.main ? 'main plan' : 'its part'}`;
+
+  private addStep(finishId: number, ref: string, kind: PlanFinishStep['kind'], label: string) {
+    this.db.run('INSERT INTO plan_finish_steps (finish_id, ref, kind, label) VALUES (?, ?, ?, ?)', finishId, ref, kind, label);
   }
 
   /** The review of what was written was closed without a merge: the repo does not have it. */
@@ -238,14 +243,63 @@ export class PlanFinishes {
     return new Map(documents.map((d, i) => [d.repo_id, d.main ? mainDocument(plan, parts) : partDocument(plan, this.projectOf(d), parts[i], at)]));
   }
 
+  /** The documents of the last Finish that was made, of the repos that are still in Dispatch; none without the main one. */
+  private last(planId: number): Doc[] {
+    const r = this.db.get<{ documents: string }>("SELECT documents FROM plan_finishes WHERE plan_id = ? AND state = 'done' ORDER BY id DESC LIMIT 1", planId);
+    const documents = r ? json<Doc[]>(r.documents).filter((d) => this.store.repo(d.repo_id)) : [];
+    return documents.some((d) => d.main) ? documents : [];
+  }
+
   /** The repos whose documents do not say what the plan says now, or whose review was closed: the next Finish writes them. */
   behind(plan: Plan): string[] {
-    const r = this.db.get<{ documents: string }>("SELECT documents FROM plan_finishes WHERE plan_id = ? AND state = 'done' ORDER BY id DESC LIMIT 1", plan.id);
-    const documents = r ? json<Doc[]>(r.documents).filter((d) => this.store.repo(d.repo_id)) : [];
+    const documents = this.last(plan.id);
+    if (!documents.length) return [];
     const written = this.written(plan.id);
-    if (!documents.some((d) => d.main)) return [];
     const texts = this.texts(plan, documents);
     return documents.filter((d) => written.some((w) => w.repo_id === d.repo_id && (w.digest !== this.digest(d, texts.get(d.repo_id)!) || this.closed(w)))).map((d) => d.repo);
+  }
+
+  /**
+   * The documents of the last Finish once more, as the plan is now, in the repos that are behind. Dispatch
+   * makes them from its record: no agent takes part. With `start`, the phase that is ready starts once they
+   * are merged, with what the owner picked for it; a goal they left as it was is made again then.
+   */
+  async again(planId: number, input: { version: number; start?: z.infer<typeof orchestrationInput> }): Promise<number> {
+    const plan = this.records.get(planId);
+    if (this.records.making.has(planId)) throw new SessionError('Dispatch is making it already.', 409);
+    if (input.version !== plan.version) throw new SessionError(STALE_PLAN, 409);
+    if (plan.proposal && !plan.proposal.again) throw new SessionError("Claude's proposal is not answered yet: create it, or put it away.", 409);
+    const behind = this.behind(plan);
+    if (!behind.length) throw new SessionError('The documents say what the plan says: there is nothing to update.', 409);
+    const phase = this.target(plan);
+    const { start } = input;
+    if (start) {
+      if (start.phase_id !== phase?.id) this.records.mayMove(start.phase_id ?? 0, 'running');
+      for (const key of start.project_keys) if (!this.store.projectByKey(key.trim().toUpperCase())) throw new SessionError(`Unknown project ${key}`);
+    }
+    const documents = this.last(planId);
+    const before = phase && this.records.startInput(phase.id);
+    const goal = this.records.startOf?.(plan)?.goal.trim();
+    const id = this.db.tx(() => {
+      // its own that stopped, or that the plan went past: this one writes the same documents
+      if (plan.proposal) this.db.run("UPDATE plan_finishes SET state = 'dropped' WHERE id = ?", plan.proposal.id);
+      const made = this.db.run('INSERT INTO plan_finishes (plan_id, plan_version, phase_id, documents, items, again) VALUES (?, ?, ?, ?, ?, 1)', planId, plan.version, phase?.id ?? null, JSON.stringify(documents), '[]').lastId;
+      for (const d of documents.filter((x) => behind.includes(x.repo))) this.addStep(made, `doc:${d.repo_id}`, 'documents', this.docLabel(d));
+      if (start) this.records.keepStart(phase!.id, { ...start, goal: start.goal === goal ? null : start.goal });
+      return made;
+    });
+    try {
+      return await this.create(id, { version: plan.version, leave_out: [], start: !!start });
+    } catch (e) {
+      // refused before anything was made: all is as it was
+      this.db.tx(() => {
+        this.db.run("UPDATE plan_finishes SET state = 'dropped' WHERE id = ?", id);
+        if (plan.proposal) this.db.run("UPDATE plan_finishes SET state = 'open' WHERE id = ?", plan.proposal.id);
+        if (start) this.records.keepStart(phase!.id, before);
+      });
+      this.records.changed(planId);
+      throw e;
+    }
   }
 
   /** The repos (owner/name) whose last review was closed without a merge. */
@@ -448,7 +502,8 @@ export class PlanFinishes {
       const c = steps.filter((x) => x.kind === kind).length;
       return `${c} ${one}${c === 1 ? '' : 's'}`;
     };
-    this.sessions.systemNote(plan.session_id, `Finished the plan: ${n('documents', 'document')} to review, ${n('item', 'item')} made`);
+    if (plan.proposal!.again) this.sessions.systemNote(plan.session_id, `Dispatch wrote the plan's documents again: ${steps.filter((x) => x.kind === 'documents').length} to review`);
+    else this.sessions.systemNote(plan.session_id, `Finished the plan: ${n('documents', 'document')} to review, ${n('item', 'item')} made`);
   }
 
   private step(id: number, ref: string, x: { state: PlanFinishStep['state']; error?: string | null; url?: string | null }) {

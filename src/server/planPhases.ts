@@ -4,7 +4,7 @@
 import type { z } from 'zod';
 import { inboxPhaseText } from '../shared/attention.ts';
 import { finishState } from '../shared/planState.ts';
-import { DEFAULT_RUN_OPTIONS, FINAL_STATUSES, type InboxPhase, type Orchestration, type PhaseEnd, type Plan, type PlanPhase, type Session, type orchestrationInput } from '../shared/types.ts';
+import { DEFAULT_RUN_OPTIONS, FINAL_STATUSES, type InboxPhase, type Orchestration, type PhaseEnd, type Plan, type PlanPhase, type Session, orchestrationInput } from '../shared/types.ts';
 import type { Attachments } from './attachments.ts';
 import type { Bus } from './bus.ts';
 import type { GitHub } from './github.ts';
@@ -149,7 +149,7 @@ export class PlanPhases {
   /** What the start of the ready phase says; null when none is ready. */
   form(plan: Plan): Plan['start'] {
     const phase = plan.phases.find((p) => p.status === 'ready');
-    return phase && plan.state === 'open' ? { phase_id: phase.id, goal: phaseGoal(plan, phase, this.finishes.addresses(plan)), documents_behind: this.finishes.behind(plan) } : null;
+    return phase && plan.state === 'open' ? { phase_id: phase.id, goal: phaseGoal(plan, phase, this.finishes.addresses(plan)), documents_behind: this.finishes.behind(plan), input: this.records.startInput(phase.id) } : null;
   }
 
   /** The owner starts the phase that is ready. */
@@ -175,14 +175,16 @@ export class PlanPhases {
     });
   }
 
-  /** Start it without its owner at the form: with what they start every orchestration with. */
+  /** Start it without its owner at the form: with what they picked there before, else with what they start every orchestration with. */
   private beginByItself(phase: PlanPhase, also?: () => void) {
     const plan = this.records.get(phase.plan_id);
     const { started_by } = this.store.session(plan.session_id)!;
     const removed = this.sessions.removedStarter(started_by);
     if (removed) throw new SessionError(removed.message, 403);
-    this.begin(phase, {
-      goal: phaseGoal(plan, phase, this.finishes.addresses(plan)), title: line(phase.title).slice(0, 80), project_keys: plan.project_keys,
+    const goal = phaseGoal(plan, phase, this.finishes.addresses(plan));
+    const picked = this.records.startInput(phase.id);
+    this.begin(phase, picked ? orchestrationInput.parse({ ...picked, goal: picked.goal ?? goal }) : {
+      goal, title: line(phase.title).slice(0, 80), project_keys: plan.project_keys,
       max_children: 2, answer_children: true, notify_owner: 'needs_you', cost_limit_usd: null, options: DEFAULT_RUN_OPTIONS,
     }, started_by, also);
   }

@@ -3,6 +3,8 @@
 ALTER TABLE plan_phases ADD COLUMN handover TEXT;
 -- "…and start": what the owner picked in the start form (JSON), kept until the phase starts or they put it off
 ALTER TABLE plan_phases ADD COLUMN start_input TEXT;
+-- Dispatch proposed it itself: the documents of the last one, as the plan is now
+ALTER TABLE plan_finishes ADD COLUMN again INTEGER NOT NULL DEFAULT 0;
 
 -- what it says of each later phase: it stays as it is, or how it should change. A change waits for the owner
 CREATE TABLE phase_looks (

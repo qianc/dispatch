@@ -15,7 +15,7 @@ const phase = (position: number, status: PhaseStatus, extra: Partial<PlanPhase> 
 });
 const plan = (state: Plan['state'], statuses: PhaseStatus[], extra: Partial<Plan> = {}): Plan => ({
   id: 3, session_id: 7, title: 'Shared sign-in', summary_md: 'Why we do it', project_keys: ['AA', 'BB'], main_repo_id: null, state, version: 4,
-  phases: statuses.map((s, i) => phase(i + 1, s)), documents: [], proposal: null, removal: null, changes: [], can_edit: true, start: null, ...extra,
+  phases: statuses.map((s, i) => phase(i + 1, s)), documents: [], proposal: null, removal: null, changes: [], can_edit: true, start: null, documents_behind: [], ...extra,
 });
 
 describe('the one line of a plan', () => {
@@ -118,7 +118,7 @@ describe('Finish on the page of a plan', () => {
   const item = (project_key: string, title: string) => ({ project_key, item: { type: 'backlog' as const, title, body_md: '', importance: 2, effort: null, labels: [], modules: [] } });
   const step = (ref: string, state: PlanFinishStep['state'] = 'waiting', error: string | null = null): PlanFinishStep => ({ ref, kind: ref.startsWith('doc') ? 'documents' : 'item', label: ref, state, error, url: null });
   const finish = (steps: PlanFinishStep[], extra: Partial<PlanFinish> = {}): PlanFinish => ({
-    id: 9, plan_version: 4, phase_id: 31, running: false, documents: [doc(1, 'acme/app', true), doc(2, 'acme/api'), doc(3, 'acme/web')], items: [item('AA', 'One'), item('AA', 'Two'), item('BB', 'Three')], steps, ...extra,
+    id: 9, plan_version: 4, phase_id: 31, running: false, again: false, documents: [doc(1, 'acme/app', true), doc(2, 'acme/api'), doc(3, 'acme/web')], items: [item('AA', 'One'), item('AA', 'Two'), item('BB', 'Three')], steps, ...extra,
   });
   const all = ['doc:1', 'doc:2', 'doc:3', 'item:0', 'item:1', 'item:2'];
 
@@ -186,7 +186,7 @@ describe('a phase at work, on the page of a plan', () => {
     return renderPage(createElement(PlanPage), { qc, path: '/plans/3', route: '/plans/:id' });
   };
   const first = (status: PhaseStatus, extra: Partial<PlanPhase> = {}, more: Partial<Plan> = {}) => {
-    const p = plan('open', [status, 'outline'], { start: status === 'ready' ? { phase_id: 31, goal: 'G', documents_behind: [] } : null, ...more });
+    const p = plan('open', [status, 'outline'], { start: status === 'ready' ? { phase_id: 31, goal: 'G', documents_behind: [], input: null } : null, ...more });
     Object.assign(p.phases[0], extra);
     return show(p);
   };

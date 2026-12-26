@@ -64,6 +64,7 @@ export const SESSION_ROUTES: Record<string, { find: (store: Store, params: Param
   'POST /api/phase-removals/:id': { find: byPhaseRemoval, need: 'drive' },
   'POST /api/phase-changes/:id': { find: byPhaseChange, need: 'drive' },
   'POST /api/plan-records/:id/finish': { find: byPlan, need: 'drive' },
+  'POST /api/plan-records/:id/documents': { find: byPlan, need: 'drive' },
   'POST /api/plan-finishes/:id/create': { find: byFinish, need: 'drive' },
   'DELETE /api/plan-finishes/:id': { find: byFinish, need: 'drive' },
   // a PR sync may push to the upstream and auto-merge, as the starter

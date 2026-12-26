@@ -2,7 +2,7 @@
 // only who started the session writes (SESSION_ROUTES), naming the version they saw.
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { PHASE_STATUSES, finishCreateInput, phaseEndInput, phaseInput, phaseNoteText, phasePatch, planPatch } from '../../shared/types.ts';
+import { PHASE_STATUSES, finishCreateInput, orchestrationInput, phaseEndInput, phaseInput, phaseNoteText, phasePatch, planPatch } from '../../shared/types.ts';
 import { intParam, notFound, type Ctx } from './ctx.ts';
 
 const seen = z.object({ version: z.number().int() });
@@ -78,6 +78,11 @@ export function planRecordRoutes(app: FastifyInstance, { records, plans, finishe
     const id = intParam(params(req).id);
     finishes.ask(id);
     return view(req, id);
+  });
+  // between two phases, or after the last one: Dispatch writes the documents again by itself
+  app.post('/api/plan-records/:id/documents', async (req) => {
+    const id = mine(req);
+    return view(req, await finishes.again(id, seen.extend({ start: orchestrationInput.optional() }).parse(req.body)));
   });
   app.post('/api/plan-finishes/:id/create', async (req) => view(req, await finishes.create(intParam(params(req).id), finishCreateInput.parse(req.body))));
   app.delete('/api/plan-finishes/:id', async (req) => view(req, finishes.drop(intParam(params(req).id))));

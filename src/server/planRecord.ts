@@ -1,6 +1,6 @@
 // The plan of a planning session and its phases (DISP-317): the record that Dispatch keeps. The
 // rules are here, not in a prompt: what may change, by whom, and which status follows which.
-import { itemKey, phaseInput, phasePatch, type Handover, type PhaseChange, type PhaseInput, type PhaseLook, type PhaseNote, type PhasePatch, type PhaseStatus, type Plan, type PlanDocuments, type PlanFinish, type PlanFinishStep, type PlanPatch, type PlanPhase, type PullRequest } from '../shared/types.ts';
+import { itemKey, phaseInput, phasePatch, type Handover, type PhaseChange, type PhaseInput, type PhaseLook, type PhaseNote, type PhasePatch, type PhaseStatus, type Plan, type PlanDocuments, type PlanFinish, type PlanFinishStep, type PlanPatch, type PlanPhase, type PullRequest, type StartInput } from '../shared/types.ts';
 import { finishGaps } from '../shared/attention.ts';
 import type { Principal } from './access.ts';
 import type { Bus } from './bus.ts';
@@ -60,6 +60,8 @@ export class PlanRecords {
   readonly making = new Set<number>();
   /** what the start of the ready phase says (app.ts: planPhases.ts) */
   startOf: ((plan: Plan) => Plan['start']) | null = null;
+  /** the repos whose documents are behind (app.ts: planFinish.ts) */
+  behindOf: ((plan: Plan) => string[]) | null = null;
   private store: Store;
   private bus: Bus;
   private users: Pick<Users, 'installOwner'>;
@@ -91,14 +93,15 @@ export class PlanRecords {
       id: planId, session_id: Number(r.session_id), title: String(r.title), summary_md: String(r.summary_md),
       project_keys: this.store.planProjects(Number(r.session_id)).map((p) => p.key), main_repo_id: r.main_repo_id === null ? null : Number(r.main_repo_id),
       state: phases.length && phases.every(over) ? 'closed' : r.finished_at ? 'open' : 'draft',
-      version: Number(r.version), phases, documents: this.documents(planId), proposal: this.proposal(planId), removal: removal ? { ...removal } : null, changes: this.changes(planId, phases), can_edit: false, start: null,
+      version: Number(r.version), phases, documents: this.documents(planId), proposal: this.proposal(planId), removal: removal ? { ...removal } : null, changes: this.changes(planId, phases), can_edit: false, start: null, documents_behind: [],
     };
   }
 
   view(planId: number, caller: Caller): Plan {
     const plan = this.get(planId);
     const s = this.store.session(plan.session_id)!;
-    return { ...plan, can_edit: canDrive(caller, s, this.users.installOwner), start: this.startOf?.(plan) ?? null };
+    const start = this.startOf?.(plan) ?? null;
+    return { ...plan, can_edit: canDrive(caller, s, this.users.installOwner), start, documents_behind: start?.documents_behind ?? (plan.state === 'closed' ? this.behindOf?.(plan) ?? [] : []) };
   }
 
   ofSession(sessionId: number): Plan | undefined {
@@ -201,7 +204,7 @@ export class PlanRecords {
   private proposal(planId: number): PlanFinish | null {
     const r = this.db.get<Row>("SELECT * FROM plan_finishes WHERE plan_id = ? AND state = 'open'", planId);
     return r ? {
-      id: Number(r.id), plan_version: Number(r.plan_version), phase_id: r.phase_id === null ? null : Number(r.phase_id), running: this.making.has(planId),
+      id: Number(r.id), plan_version: Number(r.plan_version), phase_id: r.phase_id === null ? null : Number(r.phase_id), running: this.making.has(planId), again: !!r.again,
       documents: JSON.parse(String(r.documents)) as PlanFinish['documents'], items: JSON.parse(String(r.items)) as PlanFinish['items'],
       steps: this.db.all<PlanFinishStep>('SELECT ref, kind, label, state, error, url FROM plan_finish_steps WHERE finish_id = ? ORDER BY id', Number(r.id)).map((x) => ({ ...x })),
     } : null;
@@ -524,7 +527,7 @@ export class PlanRecords {
     this.change(p.plan_id, () => {
       const running = to === 'running' && this.phases(p.plan_id).find((x) => x.status === 'running');
       if (running) throw new SessionError(`Phase ${running.position} is still running.`, 409);
-      this.db.run('UPDATE plan_phases SET status = ?, dropped_reason = ?, waits_for = NULL, start_note = NULL WHERE id = ?', to, to === 'dropped' ? reason! : null, phaseId);
+      this.db.run('UPDATE plan_phases SET status = ?, dropped_reason = ?, waits_for = NULL, start_note = NULL, start_input = NULL WHERE id = ?', to, to === 'dropped' ? reason! : null, phaseId);
       // what the agent proposed about it is answered by this
       if (to === 'dropped') this.db.run("UPDATE phase_removals SET state = 'accepted' WHERE phase_id = ? AND state = 'open'", phaseId);
       if (to !== 'ready' && to !== 'outline') this.db.run("UPDATE phase_removals SET state = 'declined' WHERE (phase_id = ? OR into_phase_id = ?) AND state = 'open'", phaseId, phaseId);
@@ -595,6 +598,15 @@ export class PlanRecords {
     this.changed(p.plan_id);
   }
 
+  /** What the owner picked for its start; null: nothing. */
+  startInput(phaseId: number): StartInput | null {
+    return JSON.parse(this.db.get<{ start_input: string | null }>('SELECT start_input FROM plan_phases WHERE id = ?', phaseId)?.start_input ?? 'null') as StartInput | null;
+  }
+
+  keepStart(phaseId: number, input: StartInput | null) {
+    this.db.run('UPDATE plan_phases SET start_input = ? WHERE id = ?', input && JSON.stringify(input), phaseId);
+  }
+
   waitsFor(phaseId: number): number[] {
     return JSON.parse(this.db.get<{ waits_for: string | null }>('SELECT waits_for FROM plan_phases WHERE id = ?', phaseId)?.waits_for ?? '[]') as number[];
   }
@@ -607,7 +619,7 @@ export class PlanRecords {
 
   /** The owner wants to hear no more of this phase: it is on the plan. */
   later(phaseId: number) {
-    this.db.run("UPDATE plan_phases SET waits_for = NULL, start_note = NULL, next_up = 'later' WHERE id = ?", phaseId);
+    this.db.run("UPDATE plan_phases SET waits_for = NULL, start_note = NULL, start_input = NULL, next_up = 'later' WHERE id = ?", phaseId);
     this.changed(this.phase(phaseId).plan_id);
   }
 
