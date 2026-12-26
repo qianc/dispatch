@@ -33,6 +33,9 @@ export const finishText = (f: PlanFinish) => {
   return `${count(n.documents, 'document')}, ${count(n.items, 'item')}`;
 };
 
+/** What "Update the documents" does to a proposal of Claude's that it replaces; null: there is none. */
+export const replaces = (p: Pick<Plan, 'proposal'>) => (p.proposal && !p.proposal.again ? "The update puts Claude's proposal away: what that had not made yet is not made." : null);
+
 /** What "Create and start" does about the cost: there is no form in between. */
 export const startLimit = (p: Pick<Plan, 'start'>) => (p.start?.cost_limit_usd
   ? `It starts with the cost limit you set before: $${p.start.cost_limit_usd.toFixed(2)}.`

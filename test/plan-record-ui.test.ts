@@ -193,6 +193,11 @@ describe('Finish on the page of a plan', () => {
     expect(stopped).toMatch(/It stopped halfway.*Update the documents.*Put it away/);
     expect(stopped).not.toContain('Claude proposes the rest again');
     expect(stopped.split(update)).toHaveLength(2);
+    // what becomes of the proposal stands beside each of them, and beside none that replaces nothing
+    const says = "The update puts Claude's proposal away: what that had not made yet is not made.";
+    for (const text of [open, closed, stopped]) expect(text.split(says)).toHaveLength(2);
+    expect(await show(plan('closed', ['done'], { ...behind, documents }))).not.toContain(says);
+    expect(await show(plan('closed', ['done'], { ...behind, documents, proposal: { ...half, again: true } }))).not.toContain(says);
     for (const proposal of [old, half]) expect(await show(plan('closed', ['done'], { ...behind, documents, proposal, can_edit: false }))).not.toMatch(/Update the documents|Put it away/);
   });
 

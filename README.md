@@ -246,7 +246,8 @@ started from Activity; the planning chat above picks the next batch and is somet
   done without an orchestration. When something is left, you choose on the plan:
   **Go on with it** (the same orchestrator plans the rest), **Move the rest to a later phase** (what is
   left becomes a note there, and the open items go along), or **Call it done**. When you stop the
-  orchestration halfway, its phase is ready again and says why. When you write to an orchestrator that
+  orchestration halfway, its phase is ready again and says why; the next one that
+  starts on it is told what the first one had handed over. When you write to an orchestrator that
   had finished, its phase is open again until it finishes once more. Once a phase is done, the next one is in Needs you, with one
   push; **Later** takes it out, and it stays on the plan. It also stops a start that was to come after
   documents that Dispatch is writing: those are written, and the phase does not start.
@@ -255,7 +256,8 @@ started from Activity; the planning chat above picks the next batch and is somet
   finish without that, nor when a phase or its notes changed since it got the plan: it is told the new
   text first. A change is a card on the plan, with the new text and what it says now:
   **Change phase 3** or **Keep it as it is**. Nothing changes before you answer, and a phase with a
-  change that waits does not start. When you merge another phase into that one, or drop it, its change
+  change that waits does not start. A change that you declined is not asked again while the phase says
+  the same. When you merge another phase into that one, or drop it, its change
   is over without an answer, and the planning chat or the phase says so.
 - *The documents between phases.* They say what a phase left and how the later ones changed, once they
   are written again: **Update the documents and start** in the start form does that. Dispatch

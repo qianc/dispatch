@@ -188,6 +188,43 @@ describe('a goal that the owner typed', () => {
     expect(everywhere(await p.start(2))).toMatch(/after you typed a goal[^]*Only the shop, please/);
   });
 
+  it('stays when the start failed and the phase says the same: Continue uses it', async () => {
+    await answer(false);
+    let times = 0;
+    p.world.trip = (o) => (o === 'pulls.create aa' && !times++ ? 'before' : null);
+    await again({ start: await picked({ goal: mine }) });
+    expect(p.phase(2).start_note).toBe('Phase 2 did not start by itself. The documents are not written to the end: pulls.create aa failed');
+    expect(everywhere(p.sessionId)).not.toContain(mine);
+    await p.create({ start: true });
+    await p.sync();
+    await p.sync();
+    expect(newest()).toMatchObject({ goal: mine, cost_limit_usd: 12 });
+  });
+
+  it('is in the planning chat when another start takes its place unseen, and is there still when that one is refused', async () => {
+    await answer(false);
+    p.world.mergeable = null;
+    await again({ start: await picked({ goal: mine }) });
+    await p.post(`/phases/${p.phase(2).id}/later`);
+    const { goal } = p.phase(2);
+    await edit(2, { goal: 'Three apps use it' });
+    // the form does not show it any more
+    const body = { start: await picked() };
+    const { cmd } = s.ctx.hub;
+    s.ctx.hub.cmd = (() => Promise.reject(new Error('away'))) as never;
+    const connected = s.ctx.hub.isConnected;
+    s.ctx.hub.isConnected = () => false;
+    expect((await again(body)).status).toBe(503);
+    s.ctx.hub.cmd = cmd;
+    s.ctx.hub.isConnected = connected;
+    expect(everywhere(p.sessionId)).not.toContain(mine);
+    await edit(2, { goal });
+    expect((await view()).start!.input).toMatchObject({ goal: mine });
+    await edit(2, { goal: 'Three apps use it' });
+    expect((await again({ start: await picked() })).status).toBe(200);
+    expect(everywhere(p.sessionId)).toContain(mine);
+  });
+
   it('gives way when the owner accepts a change of the phase while it waits', async () => {
     p.world.mergeable = null;
     await again({ start: await picked({ goal: mine }) });
@@ -281,6 +318,30 @@ describe('Later while the documents are written', () => {
     await p.sync();
     await p.sync();
     expect(p.statuses()[1]).toBe('running');
+  });
+
+  it('a phase that is dropped meanwhile gets no word that it did not start, whether the documents are written or not', async () => {
+    const drop = (op: string, then: 'before' | null) => {
+      p.world.trip = (o) => {
+        if (o !== op || p.statuses()[1] === 'dropped') return null;
+        s.ctx.records.setStatus(p.phase(2).id, 'dropped', { reason: 'No time' });
+        return then;
+      };
+    };
+    drop('pulls.create aa', 'before');
+    await again({ start: await picked() });
+    expect(p.phase(2)).toMatchObject({ status: 'dropped', start_note: null });
+    expect(p.pushes('planPhases.notStarted')).toEqual([]);
+    // the documents are news all the same
+    expect(p.pushes('planPhases.documents')).toHaveLength(1);
+    await p.post(`/phases/${p.phase(2).id}/status`, { to: 'outline' });
+    await p.post(`/phases/${p.phase(3).id}/status`, { to: 'dropped', reason: 'x' });
+    expect(p.statuses()).toEqual(['done', 'ready', 'dropped']);
+    drop('pulls.create aa', null);
+    s.ctx.finishes.drop(p.plan().proposal!.id);
+    await again({ start: await picked() });
+    expect([p.phase(2).status, p.phase(2).start_note, p.plan().proposal]).toEqual(['dropped', null, null]);
+    expect(p.pushes('planPhases.notStarted')).toEqual([]);
   });
 
   it('a phase whose orchestration had a limit does not start by itself without one', async () => {
@@ -379,7 +440,7 @@ describe('a phase that finished, and that a question opened again', () => {
   const got = () => p.w.got.filter((m) => m.t === 'send' && m.session_id === id).at(-1)!.text!;
 
   it('tells its orchestrator to finish again, with this message and those after it, until it did', async () => {
-    const line = /You had finished this phase, and the owner wrote since\. .*call `finish` again/;
+    const line = /You had finished this phase, and it is open again\. .*call `finish` again/;
     await p.settle();
     expect(got()).toMatch(line);
     expect(everywhere(id)).toContain("Opened again by the owner's message. Phase 1 is not done until it finishes again.");
@@ -387,6 +448,61 @@ describe('a phase that finished, and that a question opened again', () => {
     await s.call('POST', `/sessions/${id}/messages`, { text: 'And which key?' });
     await p.settle();
     expect(got()).toMatch(line);
+  });
+
+  it('does not say so while a step of its plan still has to run', async () => {
+    p.status(id, 'idle');
+    for (const state of ['pending', 'running', 'review'] as const) {
+      p.steps(id, 'done', state);
+      await s.call('POST', `/sessions/${id}/messages`, { text: `Now ${state}` });
+      await p.settle();
+      expect(got()).toContain(`Now ${state}`);
+      expect(got()).not.toContain('You had finished this phase');
+      p.status(id, 'idle');
+    }
+    p.steps(id, 'done', 'failed', 'skipped');
+    await s.call('POST', `/sessions/${id}/messages`, { text: 'And now?' });
+    await p.settle();
+    expect(got()).toContain('You had finished this phase');
+  });
+
+  it('stopped and started again begins anew: the new orchestrator had finished nothing, and is told what the old one said', async () => {
+    s.ctx.store.db.run('UPDATE plan_phases SET handover = ? WHERE id = ?', JSON.stringify({ ...HANDOVER, left: 'The page for a forgotten password' }), p.phase(1).id);
+    s.ctx.sessions.finish(id, 'stopped');
+    await p.settle();
+    const { goal } = (await view()).start!;
+    expect(goal).toContain('An orchestration of this phase was stopped after it had finished once. It said:\n- What was built: The service\n- What differs from the plan: No tables\n- What you must know: Use the token\n- What it left undone: The page for a forgotten password');
+    const second = await p.start(1, { goal });
+    const text = (await p.w.started(second))!.prompt;
+    expect(text).toContain('was stopped after it had finished once');
+    expect(text).not.toContain('You had finished this phase');
+    expect(p.phase(1).handover).toBeNull();
+    // the goal of the phase itself has no such part for one that never finished
+    s.ctx.sessions.finish(second, 'stopped');
+    await p.settle();
+    expect((await view()).start!.goal).not.toContain('was stopped after it had finished once');
+    // a worker of before gives no handover: what the first one left is not what this one left
+    const third = await p.start(1);
+    p.steps(third, 'done');
+    s.ctx.sessions.workerCan = () => false;
+    await p.agent(third, 'finish', { result: 'x' });
+    expect(p.phase(1).ended).toMatchObject({ met: true });
+  });
+
+  it('its changes that wait can be answered after that, and the next finish takes their place', async () => {
+    p.status(id, 'idle');
+    await p.finish(id, { changes: { 2: { outline: 'Two' }, 3: { outline: 'Three' } } });
+    await s.call('POST', `/sessions/${id}/messages`, { text: 'Which key is it?' });
+    s.ctx.sessions.finish(id, 'stopped');
+    await p.settle();
+    const second = await p.start(1);
+    expect(p.plan().changes).toHaveLength(2);
+    await answer(true);
+    expect(p.phase(2).outline_md).toBe('Two');
+    const say = () => p.finish(second, { changes: { 3: { outline: 'Third' } } });
+    await expect(say()).rejects.toThrow(/Phase 2 .* changed since you got it/);
+    await say();
+    expect(p.plan().changes).toMatchObject([{ outline_md: 'Third' }]);
   });
 
   it('says why it is ready again when it is stopped then', async () => {
@@ -397,6 +513,47 @@ describe('a phase that finished, and that a question opened again', () => {
     await p.start(1);
     expect(p.phase(1).start_note).toBeNull();
   });
+});
+
+describe('a change that the owner declined', () => {
+  let id: number;
+  const change = { 3: { outline: 'Only the code' } };
+  beforeEach(async () => {
+    id = await p.start(1);
+    await p.finish(id, { changes: change });
+    s.ctx.store.updateSession(id, { sdk_session_id: 'sdk-o' });
+    await answer(false);
+    await s.call('POST', `/sessions/${id}/messages`, { text: 'Which token is it?' });
+    await p.settle();
+  });
+
+  it('is in the plan that the agents get', () => {
+    const text = p.w.got.filter((m) => m.t === 'send' && m.session_id === id).at(-1)!.text!;
+    expect(text).toContain('  The owner kept this phase as it was when this change of it was proposed (outline): It turned out otherwise');
+    expect(text.split('The owner kept this phase as it was')).toHaveLength(2);
+  });
+
+  it('is not asked again while the phase says the same; the look says that they declined it', async () => {
+    await p.finish(id, { changes: change });
+    expect([p.plan().changes, p.phase(1).looked.at(-1)!.state]).toEqual([[], 'declined']);
+    // said twice, it stands in the plan once
+    expect(s.ctx.records.text(p.plan()).split('The owner kept this phase as it was')).toHaveLength(2);
+  });
+
+  it.each<[string, () => Promise<unknown>, typeof change]>([
+    ['another change', async () => {}, { 3: { outline: 'The code, not the tables' } }],
+    ['the same one once the owner changed the phase', () => edit(3, { goal: 'All of it' }), change],
+    ['the same one once the owner noted on it', () => p.post(`/phases/${p.phase(3).id}/notes`, { text: 'Think again' }), change],
+  ])('does not hold back %s', async (_n, act, now) => {
+    await act();
+    await p.finish(id, { changes: now }).catch(() => p.finish(id, { changes: now }));
+    expect(p.plan().changes).toHaveLength(1);
+  });
+});
+
+it('one plan that cannot be put right at a server start does not hold up the server', () => {
+  s.ctx.finishes.cutOff = () => { throw new Error('No'); };
+  expect(() => s.ctx.phases.resume()).not.toThrow();
 });
 
 describe('a phase that was brought back in front of one that started', () => {

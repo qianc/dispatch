@@ -4,7 +4,7 @@
 import type { z } from 'zod';
 import { inboxPhaseText } from '../shared/attention.ts';
 import { finishState } from '../shared/planState.ts';
-import { DEFAULT_RUN_OPTIONS, FINAL_STATUSES, type InboxPhase, type Orchestration, type PhaseEnd, type Plan, type PlanPhase, type Session, orchestrationInput } from '../shared/types.ts';
+import { DEFAULT_RUN_OPTIONS, FINAL_STATUSES, type Handover, type InboxPhase, type Orchestration, type PhaseEnd, type Plan, type PlanPhase, type Session, orchestrationInput } from '../shared/types.ts';
 import type { Attachments } from './attachments.ts';
 import type { Bus } from './bus.ts';
 import type { GitHub } from './github.ts';
@@ -19,6 +19,14 @@ type Input = z.infer<typeof orchestrationInput>;
 
 const line = (s: string) => s.replace(/\s+/g, ' ').trim();
 
+/** What an orchestrator handed over, for the one that goes on from there. */
+const handedOver = (h: Handover) => [
+  `- What was built: ${h.built}`,
+  h.differs && `- What differs from the plan: ${h.differs}`,
+  h.next && `- What you must know: ${h.next}`,
+  h.left && `- What it left undone: ${h.left}`,
+].filter(Boolean).join('\n');
+
 /** The goal of the orchestration that builds a phase: all that the plan says about it, and where its documents are. */
 export function phaseGoal(plan: Plan, phase: PlanPhase, documents: string[]): string {
   const notes = phase.notes.filter((n) => !n.done);
@@ -31,13 +39,8 @@ export function phaseGoal(plan: Plan, phase: PlanPhase, documents: string[]): st
     phase.goal && `Goal: ${phase.goal}`,
     phase.outline_md && `What it changes:\n${phase.outline_md}`,
     phase.done_when && `Done when: ${phase.done_when}`,
-    left && [
-      `What the phase before it left for you (phase ${before.position}, "${line(before.title)}"):`,
-      `- What was built: ${left.built}`,
-      left.differs && `- What differs from the plan: ${left.differs}`,
-      left.next && `- What you must know: ${left.next}`,
-      left.left && `- What it left undone: ${left.left}`,
-    ].filter(Boolean).join('\n'),
+    left && `What the phase before it left for you (phase ${before.position}, "${line(before.title)}"):\n${handedOver(left)}`,
+    phase.status === 'ready' && phase.handover && `An orchestration of this phase was stopped after it had finished once. It said:\n${handedOver(phase.handover)}`,
     notes.length && `Notes from the planning:\n${notes.map((n) => `- ${line(n.text)}`).join('\n')}`,
     phase.items.length ? `Its items are in the trackers already; plan with these:\n${phase.items.map((i) => `- ${i.key} ${line(i.title)}`).join('\n')}` : 'It has no items yet. Ask me what is open, file the items it needs, then plan them.',
     documents.length && `Read the plan's documents first. They have the reasons, the decisions and the approved pages:\n${documents.map((d) => `- ${d}`).join('\n')}`,
@@ -85,8 +88,7 @@ export class PlanPhases {
   /** After a server start: what happened to the plans while it was down. */
   resume() {
     for (const { id } of this.db.all<{ id: number }>('SELECT id FROM plans')) {
-      this.finishes.cutOff(id);
-      this.safely(id);
+      this.safely(id, () => this.finishes.cutOff(id));
     }
   }
 
@@ -106,8 +108,9 @@ export class PlanPhases {
     });
   }
 
-  private safely(planId: number) {
+  private safely(planId: number, first?: () => void) {
     try {
+      first?.();
       this.settle(planId);
     } catch (e) {
       console.warn('plan %s: %s', planId, (e as Error).message);
@@ -214,6 +217,8 @@ export class PlanPhases {
     // the owner said Later meanwhile
     if (!this.finishes.starts(plan_id)) return made();
     const phase = this.records.phase(id);
+    // dropped or done meanwhile, by its owner
+    if (phase.status !== 'ready') return made();
     const open = this.open(this.records.get(plan_id));
     const closed = this.finishes.closedDocuments(plan_id);
     const half = this.finishes.halfWritten(plan_id);
@@ -280,14 +285,17 @@ export class PlanPhases {
   /** It does not start by itself: the plan says why, and one push does. */
   private giveUp(phase: PlanPhase, why: string) {
     const plan = this.records.get(phase.plan_id);
-    const typed = this.finishes.dropGoal(phase);
+    // Continue still uses a goal that is for the phase as it is
+    const typed = this.records.startInput(phase.id)?.goal === null && this.finishes.dropGoal(phase);
     this.records.gaveUp(phase.id, `Phase ${phase.position} did not start by itself. ${why}${typed ? ' The goal you typed is not used any more: it is in the planning chat.' : ''}`);
     this.tell(plan, phase, 'planPhases.notStarted', `${line(plan.title)}: phase ${phase.position} did not start`, why);
   }
 
   /** Writing the documents again stopped: whoever closed the page hears of it. `phaseId`: the phase that was to start after it. */
   documentsStopped(planId: number, phaseId: number | null, why: string) {
-    if (phaseId !== null) return this.giveUp(this.records.phase(phaseId), why);
+    const phase = phaseId === null ? null : this.records.phase(phaseId);
+    // one that was dropped meanwhile was not to start any more
+    if (phase?.status === 'ready') return this.giveUp(phase, why);
     const plan = this.records.get(planId);
     void this.notifier.send({ title: `${line(plan.title)}: the documents are not written`, body: why, url: `/plans/${planId}`, tag: `plan-documents-${planId}`, session_id: plan.session_id, source: 'planPhases.documents' }, this.store.session(plan.session_id)!.started_by);
   }

@@ -284,7 +284,9 @@ export class PlanFinishes {
       for (const key of start.project_keys) if (!this.store.projectByKey(key.trim().toUpperCase())) throw new SessionError(`Unknown project ${key}`);
     }
     const documents = this.last(planId);
-    const before = phase && this.records.startInput(phase.id);
+    const before = phase && this.records.keptStart(phase.id);
+    // a goal that the form did not show any more: this start takes its place
+    const lost = start && this.records.startInput(phase!.id)?.goal === null ? this.records.typedGoal(phase!.id) : null;
     const goal = this.records.startOf?.(plan)?.goal.trim();
     const id = this.db.tx(() => {
       // its own that stopped, or one that the plan went past: this one writes the same documents
@@ -296,14 +298,15 @@ export class PlanFinishes {
     });
     try {
       await this.create(id, { version: plan.version, leave_out: [], start: !!start });
-      if (plan.proposal && !plan.proposal.again) this.sessions.systemNote(plan.session_id, "Put away Claude's proposal to finish: Dispatch writes the documents from the plan as it is now. What was made of it stays.");
+      if (plan.proposal && !plan.proposal.again) this.sessions.systemNote(plan.session_id, "Put away Claude's proposal to finish: Dispatch writes the documents from the plan as it is now. What was made of it stays, and what was not made yet is not made.");
+      if (lost && lost !== start!.goal) this.sayDropped(plan, phase!.position, lost);
       return planId;
     } catch (e) {
       // refused before anything was made: all is as it was
       this.db.tx(() => {
         this.db.run("UPDATE plan_finishes SET state = 'dropped' WHERE id = ?", id);
         if (plan.proposal) this.db.run("UPDATE plan_finishes SET state = 'open' WHERE id = ?", plan.proposal.id);
-        if (start) this.records.keepStart(phase!.id, before);
+        if (start) this.records.restoreStart(phase!.id, before);
       });
       this.records.changed(planId);
       throw e;
@@ -552,8 +555,12 @@ export class PlanFinishes {
     const typed = this.records.typedGoal(id);
     if (!typed) return false;
     this.records.keepStart(id, { ...this.records.startInput(id)!, goal: null });
-    this.sessions.systemNote(this.records.get(plan_id).session_id, `The goal you typed for phase ${position} is not used any more: it starts with the goal of the plan. You had typed:\n\n${typed}`);
+    this.sayDropped(this.records.get(plan_id), position, typed);
     return true;
+  }
+
+  private sayDropped(plan: Plan, position: number, typed: string) {
+    this.sessions.systemNote(plan.session_id, `The goal you typed for phase ${position} is not used any more. You had typed:\n\n${typed}`);
   }
 
   private step(id: number, ref: string, x: { state: PlanFinishStep['state']; error?: string | null; url?: string | null }) {

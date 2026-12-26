@@ -444,10 +444,15 @@ export class PlanRecords {
       this.db.run('UPDATE plan_phases SET handover = ? WHERE id = ?', JSON.stringify(given.data), phaseId);
       this.db.run("UPDATE phase_looks SET state = 'replaced' WHERE from_phase_id = ? AND state IN ('kept', 'open')", phaseId);
       for (const { p, look, parts, notes } of kept) {
+        const base = JSON.stringify({ ...Object.fromEntries(PARTS.map((k) => [k, p[k]])), notes: p.notes.filter((n) => !n.done).map((n) => n.id) });
+        const close = JSON.stringify(notes);
+        // the owner said no to exactly this, and the phase says what it said then: that answer stands
+        const answered = !look.keep && !!this.db.get("SELECT 1 FROM phase_looks WHERE phase_id = ? AND state = 'declined' AND base = ? AND close_notes = ? AND title IS ? AND goal IS ? AND outline_md IS ? AND done_when IS ?", p.id, base, close, ...parts);
+        const state = look.keep ? 'kept' : answered ? 'declined' : 'open';
         // a change that an earlier phase wanted and nobody answered: this one knows more
-        if (!look.keep) this.db.run("UPDATE phase_looks SET state = 'replaced' WHERE phase_id = ? AND state = 'open'", p.id);
+        if (state === 'open') this.db.run("UPDATE phase_looks SET state = 'replaced' WHERE phase_id = ? AND state = 'open'", p.id);
         this.db.run('INSERT INTO phase_looks (plan_id, phase_id, from_phase_id, verdict, why, title, goal, outline_md, done_when, base, close_notes, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-          from.plan_id, p.id, phaseId, look.keep ? 'keep' : 'change', look.why, ...parts, JSON.stringify(Object.fromEntries(PARTS.map((k) => [k, p[k]]))), JSON.stringify(notes), look.keep ? 'kept' : 'open');
+          from.plan_id, p.id, phaseId, look.keep ? 'keep' : 'change', look.why, ...parts, base, close, state);
       }
     });
   }
@@ -614,11 +619,11 @@ export class PlanRecords {
     });
   }
 
-  /** An orchestration works on the phase: in the transaction that makes it. */
+  /** An orchestration works on the phase: in the transaction that makes it. What the one before it handed over is in its goal (phaseGoal), and is not its own. */
   run(phaseId: number, orchestrationId: number) {
     this.move(phaseId, 'running');
     // the owner has acted on it: when it is stopped and ready again, that is no news
-    this.db.run("UPDATE plan_phases SET orchestration_id = ?, next_up = 'later' WHERE id = ?", orchestrationId, phaseId);
+    this.db.run("UPDATE plan_phases SET orchestration_id = ?, next_up = 'later', handover = NULL, given = NULL WHERE id = ?", orchestrationId, phaseId);
   }
 
   /** The owner pressed "Create and start": the phase may start by itself with the text it has now. */
@@ -661,8 +666,17 @@ export class PlanRecords {
     this.changed(p.plan_id);
   }
 
+  /** What is kept of it, to put it back as it was. */
+  keptStart(phaseId: number): string | null {
+    return this.db.get<{ start_input: string | null }>('SELECT start_input FROM plan_phases WHERE id = ?', phaseId)?.start_input ?? null;
+  }
+
+  restoreStart(phaseId: number, kept: string | null) {
+    this.db.run('UPDATE plan_phases SET start_input = ? WHERE id = ?', kept, phaseId);
+  }
+
   private picked(phaseId: number): { input: StartInput; typed_for: string } | null {
-    return JSON.parse(this.db.get<{ start_input: string | null }>('SELECT start_input FROM plan_phases WHERE id = ?', phaseId)?.start_input ?? 'null') as { input: StartInput; typed_for: string } | null;
+    return JSON.parse(this.keptStart(phaseId) ?? 'null') as { input: StartInput; typed_for: string } | null;
   }
 
   /** What the owner picked for its start; null: nothing. A goal they typed is for the phase as it was then: without it once that says something else. */
@@ -745,6 +759,9 @@ export class PlanRecords {
   /** The plan for the agent: every phase, what it is for, its status and its open notes. */
   text(plan: Plan): string {
     const kept = this.db.all<{ phase_id: number }>("SELECT DISTINCT phase_id FROM phase_removals WHERE plan_id = ? AND state = 'declined'", plan.id).map((r) => r.phase_id);
+    // each change once, also when it was proposed and declined again
+    const declined = this.db.all<Row>("SELECT max(id), phase_id, title, goal, outline_md, done_when, close_notes, why FROM phase_looks WHERE plan_id = ? AND state = 'declined' GROUP BY phase_id, title, goal, outline_md, done_when, close_notes ORDER BY 1", plan.id);
+    const parts = (c: Record<Part, unknown>, notes: boolean) => [...PARTS.filter((k) => c[k] !== null).map((k) => APPROVED[k]), ...(notes ? ['notes'] : [])].join(', ');
     const main = plan.main_repo_id ? this.store.repo(plan.main_repo_id) : undefined;
     return [
       `Title: ${plan.title}`,
@@ -754,7 +771,8 @@ export class PlanRecords {
         ...this.phaseText(p),
         plan.removal?.phase_id === p.id && '  You proposed to drop this phase. The owner has not answered yet.',
         kept.includes(p.id) && !over(p) && '  The owner kept this phase when you proposed to drop it.',
-        ...plan.changes.filter((c) => c.phase_id === p.id).map((c) => `  A change of this phase waits for the owner (${[...PARTS.filter((k) => c[k] !== null).map((k) => APPROVED[k]), ...(c.close_notes.length ? ['notes'] : [])].join(', ')}): ${c.why}`),
+        ...plan.changes.filter((c) => c.phase_id === p.id).map((c) => `  A change of this phase waits for the owner (${parts(c, c.close_notes.length > 0)}): ${c.why}`),
+        ...(over(p) ? [] : declined.filter((c) => c.phase_id === p.id)).map((c) => `  The owner kept this phase as it was when this change of it was proposed (${parts(c as Record<Part, unknown>, c.close_notes !== '[]')}): ${String(c.why)}`),
       ].filter(Boolean).join('\n')),
       !plan.phases.length && 'No phases yet.',
     ].filter(Boolean).join('\n');

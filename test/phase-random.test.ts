@@ -117,6 +117,41 @@ it('is never stuck: 200 random ways through a plan', { timeout: 180_000 }, async
         complete: () => sessions.finish(own!, 'completed'),
         stop: () => sessions.finish(own!, 'stopped'),
         write: () => { sessions.send(own!, 'Go on'); orchestrator.ownerWrote(own!); },
+        // it goes on, is stopped, and starts again: the new one has finished nothing yet
+        once_more: async () => {
+          await finish(own!, ['done'], 'The rest');
+          phases.end(phase.id, { how: 'go_on' });
+          expect(plans.planText(store.session(own!)!)).toContain('You had finished this phase');
+          sessions.finish(own!, 'stopped');
+          await tick();
+          expect(p.plan().phases.find((x) => x.id === phase.id)!.status).toBe('ready');
+          expect(phases.form(p.plan())!.goal).toContain('- What it left undone: The rest');
+          // a change to this one, or documents to merge, come first
+          const o = phases.start(phase.id, form(phase.id), owner);
+          wanted();
+          expect(p.plan().phases.find((x) => x.id === phase.id)!.handover).toBeNull();
+          expect(plans.planText(store.session(o.session_id)!)).not.toContain('You had finished this phase');
+        },
+        // the owner says no, and its orchestrator, opened again, says the same: they are not asked twice
+        declined: async () => {
+          const at = pick(plan.phases.filter((x) => x.status === 'outline'));
+          const say = async () => {
+            p.steps(own!, 'done');
+            const one = () => p.agent(own!, 'finish', { result: 'x', handover: HANDOVER, look_ahead: p.looks({ [at.position]: { goal: `No ${step}` } }) });
+            await one().catch((e: Error) => {
+              if (!e.message.includes('changed since you got it')) throw e;
+              return one();
+            });
+            p.status(own!, 'idle');
+          };
+          await say();
+          records.answerChange(p.plan().changes.find((x) => x.phase_id === at.id)!.id, false, p.plan().version);
+          sessions.send(own!, 'And this?');
+          orchestrator.ownerWrote(own!);
+          await say();
+          expect(p.plan().changes.map((x) => x.phase_id)).not.toContain(at.id);
+          expect(p.plan().phases.find((x) => x.id === phase.id)!.looked.find((x) => x.phase_id === at.id)!.state).toBe('declined');
+        },
         done: () => phases.end(phase.id, { how: 'done' }),
         go_on: () => phases.end(phase.id, { how: 'go_on' }),
         move: () => phases.end(phase.id, { how: 'move', into: next() < 0.5 ? null : pick(plan.phases).id }),
@@ -153,7 +188,7 @@ it('is never stuck: 200 random ways through a plan', { timeout: 180_000 }, async
         restart: () => phases.resume(),
       };
       // half of the time what fits, so that a way gets further
-      const fits = plan.proposal ? ['create', 'put_away', ...(mayUpdate(plan) ? ['update_and_start'] : [])] : phase.ended?.choose ? ['go_on', 'move', 'done', 'complete'] : phase.status === 'running' ? ['met', 'left', 'failed', 'edited'] : ['start', 'update_and_start', 'later_while_writing', 'answer', 'join', 'merge', 'close'];
+      const fits = plan.proposal ? ['create', 'put_away', ...(mayUpdate(plan) ? ['update_and_start'] : [])] : phase.ended?.choose ? ['go_on', 'move', 'done', 'complete'] : phase.status === 'running' ? ['met', 'left', 'failed', 'edited', 'once_more', 'declined'] : ['start', 'update_and_start', 'later_while_writing', 'answer', 'join', 'merge', 'close'];
       const name = pick(next() < 0.5 ? fits : Object.keys(acts));
       log.push(`${name} ${phase.position}`);
       try {
@@ -206,5 +241,5 @@ it('is never stuck: 200 random ways through a plan', { timeout: 180_000 }, async
     for (const x of reviews()) await review('merge', x);
     expect(records.view(id, { user: owner, legacy: false }).documents_behind, why).toEqual([]);
   }
-  expect([...seen].sort()).toEqual(['add', 'answer', 'by_hand', 'close', 'complete', 'create', 'done', 'edited', 'failed', 'go_on', 'join', 'join_over_change', 'later', 'later_while_writing', 'left', 'merge', 'met', 'move', 'propose', 'put_away', 'restart', 'start', 'stop', 'update', 'update_and_start', 'write']);
+  expect([...seen].sort()).toEqual(['add', 'answer', 'by_hand', 'close', 'complete', 'create', 'declined', 'done', 'edited', 'failed', 'go_on', 'join', 'join_over_change', 'later', 'later_while_writing', 'left', 'merge', 'met', 'move', 'once_more', 'propose', 'put_away', 'restart', 'start', 'stop', 'update', 'update_and_start', 'write']);
 });

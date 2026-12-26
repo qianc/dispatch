@@ -7,6 +7,7 @@ import { inboxPhaseText } from '../../../src/shared/attention.ts';
 import { finishState, mayUpdate } from '../../../src/shared/planState.ts';
 import { api } from '../api.ts';
 import { usePlanAction } from '../planData.ts';
+import { replaces } from '../planRecord.ts';
 import { NewOrchestrationForm } from './orchestration.tsx';
 import { Label } from './planChange.tsx';
 import { Button, ErrorText, Md, Section, Sheet, cx } from './ui.tsx';
@@ -71,7 +72,7 @@ export function PhaseNow({ plan, phase: p }: { plan: Plan; phase: PlanPhase }) {
         {open === 'start' && plan.start && (
           <>
             {behind.length > 0 && (
-              <p className="mb-3 text-[14px] text-wait break-words">The documents in {behind.join(' and ')} do not say what the plan says now. {canUpdate ? 'Update them first, or start without that' : "Create Claude's proposal to write them, or start without that"}: the goal below is from the plan as it is now.</p>
+              <p className="mb-3 text-[14px] text-wait break-words">The documents in {behind.join(' and ')} do not say what the plan says now. {canUpdate ? 'Update them first, or start without that' : "Create Claude's proposal to write them, or start without that"}: the goal below is from the plan as it is now.{canUpdate && replaces(plan) && ` ${replaces(plan)}`}</p>
             )}
             <NewOrchestrationForm onDone={() => setOpen(null)} preset={{
               title: p.title, goal: plan.start.goal, project_keys: plan.project_keys, phase_id: p.id, picked: plan.start.input,

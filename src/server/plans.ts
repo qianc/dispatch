@@ -181,11 +181,13 @@ export class Plans {
     const phase = s.kind === 'orchestrator' ? this.records.workedOnBy(s.id) : null;
     const plan = phase ? this.records.get(phase.plan_id) : this.records.ofSession(s.id);
     if (!plan) return null;
-    const finished = phase && (phase.handover || this.records.orchestrationOver(phase) === 'done');
+    // while a step still has to run, or a new one waits for approval, `finish` is refused or too early
+    const o = phase && this.store.orchestration(s.id);
+    const finished = o && (phase.handover || o.phase === 'done') && !o.proposal && o.steps.every((x) => ['done', 'failed', 'skipped'].includes(x.state));
     return [
       this.records.text(plan),
       phase && `You work on phase ${phase.position} (id ${phase.id}). The others are not yours to build.`,
-      finished && 'You had finished this phase, and the owner wrote since. When your answer changes nothing, call `finish` again before you end your turn, with the handover and the look ahead in full: the phase stays open until you do.',
+      finished && 'You had finished this phase, and it is open again. When there is nothing more to build for it, call `finish` again before you end your turn, with the handover and the look ahead in full: the phase stays open until you do.',
     ].filter(Boolean).join('\n\n');
   }
 
