@@ -797,7 +797,7 @@ export class Workspaces {
         if (!st.ok) throw new Error(signingRefusal(`Worker ${hostname()}`, st.repo, st.detail));
       }
       // what the owner committed on the branch elsewhere comes first
-      if (!attached) await run('git', ['merge', '--ff-only', '--quiet', `refs/remotes/origin/${branch}`], wt);
+      if (!attached && (await run('git', ['merge', '--ff-only', '--quiet', `refs/remotes/origin/${branch}`], wt)).code !== 0) await this.rewritten(wt, o);
       const base = `${attached ? 'refs/heads' : 'refs/remotes/origin'}/${repo.default_branch}`;
       // nothing is on it yet (an earlier call stopped on a change by hand): what came since counts too (DISP-328)
       await run('git', ['merge', '--ff-only', '--quiet', base], wt);
@@ -888,6 +888,28 @@ export class Workspaces {
       }
       return answer;
     }, o.cred);
+  }
+
+  /**
+   * The branch of an open review that somebody amended or rebased (DISP-335): the checkout goes on from what it is
+   * now, as nothing could be pushed otherwise. Not when that would lose something that is only here.
+   */
+  private async rewritten(wt: string, o: { spec: DocsSpec; repo: Repo; folder: string; wrote?: Record<string, string[]>; wrote_at?: string | null }) {
+    const theirs = `refs/remotes/origin/${o.spec.branch}`;
+    const inside = async (a: string, b: string) => (await run('git', ['merge-base', '--is-ancestor', a, b], wt)).code === 0;
+    if ((await run('git', ['rev-parse', '--verify', '--quiet', theirs], wt)).code !== 0 || await inside(theirs, 'HEAD') || await inside('HEAD', theirs)) return;
+    const blob = async (at: string, path: string) => { const r = await run('git', ['rev-parse', '--verify', '--quiet', `${at}:${path}`], wt); return r.code === 0 ? r.out.trim() : null; };
+    const only: string[] = [];
+    for (const path of (await git(['diff', '--name-only', '--no-renames', '-z', `${theirs}...HEAD`], wt)).split('\0').filter(Boolean)) {
+      const here = await blob('HEAD', path);
+      const doc = path.startsWith(`${o.folder}/`) ? path.slice(o.folder.length + 1) : null;
+      // Dispatch wrote it, or took it away
+      if (doc !== null && (here === null || o.wrote?.[doc]?.includes(here) || (o.wrote_at && here === await blob(o.wrote_at, path)))) continue;
+      if (here !== await blob(theirs, path) && here !== await blob(`refs/remotes/origin/${o.repo.default_branch}`, path)) only.push(path);
+    }
+    // --keep: a file that is being changed here stops it
+    if (!only.length && (await run('git', ['reset', '--quiet', '--keep', theirs], wt)).code === 0) return;
+    throw new Error(`The branch ${o.spec.branch} was rewritten in ${o.repo.github_name} since, and the checkout here has changes that are not in it${only.length ? `: ${only.slice(0, 5).join(', ')}` : ''}. Merge or close that review, then try again.`);
   }
 
   /** The blobs that this file is, as git would keep it and byte for byte: line endings and filters make them differ. */
