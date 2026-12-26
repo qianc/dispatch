@@ -26,6 +26,13 @@ export const icons = {
     </>
   ),
   plus: <path d="M5 12h14M12 5v14" />,
+  /** ticked box (Lucide "square-check"): nothing left to tick off */
+  ticked: (
+    <>
+      <rect width="18" height="18" x="3" y="3" rx="2" />
+      <path d="m9 12 2 2 4-4" />
+    </>
+  ),
   sort: <path d="m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16" />,
   /** two speech bubbles: a conversation about something (Discuss, planning chats) */
   /** clock: a run a schedule started */

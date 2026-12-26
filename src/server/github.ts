@@ -611,6 +611,8 @@ export class GitHub {
       return this.recordRow(s, repo, { ...known, state: st.merged ? 'merged' : 'closed' });
     }
     if (!st.exists || (!st.merged && st.ahead === 0)) return known ?? null;
+    // merged, and the branch has nothing since: a squash leaves it outside the history, not open again (DISP-319)
+    if (known?.state === 'merged' && st.head_sha === known.head_sha) return known;
     if (st.merged && !known) return null; // nothing was ever offered for review
     if (!st.differs && !known) return null; // same tree as the default branch (rewritten under it): nothing to review, DISP-33
     return this.recordRow(s, repo, {
@@ -621,12 +623,13 @@ export class GitHub {
 
   /**
    * A hosted repo's session branch, read on the server (no worker needed): a review entry like a
-   * local repo's. It stays as it is once merged here, or once the owner moved the review to a PR on
-   * the upstream.
+   * local repo's, open again when the branch gets commits after its merge (DISP-319). It stays
+   * closed once the owner moved the review to a PR on the upstream.
    */
   private async syncHosted(s: Session, repo: Repo): Promise<PullRequest | null> {
-    const known = this.store.prs({ session_id: s.id }).find((p) => p.repo_id === repo.id && p.number < 0);
-    if (known && known.state !== 'open') return known;
+    const prs = this.store.prs({ session_id: s.id }).filter((p) => p.repo_id === repo.id);
+    const known = prs.find((p) => p.number < 0);
+    if (known?.state === 'closed' && prs.some((p) => p.number > 0)) return known;
     return this.recordBranch(s, repo, await this.hosted!.branchStatus(repo, s.branch!, known?.head_sha), known);
   }
 

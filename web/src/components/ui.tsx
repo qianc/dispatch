@@ -82,8 +82,22 @@ export function loadingText(error: unknown): string {
   return (error as { status?: number }).status === 404 ? 'Not found. It may have been deleted.' : (error as Error).message;
 }
 
-export function Empty({ children }: { children: ReactNode }) {
-  return <div className="px-6 py-12 text-center text-muted text-sm">{children}</div>;
+/** `icon`, `title`, `action`: a fuller empty state (DISP-320): a tile above, a heading, a way onward below. */
+export function Empty({ children, icon, title, action }: { children: ReactNode; icon?: ReactNode; title?: string; action?: ReactNode }) {
+  if (!icon && !title && !action) return <div className="px-6 py-12 text-center text-muted text-sm">{children}</div>;
+  return (
+    <div className="flex flex-col items-center px-6 py-12 text-center">
+      {icon}
+      {title && <h2 className={cx('text-[17px] font-semibold', !!icon && 'mt-4')}>{title}</h2>}
+      <p className="mt-1.5 max-w-sm text-sm text-muted">{children}</p>
+      {action && <div className="mt-5">{action}</div>}
+    </div>
+  );
+}
+
+/** A link that looks like a secondary Button. */
+export function ButtonLink({ to, children }: { to: string; children: ReactNode }) {
+  return <Link to={to} className={cx('inline-flex items-center justify-center gap-1.5 rounded-lg font-medium select-none h-10 px-3.5 text-[15px]', VARIANTS.secondary)}>{children}</Link>;
 }
 
 /** `intro`: a line under the heading that says what the section is for. */

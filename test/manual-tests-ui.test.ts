@@ -152,7 +152,10 @@ describe('the Finalize page', () => {
   });
 
   it('says so when there is nothing to do', () => {
-    expect(textOf(renderPage(createElement(Finalize), { qc: listed([]) }))).toContain('Nothing to finalize.');
+    const html = renderPage(createElement(Finalize), { qc: listed([]) });
+    expect(textOf(html)).toContain('All caught up');
+    expect(textOf(html)).toContain('they wait here so you can tick them off later'); // what the list is for (DISP-320)
+    expect(html).toContain('href="/activity"');
   });
 
   it('counts the open tests only', () => {
