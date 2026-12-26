@@ -1,5 +1,5 @@
 // DISP-317: the text of a plan's documents, and which paths they may have.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Plan, PlanPhase } from '../src/shared/types.ts';
 import { docPathProblem, docsFolder, mainDocument, partDocument, type DocPart } from '../src/shared/planDocs.ts';
 
@@ -61,10 +61,21 @@ it('a title or a page name cannot break the document', () => {
 });
 
 it('the default folder', () => {
-  expect(docsFolder('2026-03-14T10:00:00Z', 'Shared sign-in: è, 2nd try!')).toBe('docs/plans/2026-03-14-shared-sign-in-e-2nd-try');
-  expect(docsFolder('2026-03-14', '???')).toBe('docs/plans/2026-03-14-plan');
-  expect(docsFolder('2026-03-14', `${'-'.repeat(50_000)}x`)).toBe('docs/plans/2026-03-14-x');
-  expect(docPathProblem(docsFolder('2026-03-14', 'x'.repeat(500)))).toBeNull();
+  const day = new Date(2026, 2, 4, 10);
+  expect(docsFolder(day, 'Shared sign-in: è, 2nd try!')).toBe('docs/plans/2026-03-04-shared-sign-in-e-2nd-try');
+  expect(docsFolder(day, '???')).toBe('docs/plans/2026-03-04-plan');
+  expect(docsFolder(day, `${'-'.repeat(50_000)}x`)).toBe('docs/plans/2026-03-04-x');
+  expect(docPathProblem(docsFolder(day, 'x'.repeat(500)))).toBeNull();
+});
+
+// DISP-325: a plan made at 00:31 was filed under the day before
+it.each([['Europe/Stockholm', '2026-12-26'], ['UTC', '2026-12-25'], ['America/New_York', '2026-12-25']])('the default folder has the date of the server\'s time zone: %s', (zone, date) => {
+  vi.stubEnv('TZ', zone);
+  try {
+    expect(docsFolder(new Date('2026-12-25T23:31:00Z'), 'Late')).toBe(`docs/plans/${date}-late`);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 describe('a path', () => {

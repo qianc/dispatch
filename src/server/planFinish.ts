@@ -220,7 +220,7 @@ export class PlanFinishes {
     const taken = (folder: string) => !!this.db.get('SELECT 1 FROM plan_doc_repos WHERE repo_id = ? AND folder = ? AND plan_id != ?', repo.id, folder, plan.id);
     let folder = d.folder ? d.folder.replace(/\/$/, '') : was?.folder;
     if (!folder) {
-      const first = docsFolder(new Date().toISOString(), plan.title);
+      const first = docsFolder(new Date(), plan.title);
       folder = first;
       for (let n = 2; taken(folder); n++) folder = `${first}-${n}`;
     }
