@@ -69,13 +69,13 @@ test('a plan from the first word to its second phase', async ({ page }) => {
   await expect(page.getByText('1 of 3 · running')).toBeVisible();
   await shot(page, 'whole-phase-ended');
   expect(await tooSmall(page)).toEqual([]);
-  await phase(1).getByRole('button', { name: 'Mark phase done' }).click();
+  await phase(1).getByRole('button', { name: 'Call it done' }).click();
 
   // the next one is ready, in Needs you; the last one still has its note
   await expect(page.getByText('2 of 3 · ready to start')).toBeVisible();
   await expect(phase(3)).toContainText('The export still reads the old table');
   await shot(page, 'whole-second-phase');
   await page.getByRole('link', { name: 'Inbox' }).click();
-  await page.getByRole('link', { name: /Phase 2 is ready to start: Move both apps/ }).click();
+  await page.getByRole('link', { name: /Phase 2 is ready: Move both apps/ }).click();
   await expect(phase(2).getByRole('button', { name: 'Start phase 2' })).toBeVisible();
 });

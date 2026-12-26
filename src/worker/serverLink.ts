@@ -42,9 +42,9 @@ export function movedNote(moved: string[], text: string) {
 /** A planning session that goes on without the folder it had (DISP-317). */
 const EMPTY_PLAN_NOTE = 'Note from Dispatch: your folder `_plan` is empty: its files were deleted when this session ended. What you published is kept: `restore_page` brings a page back into it.';
 
-/** What an orchestrator's checkouts and prompt are made of: its projects and their repos' folders (DISP-167). */
+/** What an orchestrator's checkouts, prompt and tools are made of: its projects and their repos' folders (DISP-167), and whether it builds a phase (DISP-317). */
 function scopeOf(spec: StartSpec) {
-  return JSON.stringify([spec.orchestration?.projects.map((p) => [p.key, p.name, p.repos, p.importance_scale, p.effort_scale]), spec.repos.map((r) => [r.id, repoFolder(r)])]);
+  return JSON.stringify([spec.orchestration?.projects.map((p) => [p.key, p.name, p.repos, p.importance_scale, p.effort_scale]), spec.repos.map((r) => [r.id, repoFolder(r)]), !!spec.orchestration?.plan_phase]);
 }
 
 export class Slots {
@@ -236,7 +236,7 @@ export class ServerLink {
       optional_plugins: (this.shared.opts.optionalPlugins ?? []).map((p) => p.name),
       // runs a session as its user's own GitHub account (DISP-63); knows the update messages (DISP-112);
       // runs planning sessions, writes plan documents, and has a browser for pages (DISP-317; the fake runner needs none)
-      caps: ['github_cred', 'self_update', 'plan', 'docs', ...(this.shared.fake || findBrowser(process.env) ? ['browser'] : [])],
+      caps: ['github_cred', 'self_update', 'plan', 'docs', 'phases', ...(this.shared.fake || findBrowser(process.env) ? ['browser'] : [])],
       signing: await workerSigning(this.workspaces.root).catch(() => []),
       ...(this.version() ? { version: this.version() } : {}),
     };

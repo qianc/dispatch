@@ -228,19 +228,43 @@ started from Activity; the planning chat above picks the next batch and is somet
   never writes over a file of yours: when one is there already, Create stops and names it. One
   exception: when you delete a merged plan document and put your own file at exactly that path, the
   next Finish writes over it. No agent works in it unless you write to it, it runs no deploy, and it completes itself once all is
-  merged. The plan in Dispatch is the one that counts: a phase list changed in the document is
-  written over at the next Finish.
+  merged. The plan in Dispatch is the one that counts: Dispatch writes the whole document again at
+  every update, so a change made in it by hand is lost. A line on top of each document says so; one
+  that was written before that line existed gets it with its next update.
 - *Phases.* One runs at a time, and it starts when the plan's documents are merged. **Start
   phase** opens an orchestration with the goal filled in from the plan (see the next part).
   **Create and start** merges the documents when their checks pass and starts then; when you close
   one of the reviews, or Claude changed the phase's text or notes after you pressed it, it does not start,
-  and says so. When the orchestration ends, or all items of the phase are done, the phase offers
-  **Mark phase done**: only you do that. The next phase is then in Needs you, with one push;
-  **Later** takes it out, and it stays on the plan. When you stop the orchestration, its phase is
-  ready again.
-- *Not there yet:* a look ahead after each phase, a handover from one phase to the next, and an
-  orchestrator that works out the outline of a later phase and sees the whole list of phases. Until
-  then, what the plan says about a phase goes into the goal of its orchestration.
+  and says so. A goal that you typed in the start form is for the phase as it was then: when the phase
+  changes first, it starts with the goal of the plan, and the chat keeps what you typed. What else you
+  picked, such as the cost limit, stays until the phase starts. **Create and start** has no form: it
+  says which cost limit the phase gets. The orchestrator sees the whole plan, with the phase it builds marked. A phase that has
+  only an outline gets its items then: it asks you what is open, files them, and proposes its steps.
+- *How a phase ends.* The orchestrator writes down what was built, what differs from the plan and what
+  the next phase must know. When the goal is met, the phase is done once you mark the orchestration
+  complete, or press **Mark phase done** on the plan; that button is also there when all its items are
+  done without an orchestration. When something is left, you choose on the plan:
+  **Go on with it** (the same orchestrator plans the rest), **Move the rest to a later phase** (what is
+  left becomes a note there, and the open items go along), or **Call it done**. When you stop the
+  orchestration halfway, its phase is ready again and says why; the next one that
+  starts on it is told what the first one had handed over. When you write to an orchestrator that
+  had finished, its phase is open again until it finishes once more. Once a phase is done, the next one is in Needs you, with one
+  push; **Later** takes it out, and it stays on the plan. It also stops a start that was to come after
+  documents that Dispatch is writing: those are written, and the phase does not start.
+- *The look ahead.* Before it ends, the orchestrator reads every phase that is left against what was
+  built, and says of each one that it stays, or what should change, and why. Dispatch does not let it
+  finish without that, nor when a phase or its notes changed since it got the plan: it is told the new
+  text first. A change is a card on the plan, with the new text and what it says now:
+  **Change phase 3** or **Keep it as it is**. Nothing changes before you answer, and a phase with a
+  change that waits does not start. A change that you declined is not asked again while the phase says
+  the same. When you merge another phase into that one, or drop it, its change
+  is over without an answer, and the planning chat or the phase says so.
+- *The documents between phases.* They say what a phase left and how the later ones changed, once they
+  are written again: **Update the documents and start** in the start form does that. Dispatch
+  writes them from the plan, merges them when their checks pass, and then starts the phase with
+  what you picked. **Start without** leaves them as they are. On a plan that is closed the button is under Documents.
+  A proposal of Claude's that is older than the plan gives way to it. When Dispatch stops while it
+  writes, you get one push, and the plan has the reason with **Continue** and **Put it away**.
 - *Page versions.* When a plan closes, each page keeps its newest version, and those with comments or
   in a document. The others are deleted.
 - *It needs* a worker of this version with a Chrome or Chromium: `BROWSER_PATH`, or else the usual

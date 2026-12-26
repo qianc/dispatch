@@ -397,8 +397,14 @@ export function crossProjectTools(rpc: Rpc, ownKey: string, ask: AskCrossProject
   ];
 }
 
-/** An orchestrator: the tracker of the projects in its scope, its plan, and the batches of its steps. */
-function orchestratorTools(rpc: Rpc, editItems: boolean): SdkMcpToolDefinition<any>[] {
+/** Keep a thought on a phase: for the planning session, and for the orchestrator of an earlier phase. */
+const notePhase = (rpc: Rpc) => tool('note_phase', 'Keep a thought on a phase, the moment it comes up: a decision, a risk, something the owner said about it. The owner sees it in the chat.', {
+  phase: z.number().int().describe('The id of the phase, not its number'),
+  text: z.string().min(1).describe('The thought, so that it makes sense months from now'),
+}, call(rpc, 'note_phase'));
+
+/** An orchestrator: the tracker of the projects in its scope, its plan, and the batches of its steps. `phase`: it builds a phase of a plan (DISP-317). */
+export function orchestratorTools(rpc: Rpc, editItems: boolean, phase = false): SdkMcpToolDefinition<any>[] {
   const project_key = z.string().describe('Key of a project in your scope, e.g. HC');
   const planSteps = z.array(z.object({
     id: z.number().int().optional().describe('The step_id of a step that stays from the plan before; leave out for a new step'),
@@ -495,7 +501,26 @@ function orchestratorTools(rpc: Rpc, editItems: boolean): SdkMcpToolDefinition<a
     }, call(rpc, 'cannot_run')),
     tool('finish', 'End the orchestration when every step is done, failed or skipped (in a scheduled run, also when there is nothing to do). Write your full summary in the chat first. The owner then marks it complete, or writes to you to re-plan; a scheduled run that changed nothing closes by itself.', {
       result: z.string().describe('Short form of your summary: what was done, what failed or was left out and why, and whether the goal is met (a few lines)'),
+      ...(phase ? {
+        handover: z.object({
+          built: z.string().describe('What is there now: what was built and where'),
+          differs: z.string().optional().describe('What came out otherwise than the plan and its documents say, and why'),
+          next: z.string().optional().describe('What the next phase must know: decisions, names, traps'),
+          left: z.string().optional().describe('What is left undone of this phase. Leave out when its goal is met'),
+        }).describe('For whoever goes on: they have not seen this chat. At most 4000 characters each'),
+        look_ahead: z.array(z.object({
+          phase: z.number().int().describe('The id of the phase, not its number'),
+          keep: z.boolean().describe('True: it stays as it is. False: it should change, and you give the new text'),
+          why: z.string().describe('Why, from what was built'),
+          title: z.string().optional(),
+          goal: z.string().optional(),
+          outline: z.string().optional().describe('The whole new outline (markdown)'),
+          done_when: z.string().optional(),
+          close_notes: z.array(z.number().int()).optional().describe('With keep false: ids of its notes that the new text deals with'),
+        })).describe('Every phase that has not started, one entry each. The owner answers each change; you change nothing yourself'),
+      } : {}),
     }, call(rpc, 'finish')),
+    ...(phase ? [notePhase(rpc)] : []),
   ];
 }
 
@@ -628,17 +653,14 @@ export function planTools(rpc: Rpc, dir: string): SdkMcpToolDefinition<any>[] {
         done_when: z.string().optional().describe('How one sees that it is done. Left out: stays as it is'),
       })).min(1),
     }, call(rpc, 'set_phases')),
-    tool('note_phase', 'Keep a thought on a phase, the moment it comes up: a decision, a risk, something the owner said about it. The owner sees it in the chat.', {
-      phase: z.number().int().describe('The id of the phase, not its number'),
-      text: z.string().min(1).describe('The thought, so that it makes sense months from now'),
-    }, call(rpc, 'note_phase')),
+    notePhase(rpc),
     tool('close_note', 'Mark a note on a phase as dealt with, when its phase now says it.', { note_id: z.number().int() }, call(rpc, 'close_note')),
     tool('propose_phase_removal', 'Ask the owner to drop a phase, or to merge it into another one. They see a card; the phase stays until they say yes.', {
       phase: z.number().int().describe('The id of the phase'),
       into: z.number().int().optional().describe('The id of the phase that takes over its goal, outline and notes'),
       reason: z.string().min(1).describe('Why, in a line or two'),
     }, call(rpc, 'propose_phase_removal')),
-    tool('propose_finish', 'Propose what is made of the plan: the documents for the repos, and the items of the phase that is built next. The owner sees a summary and presses Create; nothing is made before that. Always give the whole set: Dispatch leaves out what is made already.', {
+    tool('propose_finish', 'Propose what is made of the plan: the documents for the repos, and the items of the phase that is built first. The owner sees a summary and presses Create; nothing is made before that. Always give the whole set: Dispatch leaves out what is made already.', {
       documents: z.array(z.object({
         repo: z.string().describe('The folder of the repo, e.g. acme-api'),
         folder: z.string().optional().describe("Only when the repo's own instructions say where plans go. Default: docs/plans/<date>-<name>/"),
@@ -659,7 +681,7 @@ export function planTools(rpc: Rpc, dir: string): SdkMcpToolDefinition<any>[] {
         tags: z.array(z.string()).optional(),
         modules: z.array(z.string()).optional(),
         page: z.string().optional().describe('The page that shows what it builds'),
-      })).optional().describe('Only for the phase that is ready, or the first one. Later phases stay outlines'),
+      })).optional().describe('The items of the phase that is built first: needed while no phase has started. After that the orchestrator of each phase files its own, and you leave this out unless the owner asks for them. Later phases stay outlines'),
     }, call(rpc, 'propose_finish')),
     tool('restore_page', 'Get a published page back as a file in _plan, to go on from it: for a version you no longer have.', {
       name: z.string().describe('The name of the page'),
@@ -693,11 +715,12 @@ const noFiles = async () => {
  * `neighbours`: the projects work sessions and scheduled runs may also file items into (DISP-126).
  * `githubCheck`: a planner that reads GitHub's findings and files items for them itself (DISP-258).
  * `run`: a scheduled run of a run kind (DISP-296): it also reads GitHub, merges bot PRs and writes a report.
+ * `phase`: an orchestrator that builds a phase of a plan (DISP-317).
  */
-export function dispatchMcp(kind: SessionKind, rpc: Rpc, readFile: (path: string) => Promise<string> = noFiles, list: ListFolder = noFiles, scheduled = false, cross?: { ownKey: string; ask: AskCrossProject }, cwd?: string, editItems = false, neighbours: Neighbour[] = [], githubCheck = false, run = false) {
+export function dispatchMcp(kind: SessionKind, rpc: Rpc, readFile: (path: string) => Promise<string> = noFiles, list: ListFolder = noFiles, scheduled = false, cross?: { ownKey: string; ask: AskCrossProject }, cwd?: string, editItems = false, neighbours: Neighbour[] = [], githubCheck = false, run = false, phase = false) {
   const crossTools = cross && !scheduled && (kind === 'planner' || kind === 'discuss') ? crossProjectTools(rpc, cross.ownKey, cross.ask) : [];
   if (kind === 'assistant') return createSdkMcpServer({ name: 'dispatch', version: '1.0.0', tools: assistantTools(rpc, readFile, list, cwd, cross?.ask) });
-  if (kind === 'orchestrator') return createSdkMcpServer({ name: 'dispatch', version: '1.0.0', tools: orchestratorTools(rpc, editItems) });
+  if (kind === 'orchestrator') return createSdkMcpServer({ name: 'dispatch', version: '1.0.0', tools: orchestratorTools(rpc, editItems, phase) });
   if (kind === 'plan') return createSdkMcpServer({ name: 'dispatch', version: '1.0.0', tools: planTools(rpc, cwd!) });
   if (kind === 'discuss') {
     return createSdkMcpServer({

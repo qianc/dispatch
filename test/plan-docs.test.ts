@@ -4,7 +4,7 @@ import type { Plan, PlanPhase } from '../src/shared/types.ts';
 import { docPathProblem, docsFolder, mainDocument, partDocument, type DocPart } from '../src/shared/planDocs.ts';
 
 const phase = (position: number, title: string, extra: Partial<PlanPhase> = {}): PlanPhase => ({
-  id: 10 + position, plan_id: 1, position, title, goal: '', outline_md: '', done_when: '', status: 'outline', dropped_reason: null, notes: [], item_ids: [], items: [], orchestration_id: null, start_when_merged: false, start_note: null, next_up: false, ended: null, ...extra,
+  id: 10 + position, plan_id: 1, position, title, goal: '', outline_md: '', done_when: '', status: 'outline', dropped_reason: null, notes: [], item_ids: [], items: [], orchestration_id: null, start_when_merged: false, start_note: null, next_up: false, ended: null, handover: null, looked: [], ...extra,
 });
 const plan = (phases: PlanPhase[]): Plan => ({
   id: 1, session_id: 5, title: 'Shared sign-in', summary_md: 'One account for all apps.', project_keys: ['APP', 'API'], main_repo_id: 1, state: 'draft', version: 1, phases, documents: [], removal: null, can_edit: true,
@@ -23,6 +23,19 @@ describe('the main document', () => {
     const order = ['# Shared sign-in', 'One account for all apps.', 'Two accounts are one too many.', '[Sign-in screen](pages/sign-in.html)', 'acme/api', '## Phases', 'Dispatch keeps this list', '### 1. Sign-in service', 'One service.', '- tokens', 'A user signs in.', '### 2. Move both apps', 'Keep the old cookie', '### 3. Old path (dropped)', 'nobody uses it'].map(at);
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(doc).not.toContain('Answered');
+  });
+
+  it('says of a phase that is done what it left, each part only when there is something', () => {
+    const left = (handover: PlanPhase['handover'], status: PlanPhase['status'] = 'done') => mainDocument(plan([phase(1, 'One', { goal: 'One service.', status, handover })]), [part()]);
+    const all = left({ built: 'The service', differs: 'No tables', next: 'Use the token', left: 'The second app' });
+    const order = ['### 1. One (done)', 'One service.', '**What was built:** The service', '**What differs from the plan:** No tables', '**What the next phase must know:** Use the token', '**Left undone:** The second app'].map((t) => { expect(all).toContain(t); return all.indexOf(t); });
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    const some = left({ built: 'The service', differs: '', next: '', left: '' });
+    expect(some).toContain('**What was built:**');
+    for (const t of ['What differs', 'must know', 'Left undone']) expect(some).not.toContain(t);
+    // without a handover as before; and one that is not done yet says nothing of it
+    expect(left(null)).not.toContain('What was built');
+    expect(left({ built: 'x', differs: '', next: '', left: 'y' }, 'running')).toBe(left(null, 'running'));
   });
 
   it('is the same for a phase that starts: that alone makes no new document', () => {

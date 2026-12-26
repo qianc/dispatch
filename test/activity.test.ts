@@ -56,7 +56,7 @@ describe('Activity grouping (DISP-31)', () => {
 });
 
 it('the next phase of a plan needs you, and leads to its plan (DISP-317)', () => {
-  const data = { ...inbox([]), phases: [{ plan_id: 3, phase_id: 32, plan_title: 'Shared sign-in', position: 2, title: 'Move both apps', note: null, project_keys: ['AA'] }] };
+  const data = { ...inbox([]), phases: [{ kind: 'next' as const, changes: 0, plan_id: 3, phase_id: 32, plan_title: 'Shared sign-in', position: 2, title: 'Move both apps', note: null, project_keys: ['AA'] }] };
   expect(liveGroups([], data).needs).toEqual([{ id: 32, to: '/plans/3', key: null, title: 'Shared sign-in: phase 2', tone: 'wait' }]);
   expect(waitingCount(data)).toBe(1);
 });

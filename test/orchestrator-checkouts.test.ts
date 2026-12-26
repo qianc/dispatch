@@ -131,6 +131,17 @@ describe("an orchestrator's checkouts on the worker", () => {
     expect(existsSync(join(acme, 'marker'))).toBe(true);
     expect(git(ws.repoDir(9, api), 'show', 'HEAD:README.md')).toBe('bolt/api');
 
+    // it builds a phase of a plan now, or no more: it starts again with the other tools and prompt, and keeps its checkouts (DISP-317)
+    const smaller = spec([two[0], api], [aa, cc], 'sdk-9');
+    const phased = { ...smaller, orchestration: { ...smaller.orchestration!, plan_phase: { plan_title: 'P', position: 1, count: 2 } } };
+    for (const [i, next] of [phased, smaller].entries()) {
+      const was = runners.get(9);
+      await onMessage({ t: 'send', session_id: 9, text: '[fake:env] phase', spec: next });
+      await waitFor(() => idles() === 5 + i, 'a turn with other tools');
+      expect(runners.get(9)).not.toBe(was);
+    }
+    expect(existsSync(join(acme, 'marker'))).toBe(true);
+
     // a repo account this server may not use here: refused
     await onMessage({ t: 'start', spec: { ...spec([repo(4, 'acme', 'web', { github_account: 'other' })], [aa], null), session_id: 10 } });
     expect(sent.find((m) => m.t === 'status' && m.session_id === 10)).toMatchObject({ status: 'failed', error: expect.stringContaining('"other" (of web)') });

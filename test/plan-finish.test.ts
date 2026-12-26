@@ -2,7 +2,10 @@
 // made before that, nothing is made twice, and what stopped halfway goes on where it stopped.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { as, startMultiUser, startServer } from './helpers.ts';
-import { facts, planWorld, type Server } from './plan-helpers.ts';
+import { FINISH_ASK } from '../src/server/planFinish.ts';
+import { planTools } from '../src/worker/mcp.ts';
+import { planPrompt } from '../src/worker/prompts.ts';
+import { facts, planSpec, planWorld, repo, type Server } from './plan-helpers.ts';
 
 type World = Awaited<ReturnType<typeof planWorld>>;
 let s: Server;
@@ -98,6 +101,27 @@ describe('the proposal', () => {
     const [[, main]] = [...p.branches].filter(([k]) => k.startsWith('aa@'));
     expect([...main.files].map(([k]) => k.split('/').slice(3).join('/')).sort()).toEqual(['README.md', 'pages/sign-in.html']);
     expect([...main.files.values()]).toContain('<p>one</p>');
+  });
+});
+
+describe('while its phases are built', () => {
+  it('a proposal needs no items any more: what it has is made as before', async () => {
+    await setup();
+    await p.propose();
+    await p.create();
+    s.ctx.records.setStatus(p.plan().phases[0].id, 'done', {});
+    // phase 2 is ready and has none: its own orchestrator files them
+    const r = await p.propose({ items: [] });
+    expect([r.failed, r.text]).toEqual([false, expect.stringMatching(/1 document, 0 items/)]);
+    expect((await p.propose({ items: [{ project_key: 'AA', type: 'backlog', title: 'Move app one', description: '', importance: 2 }] })).failed).toBe(false);
+    await p.create();
+    expect(p.plan().phases[1].items).toMatchObject([{ title: 'Move app one' }]);
+  });
+
+  it('Finish plan, the tool and the prompt say when items are asked for', () => {
+    const tool = planTools((async () => '') as never, '/tmp').find((t) => t.name === 'propose_finish')!;
+    const items = (tool.inputSchema as unknown as { items: { description: string } }).items.description;
+    for (const text of [FINISH_ASK, items, planPrompt(planSpec([repo(1, 'aa')]))]) expect(text).toMatch(/until the first phase starts|while no phase has started/i);
   });
 });
 

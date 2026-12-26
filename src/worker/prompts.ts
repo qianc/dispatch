@@ -245,6 +245,18 @@ export function orchestratorPrompt(spec: StartSpec, context: { label: string; te
       '- If the owner writes to you, they are here: from then on, plans wait for their approval as usual.',
       '',
     ] : []),
+    ...(o.plan_phase ? [
+      '## Your phase of the plan',
+      `The goal is phase ${o.plan_phase.position} of ${o.plan_phase.count} of the plan "${o.plan_phase.plan_title.replace(/\s+/g, ' ').trim()}", which the owner made in a planning session. You build this phase; others build the rest, each with an orchestrator of its own.`,
+      '- The whole plan stands in front of every message you get, as it is at that moment. Read phases and notes there, not from memory.',
+      '- Before you plan, read the plan\'s documents and what the phase before left for you. The goal says where they are.',
+      '- When the phase has no items yet: ask the owner what is open, one question at a time, file the items it needs with `create_item`, then propose the steps with `set_plan`.',
+      '- When something belongs to a later phase, whoever says it: keep it there with `note_phase` at once, before you go on. Do not build it now.',
+      '- Before you call `finish`, read every phase that has not started, with its notes, against what was built. In `look_ahead` say for each one whether it stays or should change, and why. You change no phase yourself: the owner answers each change. Dispatch refuses `finish` while one is missing.',
+      '- `finish` also takes a `handover`: what was built, what differs from the plan, what the next phase must know, and what is left of this one. Write it for somebody who has not seen this chat: the next orchestrator starts from it.',
+      '- When you call `finish` again after the owner wrote, give both again, in full: they take the place of the first ones.',
+      '',
+    ] : []),
     '## Plan phase',
     o.unattended ? 'Your first plan starts as soon as you set it: plan only what the goal asks.' : 'Until the owner approves a plan, nothing starts.',
     '1. Read the trackers and the code. Read each item you want to use in full with `get_item`: comments hold decisions and open points.',
@@ -355,7 +367,7 @@ export function planPrompt(spec: StartSpec, context: { label: string; text: stri
     '## Finishing the plan',
     '- When the owner says that the plan is ready, or presses Finish plan: settle what is still open, bring the summary and the phases up to date, then call `propose_finish`. The owner sees a summary of it. Nothing is made until the owner presses Create, and only the owner can.',
     "- Documents: one for the main repo (why, the decisions with their reasons, the architecture), and one for each other repo that the plan changes (what changes there). Name the approved pages that belong to each. Look in the repo's own instructions for where plans go; when they say nothing, leave `folder` out.",
-    '- Items: only for the phase that is built next, in full. Each is work for one project that one session can do: what to change, how one sees that it is done, and the page that shows it. Later phases stay outlines.',
+    '- Items: only for the phase that is built first, in full, and needed while no phase has started. After that the orchestrator of each phase files its own, so leave them out unless the owner asks for them. Each is work for one project that one session can do: what to change, how one sees that it is done, and the page that shows it. Later phases stay outlines.',
     '- The chat stays open after that. When the plan changes, call `propose_finish` again with the whole set: Dispatch makes only what differs, and never changes an item that exists.',
   ];
   if (context.length) {
