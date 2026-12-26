@@ -1,9 +1,10 @@
 // The phases of a plan at work (DISP-317): one starts as an orchestration once the plan's documents are
-// merged, it ends when its owner says so, and the next one is then in Needs you. What happens is read
+// merged, it ends with that orchestration, or as its owner chooses, and the next one is then in Needs you. What happens is read
 // from the database each time (`settle`), so an event that was missed, or a restart, loses nothing.
 import type { z } from 'zod';
+import { inboxPhaseText } from '../shared/attention.ts';
 import { finishState } from '../shared/planState.ts';
-import { DEFAULT_RUN_OPTIONS, type InboxPhase, type Orchestration, type Plan, type PlanPhase, type Session, type orchestrationInput } from '../shared/types.ts';
+import { DEFAULT_RUN_OPTIONS, FINAL_STATUSES, type InboxPhase, type Orchestration, type PhaseEnd, type Plan, type PlanPhase, type Session, type orchestrationInput } from '../shared/types.ts';
 import type { Attachments } from './attachments.ts';
 import type { Bus } from './bus.ts';
 import type { GitHub } from './github.ts';
@@ -38,14 +39,14 @@ export class PlanPhases {
   private store: Store;
   private sessions: Sessions;
   private github: GitHub;
-  private orchestrator: Pick<Orchestrator, 'start'>;
+  private orchestrator: Pick<Orchestrator, 'start' | 'ownerWrote'>;
   private notifier: Notifier;
   private records: PlanRecords;
   private finishes: PlanFinishes;
   private attachments: Attachments;
   private off: () => void;
 
-  constructor(deps: { store: Store; bus: Bus; sessions: Sessions; github: GitHub; orchestrator: Pick<Orchestrator, 'start'>; notifier: Notifier; records: PlanRecords; finishes: PlanFinishes; attachments: Attachments }) {
+  constructor(deps: { store: Store; bus: Bus; sessions: Sessions; github: GitHub; orchestrator: Pick<Orchestrator, 'start' | 'ownerWrote'>; notifier: Notifier; records: PlanRecords; finishes: PlanFinishes; attachments: Attachments }) {
     this.store = deps.store;
     this.sessions = deps.sessions;
     this.github = deps.github;
@@ -57,6 +58,7 @@ export class PlanPhases {
     this.off = deps.bus.on((e) => {
       if (e.t === 'plan') this.later(e.plan_id);
       if (e.t === 'orchestration' && e.orchestration.phase === 'stopped') this.later(this.records.planOfOrchestration(e.orchestration.session_id));
+      if (e.t === 'session' && e.session.kind === 'orchestrator' && FINAL_STATUSES.includes(e.session.status)) this.later(this.records.planOfOrchestration(e.session.id));
     });
   }
 
@@ -103,11 +105,34 @@ export class PlanPhases {
   private settle(planId: number) {
     this.closeBatches(planId);
     for (const p of this.records.get(planId).phases) {
-      if (p.status === 'running' && this.records.orchestrationOver(p) === 'stopped') this.records.move(p.id, 'ready');
+      if (p.status !== 'running') continue;
+      if (this.records.orchestrationOver(p) === 'stopped') this.records.move(p.id, 'ready');
+      else if (p.ended?.met && ['completed', 'stopped'].includes(this.store.session(p.orchestration_id!)!.status)) this.records.move(p.id, 'done');
     }
     this.startMerged(planId);
     this.announce(planId);
     if (this.records.get(planId).state === 'closed') this.prune(planId);
+  }
+
+  // ---------- ending ----------
+
+  /** The owner ends a phase whose orchestration did, or goes on with it when its goal was not met. */
+  end(phaseId: number, how: PhaseEnd) {
+    const p = this.records.mayMove(phaseId, 'done');
+    const id = p.orchestration_id;
+    if (p.status !== 'running' || id === null) throw new SessionError(`No orchestration worked on phase ${p.position}.`, 409);
+    if (!p.ended) throw new SessionError('Its orchestration still works on it: wait until it ends, or stop it.', 409);
+    if (how.how !== 'done' && p.ended.met) throw new SessionError(`Nothing is left of phase ${p.position}: mark it done.`, 409);
+    if (how.how === 'go_on') {
+      this.sessions.send(id, `Go on with this phase. What is left:\n\n${this.records.leftOf(p)}\n\nPlan it with set_plan, and finish again.`);
+      return this.orchestrator.ownerWrote(id);
+    }
+    // both or neither: a phase that is done has its orchestration completed
+    this.db.tx(() => {
+      if (how.how === 'move') this.records.moveRest(p.id, how.into);
+      this.records.move(p.id, 'done');
+      this.sessions.finish(id, 'completed');
+    });
   }
 
   // ---------- starting ----------
@@ -236,21 +261,31 @@ export class PlanPhases {
     void this.notifier.send({ title, body, url: `/plans/${plan.id}`, tag: `phase-${phase.id}`, session_id: plan.session_id, source }, this.store.session(plan.session_id)!.started_by);
   }
 
+  private card(kind: InboxPhase['kind'], plan: Plan, p: PlanPhase): InboxPhase {
+    return { kind, plan_id: plan.id, phase_id: p.id, plan_title: plan.title, position: p.position, title: line(p.title), note: kind === 'next' ? p.start_note : null, changes: plan.changes.length, project_keys: plan.project_keys };
+  }
+
   /** One push for a phase that became ready after another one ended. Kept as told before it is sent. */
   private announce(planId: number) {
     for (const id of this.records.news(planId)) {
       const phase = this.records.phase(id);
       const plan = this.records.get(planId);
-      this.tell(plan, phase, 'planPhases.ready', `${line(plan.title)}: next phase`, `Phase ${phase.position} is ready: ${line(phase.title)}`);
+      this.tell(plan, phase, 'planPhases.ready', `${line(plan.title)}: next phase`, inboxPhaseText(this.card('next', plan, phase)));
     }
   }
 
-  /** The phases in Needs you, of the plans whose session `mine` says yes to. */
+  /**
+   * The phases in Needs you, of the plans whose session `mine` says yes to: the next one that can start, and
+   * one that ended with something left. While its orchestration is open, that one's own card is there.
+   */
   inbox(mine: (s: Session | undefined) => boolean): InboxPhase[] {
-    return this.db.all<{ plan_id: number }>("SELECT DISTINCT plan_id FROM plan_phases WHERE status = 'ready' AND next_up IN ('new', 'shown') ORDER BY plan_id").flatMap((r) => {
+    return this.db.all<{ plan_id: number }>("SELECT DISTINCT plan_id FROM plan_phases WHERE (status = 'ready' AND next_up IN ('new', 'shown')) OR status = 'running' ORDER BY plan_id").flatMap((r) => {
       const plan = this.records.get(r.plan_id);
       if (!mine(this.store.session(plan.session_id))) return [];
-      return plan.phases.filter((p) => p.next_up).map((p) => ({ plan_id: plan.id, phase_id: p.id, plan_title: plan.title, position: p.position, title: p.title, note: p.start_note, project_keys: plan.project_keys }));
+      return plan.phases.flatMap((p) => {
+        if (p.next_up) return [this.card('next', plan, p)];
+        return p.status === 'running' && p.ended?.choose && FINAL_STATUSES.includes(this.store.session(p.orchestration_id!)!.status) ? [this.card('choose', plan, p)] : [];
+      });
     });
   }
 

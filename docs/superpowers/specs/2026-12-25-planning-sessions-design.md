@@ -239,8 +239,13 @@ only under Plans, with no further push.
   missing. The owner accepts or declines each change on the plan page.
 - `finish` also needs a handover: what was built, what differs from the plan, what the next phase
   must know. It is kept on the phase.
-- A phase is done when its orchestration finished with its goal met. When it was not fully met, the
-  owner chooses: go on with the phase, move what is left to a later phase, or call it done.
+- A phase is done when its orchestration finished with its goal met and the owner presses **Mark
+  complete** on it, or **Mark phase done** on the plan: either one does both. The goal is met when no
+  step failed, was skipped or never started, and the handover leaves nothing. When it was not fully
+  met, the owner chooses: go on with the phase, move what is left to a later phase (as a note there,
+  with the items that are open), or call it done. Completing the orchestration settles nothing then:
+  the phase stays in Needs you until the choice is made.
+- An orchestration that goes on after its phase is done is an ordinary one: the phase stays done.
 - Then the next phase becomes ready. It never starts by itself.
 
 Until part 3 is built, Start on a phase opens the ordinary orchestration form with the phase's goal

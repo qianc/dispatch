@@ -1,5 +1,5 @@
 import { finishState } from './planState.ts';
-import type { Attention, OpenProposal, Orchestration, Plan, PullRequest, Session, SessionEvent } from './types.ts';
+import type { Attention, InboxPhase, OpenProposal, Orchestration, Plan, PlanPhase, PullRequest, Session, SessionEvent } from './types.ts';
 
 const listed = (n: number[]) => (n.length > 1 ? `steps ${n.slice(0, -1).join(', ')} and ${n.at(-1)}` : `step ${n[0]}`);
 
@@ -21,6 +21,18 @@ export function finishedAttention(o: Pick<Orchestration, 'steps'>): Extract<Atte
   return gaps
     ? { kind: 'finished', met: false, text: `Finished, but the goal is not fully met: ${gaps}. Read its summary, then re-plan or mark it complete.` }
     : { kind: 'finished', met: true, text: 'Finished. Read its summary, then mark it complete.' };
+}
+
+/** The same for the orchestration of a phase whose goal was not met (DISP-317): completing it settles nothing on the plan. */
+export function phaseAttention(p: Pick<PlanPhase, 'position' | 'ended'>, o: Pick<Orchestration, 'steps'>): Extract<Attention, { kind: 'finished' }> {
+  if (!p.ended?.choose) return finishedAttention(o);
+  return { kind: 'finished', met: false, text: `Finished, but the goal is not fully met: ${finishGaps(o) || 'something is left to do'}. Read its summary, then choose on its plan what happens with phase ${p.position}.` };
+}
+
+/** What a phase in Needs you, and the push about it, says. */
+export function inboxPhaseText(p: Pick<InboxPhase, 'kind' | 'position' | 'title' | 'changes'>): string {
+  if (p.kind === 'choose') return `Phase ${p.position} ended, but its goal is not fully met: choose what happens`;
+  return `Phase ${p.position} is ready: ${p.title}${p.changes ? `. Claude proposes ${p.changes} change${p.changes === 1 ? '' : 's'}.` : ''}`;
 }
 
 /**

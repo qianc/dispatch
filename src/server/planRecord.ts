@@ -269,8 +269,11 @@ export class PlanRecords {
     this.inOrder([...phases.slice(0, at - 1), null, ...phases.slice(at - 1)]);
     return this.phase(this.change(planId, () => {
       this.db.run('UPDATE plan_phases SET position = position + 1 WHERE plan_id = ? AND position >= ?', planId, at);
-      return this.db.run('INSERT INTO plan_phases (plan_id, position, title, goal, outline_md, done_when) VALUES (?, ?, ?, ?, ?, ?)',
+      const id = this.db.run('INSERT INTO plan_phases (plan_id, position, title, goal, outline_md, done_when) VALUES (?, ?, ?, ?, ?, ?)',
         planId, at, input.title, input.goal ?? '', input.outline_md ?? '', input.done_when ?? '').lastId;
+      // in a plan with nothing left to do it is what is next
+      this.advance(planId, 0);
+      return id;
     }));
   }
 
@@ -438,6 +441,28 @@ export class PlanRecords {
     return this.phase(r.phase_id);
   }
 
+  // ---------- what is left of a phase ----------
+
+  /** What its orchestration left undone, in its own words or else the steps; empty: nothing. */
+  leftOf(p: PlanPhase): string {
+    if (p.handover?.left) return p.handover.left;
+    const o = p.orchestration_id === null ? undefined : this.store.orchestration(p.orchestration_id);
+    const gaps = o ? finishGaps(o) : '';
+    return gaps && `${gaps[0].toUpperCase()}${gaps.slice(1)}.`;
+  }
+
+  /** The owner moves what is left of a phase, with its open items, to one that has not started; null: to a new one right after it. */
+  moveRest(phaseId: number, into: number | null) {
+    const p = this.phase(phaseId);
+    const title = `Left over from phase ${p.position}`;
+    this.change(p.plan_id, () => {
+      const to = into === null ? this.addPhase(p.plan_id, { title, outline_md: this.leftOf(p) }, 'owner', p.position + 1) : this.phaseOf(p.plan_id, into);
+      if (to.status !== 'outline' && to.status !== 'ready') throw new SessionError(`Phase ${to.position} is ${IS[to.status]}: move it to a phase that has not started.`, 409);
+      if (into !== null) this.note(to.id, `${title}:\n${this.leftOf(p)}`, 'owner');
+      this.db.run("UPDATE plan_phase_items SET phase_id = ? WHERE phase_id = ? AND item_id IN (SELECT id FROM items WHERE status NOT IN ('done', 'canceled'))", to.id, p.id);
+    });
+  }
+
   // ---------- removing a phase: the agent asks, the owner decides ----------
 
   proposeRemoval(planId: number, phaseId: number, into: number | null, reason: string) {
@@ -498,13 +523,16 @@ export class PlanRecords {
       if (to !== 'ready' && to !== 'outline') this.db.run("UPDATE phase_removals SET state = 'declined' WHERE (phase_id = ? OR into_phase_id = ?) AND state = 'open'", phaseId, phaseId);
       if (to !== 'ready' && to !== 'outline') this.db.run("UPDATE phase_looks SET state = 'declined' WHERE phase_id = ? AND state = 'open'", phaseId);
       if (to === 'done' || (to === 'dropped' && p.status === 'ready')) this.advance(p.plan_id, p.position);
+      // one that comes back to a plan with nothing left to do is what is next
+      if (to === 'outline') this.advance(p.plan_id, 0);
     });
     return this.phase(phaseId);
   }
 
-  /** What comes next: the first outline after `position`, else the first one, which came back later. */
+  /** What comes next: the first outline after `position`, else the first one, which came back later. Not in a plan that was not finished. */
   private advance(planId: number, position: number) {
     const phases = this.phases(planId);
+    if (!this.db.get('SELECT 1 FROM plans WHERE id = ? AND finished_at IS NOT NULL', planId)) return;
     if (phases.some((p) => p.status === 'ready' || p.status === 'running')) return;
     const next = phases.find((p) => p.status === 'outline' && p.position > position) ?? phases.find((p) => p.status === 'outline');
     if (!next) return;

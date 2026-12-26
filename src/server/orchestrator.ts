@@ -2,7 +2,7 @@
 // starts each step as a batch. Every rule is enforced here, whatever the orchestrator's prompt says:
 // its scope, the owner's approval of the plan, the order of the steps and the number at once.
 import type { StartSpec } from '../shared/protocol.ts';
-import { autoMergePending, failureReason, finishGaps, finishedAttention } from '../shared/attention.ts';
+import { autoMergePending, failureReason, finishGaps, finishedAttention, phaseAttention } from '../shared/attention.ts';
 import { FINAL_STATUSES, type BranchFile, type CheckLevel, minorChangeInput, orchestratorDefaults, orchestratorModel, planInput, proposedItemSchema, sessionStatusWords, type OrchestratorDefaults, type Attention, type DeployState, type Item, type LiveEvent, type NotifyOwner, type Orchestration, type OrchestrationPatch, type OrchestrationStep, type PendingInput, type PlanPhase, type PlanProposal, type Project, type StepOffer, type Repo, type RunOptions, type Schedule, type Session, type StepState } from '../shared/types.ts';
 import type { z } from 'zod';
 import type { orchestrationInput } from '../shared/types.ts';
@@ -212,7 +212,10 @@ export class Orchestrator {
       return { kind: 'plan', text: 'It waits for your reply before it can plan.' };
     }
     // it called finish: the owner reads the summary and marks it complete, or writes to it to re-plan (DISP-121)
-    if (o.phase === 'done') return finishedAttention(o);
+    if (o.phase === 'done') {
+      const phase = this.phases?.of(sessionId);
+      return phase ? phaseAttention(phase, o) : finishedAttention(o);
+    }
     if (o.phase !== 'run') return null;
     const failed = o.steps.find((s) => s.state === 'failed');
     if (failed) return { kind: 'step_failed', step_id: failed.id, text: `Step ${failed.position} failed.${this.heldText(o, failed)}` };

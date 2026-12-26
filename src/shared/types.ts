@@ -1367,8 +1367,12 @@ export interface Plan {
   /** what the start of the ready phase says; `documents_behind`: the repos whose documents do not say what the plan says now */
   start: { phase_id: number; goal: string; documents_behind: string[] } | null;
 }
-/** A phase in Needs you: it is ready, and the one before it ended. */
-export interface InboxPhase { plan_id: number; phase_id: number; plan_title: string; position: number; title: string; note: string | null; project_keys: string[] }
+/**
+ * A phase in Needs you. `next`: it is ready, and the one before it ended; `choose`: its orchestration is
+ * closed with something left, and the owner says what happens with that. `changes`: how many changes of
+ * the plan's phases wait for the owner.
+ */
+export interface InboxPhase { kind: 'next' | 'choose'; plan_id: number; phase_id: number; plan_title: string; position: number; title: string; note: string | null; changes: number; project_keys: string[] }
 /** A phase the agent asks the owner to drop, or to merge into another one. */
 export interface PhaseRemoval { id: number; phase_id: number; into_phase_id: number | null; reason: string }
 /** The batch that holds a project's documents, and their reviews. `note`: what the owner has to know about the files. */
@@ -1396,6 +1400,12 @@ export const phaseInput = z.object({ title: phaseTitle, goal: planText(4000).def
 export const phasePatch = z.object({ title: phaseTitle.optional(), goal: planText(4000).optional(), outline_md: planText(20_000).optional(), done_when: planText(4000).optional() });
 export const planPatch = z.object({ title: z.string().trim().min(1, 'Give the plan a title.').max(200).optional(), summary_md: planText(20_000).optional(), main_repo_id: z.number().int().nullable().optional() });
 export const phaseNoteText = z.string().trim().min(1, 'Write a note first.').max(4000);
+/** How a phase ends whose orchestration did. `into`: what is left goes to this phase; null: to a new one right after it. */
+export const phaseEndInput = z.discriminatedUnion('how', [
+  z.object({ how: z.literal('done') }), z.object({ how: z.literal('go_on') }),
+  z.object({ how: z.literal('move'), into: z.number({ error: 'Say which phase it goes to.' }).int().nullable() }),
+]);
+export type PhaseEnd = z.infer<typeof phaseEndInput>;
 export type PhaseInput = z.input<typeof phaseInput>;
 export type PhasePatch = z.infer<typeof phasePatch>;
 export type PlanPatch = z.infer<typeof planPatch>;

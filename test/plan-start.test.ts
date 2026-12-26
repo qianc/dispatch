@@ -425,13 +425,14 @@ describe('the end of a phase', () => {
     expect(statuses()[0]).toBe('ready');
   });
 
-  it.each([['met', 'done', /^Its orchestration reached the goal/, true], ['not fully met', 'failed', /^Its orchestration ended, but the goal is not fully met: .*failed/, false]] as const)('offers Mark phase done when the goal is %s, and only the owner marks it', async (_, state, text, met) => {
+  it.each([['met', 'done', /^Its orchestration reached the goal/, true], ['not fully met', 'failed', /^Its orchestration ended, but the goal is not fully met: .*failed/, false]] as const)('offers Mark phase done when the goal is %s, and nothing but its owner ends it', async (_, state, text, met) => {
     const id = await run();
     expect(phase(1).ended).toBeNull();
     expect(await status(1, 'done')).toMatchObject({ status: 409, data: { error: expect.stringMatching(/still works on it/) } });
     s.ctx.store.db.run('INSERT INTO orchestration_steps (orchestration_id, position, title, project_id, prompt_md, state) VALUES (?, 1, ?, ?, ?, ?)', id, 'One', s.ctx.store.projectByKey('AA')!.id, '', state);
     s.ctx.store.updateOrchestration(id, { phase: 'done' });
-    expect(phase(1)).toMatchObject({ status: 'running', ended: { met, text: expect.stringMatching(text) } });
+    s.ctx.phases.resume();
+    expect(phase(1)).toMatchObject({ status: 'running', ended: { met, choose: !met, text: expect.stringMatching(text) } });
     expect((await status(1, 'done')).status).toBe(200);
     expect(statuses()).toEqual(['done', 'ready', 'outline']);
     // its documents say so at the next Finish; until then Start says that they do not
