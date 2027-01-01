@@ -54,8 +54,11 @@
     "workbox-routing": "^7.4.1"
   },
   "overrides": {
+    "@fastify/static": {
+      "glob": "^15.0.14"
+    },
     "workbox-build": {
-      "glob": "^14.0.6"
+      "glob": "^15.0.14"
     }
   }
 }
